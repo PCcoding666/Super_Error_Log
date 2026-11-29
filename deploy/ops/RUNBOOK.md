@@ -79,7 +79,14 @@
 3. **页面空白、点了没反应、上传一直失败。** `grep sel_client_event`：这是学生手机自己报上来的。`kind` 是类别（`script_error` 脚本错误、`unhandled_rejection`、`render_error` 页面白屏、`upload_failed` 上传失败及其 `code`、`api_network` 请求根本没发出去、`api_not_json` 接口回了页面而不是数据、`chooser_blocked` 安卓壳不弹相册），`build` 是学生手里的前端版本，`ua` 是浏览器家族（`ios-safari` / `wechat` / `android-webview` …）。
 4. **「暂时进不去」「暂时连不上」。** `grep sel_proxy_error` 看 `reason`（见上表）。`worker_start` 接着看同一时间的 `sel_worker_error`（启动失败的原因、崩溃时的信号）；`sel_worker_start` 的 `ms` 是拉起耗时、`live` 是当时同时存活数。
 5. **登录不上。** `grep sel_login` 看 `outcome`：`invalid_code`（码不对或过期）、`rate_limited`（同一个码或同一 IP 试太多次，`ip` 字段能看出是不是同一所学校的网络）。`sel_http` 里 `reason=session_invalid` 是会话过期或被撤销，`no_session` 是浏览器没带 cookie（微信、QQ 内置浏览器和部分安卓壳常见）。
-6. **扫一眼整体。**
+6. **「识别出来的题不对」「这张没整理成功」。** 先看管理后台「调用性能 → 输出没通过校验」：哪个功能、哪种原因被丢掉了多少次（网络层算成功的那部分，上面的失败原因里看不到）。再到这个学生的目录里回放模型原文（只读，不调用模型；`ai-raw.db` 默认只留 14 天）：
+
+   ```sh
+   runuser -u supererrorlog -- /opt/super-error-log/node-v24/bin/node /opt/super-error-log/current/dist/cli/aiReplay.js /var/lib/super-error-log/student-host/students/<学生ID> --since 2026-11-28 --only rejected
+   ```
+
+   每行是一次被拒的调用：编号、时间、阶段 / 操作（locate、read、verify……）、错误码和代码位置（如 `optionalList@provider.js:61 < inventory@provider.js:140`，就是哪条校验规则不过）。要看模型到底回了什么，加 `--show <编号>`；这会把题干和作答转写打到屏幕上，只在服务器上看，不要复制到 issue 或聊天里。改完校验规则想先看影响：把这个 `ai-raw.db` 拷到本机 `data/` 下的空目录（`data/` 不入库，用完删掉），跑 `npm run ai:replay -- <目录> --only changed`，列出新代码会多接受或多拒绝的调用。这会把学生材料带到本机，只在本机看，不入库、不外传。
+7. **扫一眼整体。**
 
    ```sh
    journalctl -u super-error-log --since -1h -o cat --no-pager | grep -o '"event":"[a-z_]*"' | sort | uniq -c

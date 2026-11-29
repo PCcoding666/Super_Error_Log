@@ -1,0 +1,133 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Fragment } from '../../src/materials/contracts.js';
+import {
+  measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, summarizeRegression, validateRegressionManifest,
+  type CaseResult, type RegressionCase,
+} from '../../src/evaluation/materialRegression.js';
+
+let dir: string;
+const cleanup: (() => Promise<void>)[] = [];
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sel-regression-')); vi.stubEnv('SEL_STUDENT_DATA_DIR', path.join(dir, 'store')); fs.mkdirSync(path.join(dir, 'store')); });
+afterEach(async () => { vi.unstubAllEnvs(); for (const close of cleanup.splice(0).reverse()) await close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const fragment = (fields: Partial<Fragment>): Fragment => ({ assetId: 'a', revision: 1, sourceHash: 'h', fragmentId: crypto.randomUUID(), role: 'question', text: 't',
+  box: { x: 0, y: 0, width: 1, height: 0.1 }, number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false, check: 'passed', uncertainties: [], ...fields });
+
+describe('regression page set manifest', () => {
+  it('accepts the repository manifest and every generated page is in the repository', () => {
+    const manifest = validateRegressionManifest(JSON.parse(fs.readFileSync('tests/ai-regression/manifest.json', 'utf8')));
+    for (const item of manifest.cases.filter(c => c.source === 'generated')) {
+      for (const file of item.files) expect(fs.existsSync(resolveCaseFile(file, { repoRoot: process.cwd(), localDir: '/nonexistent' }))).toBe(true);
+    }
+    expect(manifest.cases.filter(c => c.source === 'real').every(c => c.files.every(file => file.startsWith('local:')))).toBe(true);
+  });
+
+  it('rejects a real photo by repository path, duplicate ids and a single page with two files', () => {
+    const base = { id: 'x', title: 't', files: ['a.jpg'], mode: 'single', source: 'generated' };
+    expect(() => validateRegressionManifest({ version: 1, cases: [{ ...base, source: 'real' }] })).toThrow('local:');
+    expect(() => validateRegressionManifest({ version: 1, cases: [base, base] })).toThrow('重复');
+    expect(() => validateRegressionManifest({ version: 1, cases: [{ ...base, files: ['a.jpg', 'b.jpg'] }] })).toThrow('单页');
+  });
+});
+
+describe('regression metrics', () => {
+  it('measures question box heights and which expected marks were decided or only seen', () => {
+    const measured = measureFragments([
+      fragment({ number: '1', box: { x: 0, y: 0, width: 1, height: 0.02 } }),
+      fragment({ number: '2', box: { x: 0, y: 0.1, width: 1, height: 0.06 }, check: 'low' }),
+      fragment({ number: '3', box: { x: 0, y: 0.2, width: 1, height: 0.04 } }),
+      fragment({ role: 'teacher_mark', number: '1', text: '×', check: 'passed' }),
+      fragment({ role: 'teacher_mark', number: '3', text: '✗', check: 'failed' }),
+      fragment({ role: 'teacher_mark', number: '2', text: '✓', check: 'passed' }),
+    ], { questions: ['1', '2', '3', '4'], wrong: ['1', '3'], right: ['2'] });
+    expect(measured.questionBoxHeight).toEqual({ median: 0.04, min: 0.02, max: 0.06 });
+    expect(measured.fragments.questions).toEqual({ passed: 2, low: 1, failed: 0, unchecked: 0 });
+    expect(measured.fragments.teacherMarks).toEqual({ total: 3, passed: 2 });
+    expect(measured.expect).toEqual({
+      questions: { expected: ['1', '2', '3', '4'], missing: ['4'] },
+      wrong: { expected: ['1', '3'], decided: ['1'], seen: ['1', '3'] },
+      right: { expected: ['2'], decided: ['2'], seen: ['2'] },
+    });
+  });
+
+  it('matches expected numbers whether the model writes "1" or "1."', () => {
+    const measured = measureFragments([
+      fragment({ number: '1.' }), fragment({ role: 'teacher_mark', number: '1.', text: '×', check: 'passed' }),
+    ], { questions: ['1'], wrong: ['1'] });
+    expect(measured.numbers).toEqual(['1.']);
+    expect(measured.expect).toMatchObject({ questions: { missing: [] }, wrong: { decided: ['1'], seen: ['1'] } });
+  });
+
+  it('prints before → after for changed cells when given a previous run', () => {
+    const result = (fields: Partial<CaseResult>): CaseResult => ({ id: 'p', title: 't', source: 'generated', mode: 'single', pages: 1, status: 'ok', error: null, wallMs: 60_000,
+      calls: { total: 7, failed: 0, parseRejected: 0, parseCodes: {}, byStage: {} }, tokens: { input: 100, output: 10 }, modelMs: 1, estimatedCny: 0.001,
+      ...measureFragments([fragment({ box: { x: 0, y: 0, width: 1, height: 0.02 } })]), warnings: [], ...fields });
+    const meta = { startedAt: '2026-11-29T00:00:00.000Z', finishedAt: '2026-11-29T00:01:00.000Z', manifest: 'm.json', models: { material_extract: 'x' } };
+    const before = summarizeRegression([result({})], meta);
+    const after = summarizeRegression([result({ calls: { total: 5, failed: 0, parseRejected: 1, parseCodes: { invalid_output: 1 }, byStage: {} } })], meta);
+    const markdown = regressionMarkdown(after, before);
+    expect(markdown).toContain('| p | 完成 | 1 | 7 → 5 | 0 | 0 → 1 |');
+    expect(markdown).toContain('输出被拒 invalid_output×1');
+  });
+});
+
+describe('regression run against a stand-in model', () => {
+  async function stubModel(verifyFailures: number): Promise<string> {
+    let misses = 0;
+    const server = http.createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw) as { messages: { role: string; content: { type: string; text?: string }[] }[] };
+      const p = JSON.parse(body.messages.find(m => m.role === 'user')!.content.find(c => c.type === 'text')!.text!) as { operation: string; source: unknown; candidate?: { key: string } };
+      const value = p.operation === 'locate'
+        ? { document: { title: null, subject: '化学', date: null, printedCode: null, page: 1 }, candidates: [
+          { key: 'q1', role: 'question', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 }, number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false },
+          { key: 'm1', role: 'teacher_mark', box: { x: 0.8, y: 0.1, width: 0.1, height: 0.05 }, number: '1', subpart: null, page: 1, order: 1, requiresDiagram: false }] }
+        : p.operation === 'read' ? { candidateKey: p.candidate!.key, text: p.candidate!.key === 'm1' ? '×' : '下列物质中属于纯净物的是' }
+          : misses++ < verifyFailures ? { check: 'perhaps' } : { candidateKey: p.candidate!.key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true };
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }], usage: { prompt_tokens: 1000, completion_tokens: 50 } }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+    return `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  }
+  async function page(): Promise<string> {
+    const file = path.join(dir, 'page.jpg');
+    fs.writeFileSync(file, await sharp({ create: { width: 300, height: 400, channels: 3, background: '#fff' } }).jpeg().toBuffer());
+    return file;
+  }
+  const testCase = (file: string): RegressionCase => ({ id: 'synthetic', title: 'synthetic', files: [file], mode: 'single', source: 'generated', expect: { questions: ['1'], wrong: ['1'] } });
+
+  it('runs the production provider, retries a rejected verify and counts calls, rejections and expectations', async () => {
+    const baseUrl = await stubModel(1);
+    const result = await runRegressionCase(testCase(await page()), {
+      chat: { baseUrl, apiKey: 'k', timeoutMs: 5000, bailianOnly: false, models: { material_extract: 'qwen3.8-27b', material_verify: 'qwen3.8-27b', material_answer: 'a', material_grade: 'g' } },
+      mode: 'openai', roots: { repoRoot: dir, localDir: dir }, storeDir: path.join(dir, 'store'), budget: { max: 50, used: 0 }, signal: new AbortController().signal, retryDelaysMs: [1, 1],
+    });
+    expect(result).toMatchObject({ status: 'ok', error: null, numbers: ['1'],
+      calls: { total: 6, failed: 0, parseRejected: 1, parseCodes: { invalid_output: 1 } },
+      fragments: { teacherMarks: { total: 1, passed: 1 } },
+      expect: { questions: { missing: [] }, wrong: { decided: ['1'], seen: ['1'] } } });
+    expect(result.calls.byStage).toMatchObject({ material_extract: { calls: 3 }, material_verify: { calls: 3 } });
+    expect(result.tokens).toEqual({ input: 6000, output: 300 });
+    // qwen3.8-27b Beijing pay-as-you-go: 3 / 12 CNY per million tokens.
+    expect(result.estimatedCny).toBeCloseTo((6000 * 3 + 300 * 12) / 1_000_000, 6);
+    expect(fs.existsSync(path.join(dir, 'store', 'ai-raw.db'))).toBe(true);
+  });
+
+  it('stops at the call budget and skips a page that is not on this machine', async () => {
+    const baseUrl = await stubModel(0);
+    const chat = { baseUrl, apiKey: 'k', timeoutMs: 5000, bailianOnly: false, models: { material_extract: 'm', material_verify: 'm', material_answer: 'a', material_grade: 'g' } };
+    const options = { chat, mode: 'openai' as const, roots: { repoRoot: dir, localDir: dir }, storeDir: path.join(dir, 'store'), budget: { max: 1, used: 0 }, signal: new AbortController().signal, retryDelaysMs: [1, 1] };
+    const stopped = await runRegressionCase(testCase(await page()), options);
+    expect(stopped.calls.total).toBe(1);
+    expect(stopped.status).not.toBe('ok');
+    const skipped = await runRegressionCase({ ...testCase('local:absent.jpg'), source: 'real' }, options);
+    expect(skipped).toMatchObject({ status: 'skipped', skippedReason: '本机没有：absent.jpg' });
+  });
+});

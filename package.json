@@ -23,6 +23,8 @@
     "release:build": "npm run build && scripts/build-release.sh --output releases",
     "verify": "npm run typecheck && npm run build && npm run test && npm run test:e2e",
     "verify:sel": "tsx .claude/skills/verify-sel/src/cli.ts",
+    "ai:replay": "tsx src/cli/aiReplay.ts",
+    "ai:regression": "tsx src/cli/aiRegression.ts",
     "ui:preview": "tsx scripts/ui-preview/generate.ts",
     "ui:preview:check": "tsc --project scripts/ui-preview/tsconfig.json --noEmit",
     "ui:preview:capture": "node scripts/capture-ui-preview.mjs",
