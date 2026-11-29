@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AI_RAW_FILE, DEFAULT_AI_RAW_RETENTION_DAYS, listAiRaw, markAiRawParse, openRawReader, rawRetentionDays, recordAiRaw, type AiRawEntry } from '../../src/observability/aiRaw.js';
+import { AI_RAW_FILE, DEFAULT_AI_RAW_RETENTION_DAYS, listAiRaw, markAiRawParse, openRawReader, purgeAiRawDir, rawRetentionDays, recordAiRaw, startAiRawSweep, type AiRawEntry } from '../../src/observability/aiRaw.js';
 import { networkErrorCause } from '../../src/ai/chatClient.js';
 import { hasParseColumns, recordAiParse, recordAiUsage, safeParseCode, usageParseSummary, type AiUsageRecord } from '../../src/observability/aiUsage.js';
 
@@ -124,5 +124,46 @@ describe('calls that got no HTTP answer', () => {
     const db = openRawReader(dir)!;
     expect(listAiRaw(db, { id: failed.id })[0]).toMatchObject({ errorCode: 'provider_error', errorCause: 'ECONNRESET', responseRaw: null });
     db.close();
+  });
+});
+
+describe('expiry without a new model call', () => {
+  const DAY = 86_400_000;
+  const rows = (studentDir: string): number => {
+    const db = new DatabaseSync(path.join(studentDir, AI_RAW_FILE), { readOnly: true });
+    try { return (db.prepare('SELECT COUNT(*) AS n FROM ai_raw').get() as { n: number }).n; } finally { db.close(); }
+  };
+  /** One row from today, then one written 20 days ago (its own write does not purge it). */
+  const seed = (studentDir: string): void => {
+    fs.mkdirSync(studentDir, { recursive: true });
+    expect(recordAiRaw(entry(), studentDir)).toBe(true);
+    const old = Date.now() - 20 * DAY;
+    expect(recordAiRaw(entry({ startedAt: new Date(old).toISOString() }), studentDir, old)).toBe(true);
+    expect(rows(studentDir)).toBe(2);
+  };
+
+  it('purges an idle student directory, empties it at retention 0, and never creates a missing file', () => {
+    const student = path.join(dir, 'idle');
+    seed(student);
+    expect(purgeAiRawDir(student)).toBe(1);
+    expect(rows(student)).toBe(1);
+    vi.stubEnv('SEL_AI_RAW_RETENTION_DAYS', '0');
+    expect(purgeAiRawDir(student)).toBe(1);
+    expect(rows(student)).toBe(0);
+    const empty = path.join(dir, 'never-called');
+    fs.mkdirSync(empty);
+    expect(purgeAiRawDir(empty)).toBe(0);
+    expect(fs.existsSync(path.join(empty, AI_RAW_FILE))).toBe(false);
+  });
+
+  it('sweeps every student directory on a timer until stopped', async () => {
+    const students = path.join(dir, 'students');
+    seed(path.join(students, 'a'));
+    seed(path.join(students, 'b'));
+    fs.writeFileSync(path.join(students, 'not-a-directory'), 'x');
+    const stop = startAiRawSweep(students, { firstDelayMs: 0, intervalMs: 60_000 });
+    try {
+      await vi.waitFor(() => { expect(rows(path.join(students, 'a'))).toBe(1); expect(rows(path.join(students, 'b'))).toBe(1); });
+    } finally { stop(); }
   });
 });

@@ -64,8 +64,10 @@ function open(dataDir: string): DatabaseSync {
   const filename = path.join(dataDir, AI_RAW_FILE);
   const db = new DatabaseSync(filename);
   fs.chmodSync(filename, 0o600);
+  // secure_delete: a purged row's text is overwritten, not left in free pages of the file.
   db.exec(`PRAGMA busy_timeout = 3000;
     PRAGMA journal_mode = WAL;
+    PRAGMA secure_delete = ON;
     CREATE TABLE IF NOT EXISTS ai_prompt (sha256 TEXT PRIMARY KEY, text TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS ai_raw (
       id TEXT PRIMARY KEY, started_at TEXT NOT NULL, operation TEXT NOT NULL, model TEXT NOT NULL,
@@ -141,6 +143,40 @@ export function purgeAiRaw(db: DatabaseSync, before: string): number {
   const removed = db.prepare('DELETE FROM ai_raw WHERE started_at < ?').run(before).changes;
   db.exec('DELETE FROM ai_prompt WHERE sha256 NOT IN (SELECT prompt_sha256 FROM ai_raw WHERE prompt_sha256 IS NOT NULL)');
   return Number(removed);
+}
+
+/**
+ * Past-retention rows in one student directory, without waiting for that student's next model call
+ * (an idle student has no worker and makes no calls). Retention 0 empties the store. A missing file stays missing.
+ */
+export function purgeAiRawDir(dataDir: string, now = Date.now()): number {
+  if (!fs.existsSync(path.join(dataDir, AI_RAW_FILE))) return 0;
+  let db: DatabaseSync | undefined;
+  try {
+    db = open(dataDir);
+    const removed = purgeAiRaw(db, new Date(now - rawRetentionDays() * 86_400_000).toISOString());
+    // Leave nothing of the removed rows in the write-ahead log either.
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    lastPurge.set(dataDir, now);
+    sealSidecars(dataDir);
+    return removed;
+  } catch { return 0; } finally { db?.close(); }
+}
+
+/**
+ * Run by the always-on gateway: every directory under `studentsDir`, after `firstDelayMs` and then every
+ * `intervalMs`. Returns a stop function. Timers never keep the process alive; a failing directory is skipped.
+ */
+export function startAiRawSweep(studentsDir: string, options: { firstDelayMs?: number; intervalMs?: number; now?: () => number } = {}): () => void {
+  const sweep = (): void => {
+    let dirs: string[];
+    try { dirs = fs.readdirSync(studentsDir, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => path.join(studentsDir, entry.name)); }
+    catch { return; }
+    for (const dir of dirs) purgeAiRawDir(dir, (options.now ?? Date.now)());
+  };
+  const first = setTimeout(sweep, options.firstDelayMs ?? 60_000); first.unref();
+  const timer = setInterval(sweep, options.intervalMs ?? PURGE_INTERVAL_MS); timer.unref();
+  return () => { clearTimeout(first); clearInterval(timer); };
 }
 
 /** Follows recordAiRaw for the same call. Missing rows (store off, write failed) are ignored. */
