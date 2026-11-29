@@ -209,6 +209,16 @@ export interface RunOptions {
   retryDelaysMs?: number[];
 }
 
+/** The expectation lists a stored result was scored against, so `--rescore` keeps them for a case the manifest no longer lists. */
+export function storedExpectation(measured: CaseResult['expect']): RegressionCase['expect'] {
+  if (!measured) return undefined;
+  return {
+    ...(measured.questions ? { questions: measured.questions.expected } : {}),
+    ...(measured.wrong ? { wrong: measured.wrong.expected } : {}),
+    ...(measured.right ? { right: measured.right.expected } : {}),
+  };
+}
+
 /** One case through the real provider, with the job layer's retry budget: three attempts per stage for retryable errors. */
 export async function runRegressionCase(c: RegressionCase, options: RunOptions): Promise<CaseResult> {
   const started = Date.now();
@@ -219,10 +229,16 @@ export async function runRegressionCase(c: RegressionCase, options: RunOptions):
     fragments: { total: 0, byRole: {}, questions: emptyChecks(), teacherMarks: { total: 0, passed: 0 } }, questionBoxHeight: null, numbers: [], regions: [], expect: null, warnings: [] };
   if (missing.length) return { ...base, ...blank, status: 'skipped', skippedReason: `本机没有：${missing.map(file => path.basename(file)).join('、')}` };
 
-  const pages = await Promise.all(files.map(async (file, index) => {
-    const bytes = await asUploaded(fs.readFileSync(file));
-    return { assetId: `${c.id}-p${index + 1}`, revision: 1, sourceHash: crypto.createHash('sha256').update(bytes).digest('hex'), pageIndex: index + 1, pageKind: c.pageKinds?.[index] ?? null, bytes };
-  }));
+  // A photo that cannot be decoded fails this page only; the rest of the run and its summary still happen.
+  let pages: { assetId: string; revision: number; sourceHash: string; pageIndex: number; pageKind: CapturePageKind | null; bytes: Buffer }[];
+  try {
+    pages = await Promise.all(files.map(async (file, index) => {
+      const bytes = await asUploaded(fs.readFileSync(file));
+      return { assetId: `${c.id}-p${index + 1}`, revision: 1, sourceHash: crypto.createHash('sha256').update(bytes).digest('hex'), pageIndex: index + 1, pageKind: c.pageKinds?.[index] ?? null, bytes };
+    }));
+  } catch (error) {
+    return { ...base, ...blank, wallMs: Date.now() - started, status: 'failed', error: { code: 'invalid_image', message: `照片读不了：${error instanceof Error ? error.message : String(error)}` } };
+  }
   const lead = pages[0]!;
   const calls: CallRecord[] = [];
   const trace = (t: ChatTrace) => {

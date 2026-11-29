@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   const v = parsed.values;
   if (v.help) { process.stdout.write(`${USAGE}\n`); return; }
   if (v['env-file']) process.loadEnvFile(path.resolve(v['env-file']));
-  const { measureFragments, regionsAsFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, summarizeRegression, validateRegressionManifest } = await import('../evaluation/materialRegression.js');
+  const { measureFragments, regionsAsFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, storedExpectation, summarizeRegression, validateRegressionManifest } = await import('../evaluation/materialRegression.js');
   const repoRoot = process.cwd();
   const manifestPath = path.resolve(v.manifest ?? 'tests/ai-regression/manifest.json');
   const manifest = validateRegressionManifest(JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as unknown);
@@ -54,7 +54,9 @@ async function main(): Promise<void> {
     const file = path.resolve(v.rescore);
     const old = JSON.parse(fs.readFileSync(file, 'utf8')) as RegressionSummary;
     const expectations = new Map(manifest.cases.map(item => [item.id, item.expect]));
-    const rescored = old.cases.map(item => item.regions?.length ? { ...item, ...measureFragments(regionsAsFragments(item.regions), expectations.get(item.id)) } : item);
+    // A case the manifest no longer lists keeps the expectations it was scored against.
+    const expectationFor = (item: RegressionSummary['cases'][number]) => expectations.has(item.id) ? expectations.get(item.id) : storedExpectation(item.expect);
+    const rescored = old.cases.map(item => item.regions?.length ? { ...item, ...measureFragments(regionsAsFragments(item.regions), expectationFor(item)) } : item);
     const summary: RegressionSummary = { ...old, cases: rescored };
     fs.writeFileSync(file, `${JSON.stringify(summary, null, 2)}\n`);
     const markdown = regressionMarkdown(summary);

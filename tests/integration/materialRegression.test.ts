@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Fragment } from '../../src/materials/contracts.js';
 import {
-  measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, summarizeRegression, validateRegressionManifest,
+  measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, storedExpectation, summarizeRegression, validateRegressionManifest,
   type CaseResult, type RegressionCase,
 } from '../../src/evaluation/materialRegression.js';
 
@@ -61,6 +61,12 @@ describe('regression metrics', () => {
     ], { questions: ['1'], wrong: ['1'] });
     expect(measured.numbers).toEqual(['1.']);
     expect(measured.expect).toMatchObject({ questions: { missing: [] }, wrong: { decided: ['1'], seen: ['1'] } });
+  });
+
+  it('gives back the expectation lists a stored result was scored against', () => {
+    const wanted = { questions: ['1', '2'], wrong: ['1'], right: ['2'] };
+    expect(storedExpectation(measureFragments([fragment({ number: '1' })], wanted).expect)).toEqual(wanted);
+    expect(storedExpectation(measureFragments([fragment({ number: '1' })]).expect)).toBeUndefined();
   });
 
   it('prints before → after for changed cells when given a previous run', () => {
@@ -118,6 +124,16 @@ describe('regression run against a stand-in model', () => {
     // qwen3.8-27b Beijing pay-as-you-go: 3 / 12 CNY per million tokens.
     expect(result.estimatedCny).toBeCloseTo((6000 * 3 + 300 * 12) / 1_000_000, 6);
     expect(fs.existsSync(path.join(dir, 'store', 'ai-raw.db'))).toBe(true);
+  });
+
+  it('fails only the page whose photo cannot be decoded', async () => {
+    const file = path.join(dir, 'broken.jpg');
+    fs.writeFileSync(file, 'not an image');
+    const chat = { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', timeoutMs: 1000, bailianOnly: false, models: { material_extract: 'm', material_verify: 'm', material_answer: 'a', material_grade: 'g' } };
+    const budget = { max: 10, used: 0 };
+    const result = await runRegressionCase(testCase(file), { chat, mode: 'openai', roots: { repoRoot: dir, localDir: dir }, storeDir: path.join(dir, 'store'), budget, signal: new AbortController().signal, retryDelaysMs: [1, 1] });
+    expect(result).toMatchObject({ status: 'failed', error: { code: 'invalid_image' }, calls: { total: 0 } });
+    expect(budget.used).toBe(0);
   });
 
   it('stops at the call budget and skips a page that is not on this machine', async () => {
