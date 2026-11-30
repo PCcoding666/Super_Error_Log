@@ -97,22 +97,27 @@ test('does not accept a queued student A request after switching to B', async ({
 });
 test('new queue normalizes a 48MP image to a real bounded JPEG and tags remain optional', async ({ page, gateway }) => {
     await enter(page, gateway);
-    let observed: {
-        type: string;
-        width: number;
-        height: number;
-    } | undefined;
-    await page.exposeFunction('observeMaterial', (v: typeof observed) => { observed = v; });
-    await page.evaluate(() => { const send = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function (data) { if (data instanceof FormData && data.get('photo') instanceof Blob) {
-        const blob = data.get('photo') as Blob;
-        void createImageBitmap(blob).then(async (image) => { await (window as unknown as {
-            observeMaterial: (v: unknown) => Promise<void>;
-        }).observeMaterial({ type: blob.type, width: image.width, height: image.height }); image.close(); });
-    } send.call(this, data); }; });
-    await page.locator('#camera-input').setInputFiles({ name: '48mp.jpg', mimeType: 'image/jpeg', buffer: await sharp({ create: { width: 8064, height: 6048, channels: 3, background: '#bbb' } }).jpeg().toBuffer() });
-    // Decoding and resizing an 8064×6048 frame can take longer than the default 5s on CI.
+    const input = await sharp({ create: { width: 8064, height: 6048, channels: 3, background: '#bbb' } }).jpeg().toBuffer();
+    const statuses: number[] = [];
+    const [response] = await Promise.all([
+        page.waitForResponse(response => {
+            if (response.request().method() !== 'POST' || new URL(response.url()).pathname !== '/s/materials/uploads') return false;
+            statuses.push(response.status());
+            return response.ok();
+        }, { timeout: 30_000 }).catch(cause => {
+            throw new Error(`No successful upload receipt. HTTP responses: ${statuses.join(', ') || 'none'}`, { cause });
+        }),
+        page.locator('#camera-input').setInputFiles({ name: '48mp.jpg', mimeType: 'image/jpeg', buffer: input }),
+    ]);
+    const receipt = await response.json();
+    expect(receipt).toMatchObject({ ok: true, assetId: expect.any(String) });
+    // With no size parameter this route serves the preserved original upload, before server-side resizing.
+    const original = await page.request.get(`${gateway.base}/s/materials/assets/${receipt.assetId}/image`);
+    expect(original.ok()).toBe(true);
+    expect(original.headers()['content-type']).toContain('image/jpeg');
+    expect(await sharp(await original.body()).metadata()).toMatchObject({ format: 'jpeg', width: 4096, height: 3072 });
     await expect(page.getByText('照片已保存，可以先离开', { exact: true })).toBeVisible({ timeout: 30_000 });
-    expect(observed).toEqual({ type: 'image/jpeg', width: 4096, height: 3072 });
+    await expect(page.getByTestId('photo-count')).toHaveText('已拍 1 张');
 });
 test('IndexedDB refusal visibly falls back to sequential direct upload without dropping a multi-selection', async ({ page, gateway }) => {
     await page.addInitScript(() => { IDBObjectStore.prototype.put = function () { throw new DOMException('synthetic quota', 'QuotaExceededError'); }; });

@@ -87,7 +87,7 @@ function assertDecodedSize(metadata: Metadata): void {
   }
 }
 
-async function normalizeWithSharp(buffer: Buffer): Promise<Buffer> {
+async function normalizeWithSharp(buffer: Buffer, maxEdge?: number): Promise<Buffer> {
   const input = sharp(buffer, {
     failOn: 'error',
     limitInputPixels: MAX_DECODED_PIXELS,
@@ -97,7 +97,9 @@ async function normalizeWithSharp(buffer: Buffer): Promise<Buffer> {
     throw new Error('Unsupported image format');
   }
   assertDecodedSize(metadata);
-  return input.rotate().jpeg({ quality: JPEG_QUALITY }).toBuffer();
+  const upright = input.rotate();
+  if (maxEdge !== undefined) upright.resize({ width: maxEdge, height: maxEdge, fit: 'inside', withoutEnlargement: true });
+  return upright.jpeg({ quality: JPEG_QUALITY }).toBuffer();
 }
 
 function parseSipsDimension(output: string, property: 'pixelWidth' | 'pixelHeight'): number {
@@ -117,7 +119,7 @@ async function runSips(args: string[]): Promise<{ stdout: string; stderr: string
   });
 }
 
-async function normalizeHeifWithSips(buffer: Buffer): Promise<Buffer> {
+async function normalizeHeifWithSips(buffer: Buffer, maxEdge?: number): Promise<Buffer> {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sel-heif-'));
   const inputPath = path.join(directory, 'input.heic');
   const outputPath = path.join(directory, 'output.jpg');
@@ -142,22 +144,22 @@ async function normalizeHeifWithSips(buffer: Buffer): Promise<Buffer> {
       outputPath,
     ]);
     const converted = await fs.readFile(outputPath);
-    return normalizeWithSharp(converted);
+    return normalizeWithSharp(converted, maxEdge);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }
 }
 
-export async function normalizePhoto(buffer: Buffer): Promise<Buffer> {
+export async function normalizePhoto(buffer: Buffer, maxEdge?: number): Promise<Buffer> {
   assertInputSize(buffer);
   try {
-    return await normalizeWithSharp(buffer);
+    return await normalizeWithSharp(buffer, maxEdge);
   } catch (error) {
     if (!isHeif(buffer)) throw error;
     if (process.platform !== 'darwin') {
       throw new Error('HEIF fallback requires macOS /usr/bin/sips', { cause: error });
     }
-    return normalizeHeifWithSips(buffer);
+    return normalizeHeifWithSips(buffer, maxEdge);
   }
 }
 
