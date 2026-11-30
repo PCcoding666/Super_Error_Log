@@ -367,8 +367,8 @@ describe('multi-page capture', () => {
     await expect.poll(() => storedExtraction(f.db, sheet.assetId), { timeout: 5_000 }).toContain('×');
     expect(calls.filter(call => call.pages > 1)).toHaveLength(1);
     expect(calls.filter(call => call.pages === 0).map(call => call.assetId).sort()).toEqual([paper.assetId, sheet.assetId].sort());
-    expect(f.jobs.get(paper.job.id)?.state).toBe('succeeded');
-    expect(f.jobs.get(sheet.job.id)?.state).toBe('succeeded');
+    await expect.poll(() => f.jobs.get(paper.job.id)?.state, { timeout: 5_000 }).toBe('succeeded');
+    await expect.poll(() => f.jobs.get(sheet.job.id)?.state, { timeout: 5_000 }).toBe('succeeded');
     const questions = f.store.listQuestions();
     expect(questions).toHaveLength(1);
     expect(questions[0]?.documentId).toBe(`set_${f.captureId}`);

@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "gen-chemistry-qwen",
+      "title": "初三化学单元测试卷（生成图，qwen-image-3.0-pro）",
+      "files": ["docs/quality/assets/hf-e2e-20261107/gen-qwen-image-3.0-pro-chemistry.jpg"],
+      "mode": "single",
+      "source": "generated",
+      "expect": { "questions": ["1", "2", "3"], "wrong": ["1", "3"], "right": ["2"] },
+      "note": "2026-11-07 F5：这一版文字清晰，却判成没有批改痕迹。期望按图人工核对：1 题打叉并订正 B，2 题打勾，3 题打叉。"
+    },
+    {
+      "id": "gen-physics-qwen",
+      "title": "初三物理练习册第 15 页（生成图，qwen-image-3.0-pro）",
+      "files": ["docs/quality/assets/hf-e2e-20261107/gen-qwen-image-3.0-pro-physics.jpg"],
+      "mode": "single",
+      "source": "generated",
+      "expect": { "questions": ["3", "4"], "wrong": ["3"], "right": ["4"] },
+      "note": "2026-11-07 F2 曾因定位缺 warnings 字段整页失败。3 题大红叉加红笔订正，4 题打勾。"
+    },
+    {
+      "id": "gen-chemistry-wan",
+      "title": "初三化学单元测试卷（生成图，wan2.7-image）",
+      "files": ["docs/quality/assets/hf-e2e-20261107/gen-wan2.7-chemistry.jpg"],
+      "mode": "single",
+      "source": "generated",
+      "expect": { "questions": ["1", "2", "3"], "wrong": ["1", "3"], "right": ["2"] },
+      "note": "和 gen-chemistry-qwen 同一份卷子；2026-11-07 这一版能识别出叉和勾。"
+    },
+    {
+      "id": "gen-physics-wan",
+      "title": "初三物理练习册（生成图，wan2.7-image，右半页是乱文）",
+      "files": ["docs/quality/assets/hf-e2e-20261107/gen-wan2.7-physics.jpg"],
+      "mode": "single",
+      "source": "generated",
+      "expect": { "questions": ["3"], "wrong": ["3"] },
+      "note": "左页第 3 题打叉并订正。右半页是生成模型写出的重复乱文，只用来看会不会混进题干，不写期望。"
+    },
+    {
+      "id": "real-textbook-p15",
+      "title": "九年级数学第 15 页，真实 iPhone 照片，蓝黑笔作答加红笔批改",
+      "files": ["local:IMG_5516.jpg"],
+      "mode": "single",
+      "source": "real",
+      "note": "2026-11-07 F3：定位框高约 0.02，25 个片段 22 个校验不过，批改痕迹全丢。真实照片不入库，从 iOS/StudentApp/Resources/SamplePhotos/ 复制到 --local-dir。"
+    },
+    {
+      "id": "real-textbook-p16-p17",
+      "title": "九年级数学第 16、17 页，真实 iPhone 照片，多页一次提交",
+      "files": ["local:IMG_5517.jpg", "local:IMG_5518.jpg"],
+      "mode": "multi",
+      "source": "real",
+      "note": "2026-11-07 F1：多页定位超预算；#122 修复后两页 205 次调用约 10 分钟。真实照片不入库。"
+    },
+    {
+      "id": "real-geometry-print",
+      "title": "高中立体几何打印卷，手写过程，无批改",
+      "files": ["local:geometry-0436.jpg"],
+      "mode": "single",
+      "source": "real",
+      "note": "2026-11-07 F2：定位缺 warnings 字段整页失败。原图在本机 .ai/legacy/preserved/POC/vlm_api_testing/temp_file/0436….JPG，复制到 --local-dir 并改名 geometry-0436.jpg。"
+    }
+  ]
+}

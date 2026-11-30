@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { markAiRawParse, type ParseStatus } from './aiRaw.js';
 
 /**
  * provider 取值：bailian-token-plan（Token Plan 主用）、bailian（百炼按量付费；配了 Token Plan 时就是失败后的备用）、
@@ -57,12 +58,16 @@ export function recordAiUsage(record: AiUsageRecord, dataDir = process.env.SEL_S
       );
       CREATE INDEX IF NOT EXISTS ai_usage_time ON ai_usage(started_at);
     `);
+    ensureParseColumns(db);
+    const errorCode = record.status === 'failed' ? safeErrorCode(record.errorCode) : null;
+    // A body that is not usable JSON never reaches a validator; it is a rejected output as well as a failed call.
+    const parse = errorCode === 'invalid_json' || errorCode === 'output_truncated' ? errorCode : null;
     db.prepare(`INSERT OR IGNORE INTO ai_usage
-      (id, started_at, operation, model, provider, status, input_tokens, output_tokens, duration_ms, http_status, error_code)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      (id, started_at, operation, model, provider, status, input_tokens, output_tokens, duration_ms, http_status, error_code, parse_status, parse_code)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       record.id, record.startedAt, record.operation.slice(0, 100), record.model.slice(0, 200), record.provider.slice(0, 100),
       record.status, tokenCount(record.inputTokens), tokenCount(record.outputTokens), tokenCount(record.durationMs),
-      record.httpStatus, record.status === 'failed' ? safeErrorCode(record.errorCode) : null,
+      record.httpStatus, errorCode, parse ? 'rejected' : null, parse,
     );
     for (const suffix of ['', '-wal', '-shm']) {
       const sidecar = suffix ? `${filename}${suffix}` : filename;
@@ -74,6 +79,66 @@ export function recordAiUsage(record: AiUsageRecord, dataDir = process.env.SEL_S
     try { fs.writeFileSync(path.join(dataDir, 'ai-usage-warning'), new Date().toISOString(), { mode: 0o600 }); } catch { /* directory itself unavailable */ }
     return false;
   } finally { db?.close(); }
+}
+
+/**
+ * Whether a model answer that came back was usable: `ok` after the caller's validator accepted it, `rejected`
+ * with a short code when it did not. Added 2026-11 (columns are nullable; older rows and callers that do not
+ * report stay NULL). Calls that failed in transport have no parse outcome.
+ */
+function ensureParseColumns(db: DatabaseSync): void {
+  const columns = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as Array<{ name: string }>).map(row => row.name));
+  if (!columns.has('parse_status')) db.exec('ALTER TABLE ai_usage ADD COLUMN parse_status TEXT');
+  if (!columns.has('parse_code')) db.exec('ALTER TABLE ai_usage ADD COLUMN parse_code TEXT');
+}
+
+export function hasParseColumns(db: DatabaseSync): boolean {
+  const columns = new Set((db.prepare('PRAGMA table_info(ai_usage)').all() as Array<{ name: string }>).map(row => row.name));
+  return columns.has('parse_status') && columns.has('parse_code');
+}
+
+/** Error codes are identifiers chosen by our validators, never model text. */
+export function safeParseCode(value: unknown): string {
+  return typeof value === 'string' && /^[a-z][a-z0-9_]{0,39}$/.test(value) ? value : 'unknown';
+}
+
+/** Records the validator's verdict on one call. Never throws and never changes the caller's result. */
+export function recordAiParse(usageId: string | undefined, status: ParseStatus, code: string | null = null, site: string | null = null,
+  dataDir = process.env.SEL_STUDENT_DATA_DIR): boolean {
+  if (!usageId || !dataDir) return false;
+  const safeCode = status === 'rejected' ? safeParseCode(code) : null;
+  markAiRawParse(usageId, status, safeCode, site, dataDir);
+  const filename = path.join(dataDir, 'ai-usage.db');
+  if (!fs.existsSync(filename)) return false;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(filename);
+    db.exec('PRAGMA busy_timeout = 3000;');
+    ensureParseColumns(db);
+    db.prepare('UPDATE ai_usage SET parse_status = ?, parse_code = ? WHERE id = ?').run(status, safeCode, usageId);
+    return true;
+  } catch {
+    try { fs.writeFileSync(path.join(dataDir, 'ai-usage-warning'), new Date().toISOString(), { mode: 0o600 }); } catch { /* directory itself unavailable */ }
+    return false;
+  } finally { db?.close(); }
+}
+
+export interface ParseSummaryRow { operation: string; checked: number; rejected: number; codes: Array<{ code: string; count: number }> }
+
+/** Per operation: answers a validator looked at, and how many it rejected. Empty for databases older than the columns. */
+export function usageParseSummary(db: DatabaseSync, query: UsageQuery): ParseSummaryRow[] {
+  if (!hasParseColumns(db)) return [];
+  const filter = usageWhere(query);
+  const rows = db.prepare(`SELECT operation, parse_status AS status, COALESCE(parse_code, '') AS code, COUNT(*) AS count
+    FROM ai_usage WHERE parse_status IS NOT NULL AND ${filter.sql} GROUP BY operation, parse_status, parse_code`).all(...filter.params) as Array<{ operation: string; status: string; code: string; count: number }>;
+  const byOperation = new Map<string, ParseSummaryRow>();
+  for (const row of rows) {
+    const entry = byOperation.get(row.operation) ?? { operation: row.operation, checked: 0, rejected: 0, codes: [] };
+    entry.checked += row.count;
+    if (row.status === 'rejected') { entry.rejected += row.count; entry.codes.push({ code: row.code || 'unknown', count: row.count }); }
+    byOperation.set(row.operation, entry);
+  }
+  return [...byOperation.values()].sort((a, b) => a.operation.localeCompare(b.operation));
 }
 
 /** Read-only: viewing an account must not create a DB or run student recovery logic. */

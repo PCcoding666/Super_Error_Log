@@ -2,14 +2,16 @@ import { AiError } from './errors.js';
 import type { Stage } from './evidence.js';
 import sharp from 'sharp';
 import crypto from 'node:crypto';
-import { recordAiUsage, tokenCount } from '../observability/aiUsage.js';
+import { recordAiParse, recordAiUsage, tokenCount } from '../observability/aiUsage.js';
+import { recordAiRaw } from '../observability/aiRaw.js';
 import { withProcessImage } from '../mobile/admission.js';
 import { PreemptedError, withParentPermit } from '../studentHost/parentPermit.js';
 import { FALLBACK_BLOCKED_MESSAGE, withFallbackBudget } from './fallbackBudget.js';
 
 export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read';
 export interface StageRun { stage: ModelStage; model: string; durationMs: number; promptTokens: number | null; completionTokens: number | null; maxTokens: number; thinking: false; promptVersion: string }
-export interface StageResult<T> { value: T; run: StageRun }
+/** usageId: the ai-usage / ai-raw row of the HTTP attempt that produced this value (absent for stubs and replays). */
+export interface StageResult<T> { value: T; run: StageRun; usageId?: string }
 export interface ChatTrace {
   usageId?: string;
   startedAt?: string;
@@ -128,8 +130,72 @@ function containsImage(messages: Message[]): boolean {
   return messages.some(message => Array.isArray(message.content) && message.content.some(part => part?.type === 'image_url'));
 }
 
+/** The code a validator rejected with: our own error codes (`code` / `kind`), `internal` for a crash in the validator. */
+export function parseErrorCode(error: unknown): string {
+  const value = error as { code?: unknown; kind?: unknown } | null;
+  if (value && typeof value.code === 'string') return value.code;
+  if (value && typeof value.kind === 'string') return value.kind;
+  return error instanceof TypeError || error instanceof RangeError || error instanceof ReferenceError ? 'internal' : 'invalid_output';
+}
+
+/**
+ * Why a request got no HTTP answer, as the runtime's code (ECONNRESET, UND_ERR_SOCKET, ENOTFOUND, …) or error name.
+ * Messages are never kept: they can echo the URL, headers or request.
+ */
+export function networkErrorCause(error: unknown): string | null {
+  let current: unknown = error; let name: string | null = null;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth++) {
+    const { code, name: n, cause } = current as { code?: unknown; name?: unknown; cause?: unknown };
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,39}$/.test(code)) return code;
+    if (!name && typeof n === 'string' && /^[A-Za-z]{1,40}$/.test(n) && n !== 'Error') name = n;
+    current = cause;
+  }
+  return name;
+}
+
+/**
+ * Where in our code an output was rejected, from the error's stack: up to four of our own frames, innermost
+ * first (`str@provider.ts:56 < inventory@provider.ts:140 < …`). Code locations only, never model text.
+ */
+export function rejectionSite(error: unknown): string | null {
+  const stack = error instanceof Error && typeof error.stack === 'string' ? error.stack : '';
+  const frames: string[] = [];
+  for (const line of stack.split('\n')) {
+    const match = /^\s*at (?:(.+?) \()?(?:file:\/\/)?([^()\s]+?):(\d+):\d+\)?$/.exec(line);
+    if (!match) continue;
+    const file = match[2]!;
+    if (!/[\\/](src|dist)[\\/]/.test(file) || /node_modules/.test(file) || /[\\/]chatClient\.[jt]s$/.test(file)) continue;
+    const name = (match[1] ?? '<anonymous>').replace(/^async /, '').split(' ')[0]!;
+    // The shared `invalid()` helper only throws; the frame that called it says which rule failed.
+    if (name === 'invalid') continue;
+    frames.push(`${name}@${file.split(/[\\/]/).pop()}:${match[3]}`);
+    if (frames.length === 4) break;
+  }
+  return frames.length ? frames.join(' < ').slice(0, 300) : null;
+}
+
+/**
+ * Runs the stage's validator on a model answer and records the verdict next to that call's usage row
+ * (`parse_status`): `ok`, or `rejected` with the error code and the rejecting frame. The validator's
+ * result or error is returned or rethrown unchanged.
+ */
+export function checkStageResult<T>(result: StageResult<unknown>, validate: (value: unknown) => T): StageResult<T> {
+  let value: T;
+  try { value = validate(result.value); }
+  catch (error) {
+    recordAiParse(result.usageId, 'rejected', parseErrorCode(error), rejectionSite(error));
+    throw error;
+  }
+  recordAiParse(result.usageId, 'ok');
+  return { ...result, value };
+}
+
 export class ChatClient {
   constructor(readonly options: ChatOptions) {}
+  /** call() followed by checkStageResult(): the validator's verdict is recorded with the call. */
+  async callChecked<T>(stage: ModelStage, messages: Message[], validate: (value: unknown) => T, beforeRequest?: () => Promise<void>): Promise<StageResult<T>> {
+    return checkStageResult(await this.call(stage, messages, beforeRequest), validate);
+  }
   async call(stage: ModelStage, messages: Message[], beforeRequest?: () => Promise<void>): Promise<StageResult<unknown>> {
     const base = beforeRequest ? { ...this.options, beforeRequest: async () => { await beforeRequest(); await this.options.beforeRequest?.(); } } : this.options;
     // 后台任务的模型名额可以被前台请求要走：父进程一说就中止这次调用（抛 PreemptedError），由调用方稍后重排。
@@ -180,6 +246,7 @@ export class ChatClient {
     let raw: string | null = null; let httpStatus: number | null = null;
     let usage = { prompt_tokens: null as number | null, completion_tokens: null as number | null };
     let reportedError: { kind: string; message: string } | null = null;
+    let errorCause: string | null = null;
     try {
       const res = await fetch(`${o.baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST', redirect: 'error', signal: o.signal ? AbortSignal.any([controller.signal, o.signal]) : controller.signal,
@@ -208,12 +275,13 @@ export class ChatClient {
       if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') throw new AiError('invalid_json', '模型输出被截断、拒绝或缺少正文');
       let value: unknown; try { value = JSON.parse(choice.message.content); } catch { throw new AiError('invalid_json', '模型正文不符合 JSON 契约'); }
       if (o.rejectDuplicateKeys && duplicateJsonKey(choice.message.content) !== null) throw new AiError('invalid_json', '模型正文有重复字段，结构不可信');
-      return { value, run: { stage, model, durationMs: Date.now() - started, promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, maxTokens, thinking: false, promptVersion: PROMPT_VERSION } };
+      return { value, usageId, run: { stage, model, durationMs: Date.now() - started, promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, maxTokens, thinking: false, promptVersion: PROMPT_VERSION } };
     } catch (e) {
       if (o.signal?.aborted) { reportedError = { kind: 'cancelled', message: '调用已取消' }; throw o.signal.reason; }
       if (e instanceof FailoverError) e.httpStatus = httpStatus;
       if (e instanceof AiError) { reportedError = { kind: e.kind, message: e.message }; throw e; }
-      // Provider exceptions may contain echoed user material/credentials. Never propagate them.
+      // Provider exceptions may contain echoed user material/credentials. Never propagate them; keep only the code.
+      errorCause = networkErrorCause(e);
       const safe = new FailoverError(controller.signal.aborted ? 'timeout' : 'provider_error', controller.signal.aborted ? '模型调用超时' : '模型连接失败');
       reportedError = { kind: safe.kind, message: safe.message }; throw safe;
     } finally {
@@ -224,10 +292,14 @@ export class ChatClient {
         provider: o.baseUrl === TOKEN_PLAN_ENDPOINT ? 'bailian-token-plan' : o.bailianOnly ? 'bailian' : 'openai-compatible', source: 'live',
         status: reportedError ? 'failed' : 'succeeded', inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens,
         httpStatus, errorCode: reportedError?.kind ?? null });
-      let safeRaw = raw;
-      for (const key of [o.apiKey, this.options.apiKey, process.env.SEL_TOKEN_PLAN_API_KEY]) {
-        if (key && safeRaw !== null) safeRaw = safeRaw.split(key).join('[REDACTED]');
-      }
+      const keys = [o.apiKey, this.options.apiKey, process.env.SEL_TOKEN_PLAN_API_KEY].filter((key): key is string => !!key && key.trim().length > 0);
+      const redact = (text: string): string => keys.reduce((value, key) => value.split(key).join('[REDACTED]'), text);
+      const safeRaw = raw === null ? null : redact(raw);
+      // Student material: kept only in the student's own directory, for reading and replaying rejected outputs.
+      // A request can carry an earlier answer (a read fed to verify), so it is redacted as well.
+      let safeRequest: Record<string, unknown> = request;
+      try { safeRequest = JSON.parse(redact(JSON.stringify(request))) as Record<string, unknown>; } catch { safeRequest = { redactionFailed: true }; }
+      recordAiRaw({ id: usageId, startedAt, operation: stage, model, request: safeRequest, responseRaw: safeRaw, httpStatus, errorCode: reportedError?.kind ?? null, errorCause });
       await o.trace?.({ usageId, startedAt, durationMs, stage, model, request, responseRaw: safeRaw, httpStatus, usage, error: reportedError });
     }
   }

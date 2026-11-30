@@ -49,6 +49,7 @@ import { sendHtml } from '../views/render.js';
 import { AccountPage, HostErrorPage, LoginPage, RecoveryPage, RegistrationPage, RegistrationCompletePage, registrationFieldErrors } from './loginView.js';
 import { CAPACITY_RETRY_SECONDS, CapacityWaitlist, capacityLines, capacityPageHtml } from './busyView.js';
 import { LiveStats } from './liveStats.js';
+import { startAiRawSweep } from '../observability/aiRaw.js';
 import { CODE_QUERY_PARAM, isSafeHostHeader, loginLink, loginPageUrl, prefillCodeFromQuery, resolvePublicOrigin } from './inviteLink.js';
 import { elapsedMs, errorSummary, logEvent, newRequestId, uaFamily } from '../observability/log.js';
 import { routeTemplate } from '../web/trail.js';
@@ -270,6 +271,8 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
   const capacityWaitlist = new CapacityWaitlist();
   const live = new LiveStats({ snapshot: () => pool.capacitySnapshot(), waitingOutside: () => capacityWaitlist.waiting() });
   live.start(registry.hostDir);
+  // Raw model output expires even for students who no longer use the app (their workers are not running).
+  const stopRawSweep = startAiRawSweep(registry.studentsRoot());
 
   // 不在启动时为每个已注册学生拉起进程。第一次打开再 fork；空闲后由进程池退出。
   // 未完成的识别和打印留在该学生自己的目录里，下次启动时的恢复扫描会续做。
@@ -890,6 +893,7 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
       if (closed) return;
       closed = true;
       live.stop();
+      stopRawSweep();
       await pool.stopAll();
       registry.close();
     },

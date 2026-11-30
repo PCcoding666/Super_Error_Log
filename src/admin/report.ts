@@ -3,9 +3,10 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { InvitationRecord, StudentRecord, StudentRegistry } from '../studentHost/registry.js';
 import {
-  aggregateUsage, groupedUsage, listUsage, openUsageReader, usageFailures, usageHasId, usageNames, usageTimeBounds,
+  aggregateUsage, groupedUsage, listUsage, openUsageReader, usageFailures, usageHasId, usageNames, usageParseSummary, usageTimeBounds,
   USAGE_DETAIL_CAP, type AiUsageRecord, type UsageAggregate,
 } from '../observability/aiUsage.js';
+import type { ParseSummaryRow } from '../observability/aiUsage.js';
 export { USAGE_DETAIL_CAP };
 import { readLegacyUsage, regularPath } from './legacyUsage.js';
 import { fallbackLimits, readFallbackToday, type FallbackLimits, type FallbackToday } from '../ai/fallbackBudget.js';
@@ -62,6 +63,8 @@ export interface AdminReport {
   summary: UsageSummary; records: AdminCall[]; pages: number; detailLimited: boolean;
   models: string[]; operations: string[]; byModel: Array<{ name: string; usage: UsageSummary }>;
   byOperation: Array<{ name: string; usage: UsageSummary }>; failures: Array<{ code: string; count: number }>;
+  /** 模型有返回、交给校验的调用：按功能分的已校验次数、没通过次数和原因。只有新采集（2026-11 起）才有。 */
+  parseChecks: ParseSummaryRow[];
   /** 按调用路线（Token Plan / 按量付费 …）分的次数、失败率、耗时。 */
   byProvider: Array<{ name: string; usage: UsageSummary }>;
   /** 今天（Asia/Shanghai）按量付费备用通道已用次数与上限。账本读不到时 today 为 null。 */
@@ -189,6 +192,7 @@ export async function readAdminReport(registry: StudentRegistry, filters: AdminF
   const operationParts = new Map<string, Measurable[]>();
   const providerParts = new Map<string, Measurable[]>();
   const failureCounts = new Map<string, number>();
+  const parseChecks = new Map<string, ParseSummaryRow>();
   const details: AdminCall[] = [];
   let selectedCalls = 0;
 
@@ -209,6 +213,7 @@ export async function readAdminReport(registry: StudentRegistry, filters: AdminF
     let liveOperations: string[] = [];
     let liveGroups: { model: Array<{ name: string } & UsageAggregate>; operation: Array<{ name: string } & UsageAggregate>; provider: Array<{ name: string } & UsageAggregate> } = { model: [], operation: [], provider: [] };
     let liveFailures: Array<{ code: string; count: number }> = [];
+    let liveParse: ParseSummaryRow[] = [];
     let liveDetails: AiUsageRecord[] = [];
     if (regularPath(dataDir, 'directory')) {
       learning = readActivity(dataDir, warnings);
@@ -225,6 +230,7 @@ export async function readAdminReport(registry: StudentRegistry, filters: AdminF
           live = fromAggregate(aggregateUsage(db, query));
           liveGroups = { model: groupedUsage(db, query, 'model'), operation: groupedUsage(db, query, 'operation'), provider: groupedUsage(db, query, 'provider') };
           liveFailures = usageFailures(db, query);
+          liveParse = usageParseSummary(db, query);
           liveDetails = listUsage(db, query, USAGE_DETAIL_CAP);
         }
       } catch { warnings.push('调用统计库暂时无法读取，当前合计可能不完整。'); }
@@ -263,6 +269,15 @@ export async function readAdminReport(registry: StudentRegistry, filters: AdminF
       if (row.status === 'failed') failureCounts.set(row.errorCode ?? 'unknown', (failureCounts.get(row.errorCode ?? 'unknown') ?? 0) + 1);
     }
     for (const row of liveFailures) failureCounts.set(row.code, (failureCounts.get(row.code) ?? 0) + row.count);
+    for (const row of liveParse) {
+      const entry = parseChecks.get(row.operation) ?? { operation: row.operation, checked: 0, rejected: 0, codes: [] };
+      entry.checked += row.checked; entry.rejected += row.rejected;
+      for (const code of row.codes) {
+        const known = entry.codes.find(item => item.code === code.code);
+        if (known) known.count += code.count; else entry.codes.push({ ...code });
+      }
+      parseChecks.set(row.operation, entry);
+    }
     details.push(...liveDetails.map(row => ({ ...row, studentId: student.studentId, accountLabel: label })));
     details.push(...filteredLegacy.map(row => ({ ...row, studentId: student.studentId, accountLabel: label })));
     selectedCalls += live.usage.calls + filteredLegacy.length;
@@ -281,5 +296,6 @@ export async function readAdminReport(registry: StudentRegistry, filters: AdminF
     models: [...models].sort(), operations: [...operations].sort(),
     byModel: finishGroup(modelParts), byOperation: finishGroup(operationParts), byProvider: finishGroup(providerParts),
     fallback: readFallback(registry.hostDir),
-    failures: [...failureCounts].map(([code, count]) => ({ code, count })) };
+    failures: [...failureCounts].map(([code, count]) => ({ code, count })),
+    parseChecks: [...parseChecks.values()].sort((a, b) => a.operation.localeCompare(b.operation)) };
 }

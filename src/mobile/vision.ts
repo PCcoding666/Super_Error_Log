@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { AiError } from '../ai/errors.js';
-import { ChatClient, type ChatTrace, type Message, type ModelStage } from '../ai/chatClient.js';
+import { ChatClient, checkStageResult, type ChatTrace, type Message, type ModelStage } from '../ai/chatClient.js';
 import { validateEvidence, type Evidence } from '../ai/evidence.js';
 import { cropPhoto, type Box } from '../media/images.js';
 import { decodeModelBox, decodeModelEvidence, encodeModelBox, encodeModelCandidate, encodeModelEvidence, expandCropMargin, reconcileBox } from './modelBox.js';
@@ -162,7 +162,7 @@ export class BailianMobileVision implements MobileVisionBoundary {
     // 仅模型调用与输出校验进入 try/catch 做错误分类；attempt 落盘（recorder）保持在外——
     // 存储故障（如 EIO）必须原样穿透为 fail-closed，绝不能被误分类成模型失败（既有语义回归）。
     let value: T;
-    try { value = validate((await client.call(modelStage, input)).value); }
+    try { value = checkStageResult(await client.call(modelStage, input), validate).value; }
     catch (error) {
       if (boundaryFailure !== undefined) throw boundaryFailure;
       if (context.signal?.aborted) throw context.signal.reason;
