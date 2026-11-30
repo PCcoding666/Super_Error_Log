@@ -507,16 +507,17 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         const numbered = located.candidates.filter(item => item.role === 'question' && item.number !== null);
         let recoveredChecks = 0;
         for (const recovered of clusterRecovered(seenMarks)) {
-          // Already on the page: a checked region of the same role there, or the same reading at the same place.
+          // A cross or tick that is, or can become, checked: worth keeping even where a same-reading region failed its check.
+          const decisive = recovered.role === 'teacher_mark' && !recovered.uncertainties.includes('conflicting_mark_reads') && markDecidesOutcome(recovered.text);
+          // Already on the page: a passed region of the same role there, or the same reading there when this one cannot add a check.
           const covered = fragments.some(item => item.role === recovered.role && item.page === recovered.page && boxIoU(item.box, recovered.box) >= 0.3
-            && (item.check === 'passed' || canonicalMarkText(item.text) === canonicalMarkText(recovered.text)));
+            && (item.check === 'passed' || (canonicalMarkText(item.text) === canonicalMarkText(recovered.text) && recovered.check !== 'passed' && !decisive)));
           if (covered) continue;
           nextOrder += 1;
           const number = recovered.number ?? numberAt(recovered.box, recovered.page, numbered);
           let check = recovered.check; let uncertainties = [...recovered.uncertainties];
           // A seen-in-passing cross or tick decides the question only after a check of its own (unchecked never counts).
-          if (recovered.role === 'teacher_mark' && check !== 'passed' && !uncertainties.includes('conflicting_mark_reads')
-            && markDecidesOutcome(recovered.text) && recoveredChecks < MAX_RECOVERED_VERIFIES) {
+          if (decisive && check !== 'passed' && recoveredChecks < MAX_RECOVERED_VERIFIES) {
             recoveredChecks += 1;
             const region: Candidate = { key: `recovered_${recoveredChecks}`, fragmentId: newId('mfr'), role: 'teacher_mark', box: recovered.box, number, subpart: recovered.subpart, page: recovered.page, order: nextOrder, requiresDiagram: false };
             const regionId = regionKey(region);

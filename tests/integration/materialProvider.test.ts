@@ -536,6 +536,45 @@ describe('grounded material provider protocol', () => {
     expect(reads.filter(request => JSON.stringify(context(request)).includes(READ_MARK_NOTE)).map(request => context(request).candidate?.key)).toEqual(['m5']);
   });
 
+  it('keeps a recovered cross that passed, or can be checked, where a mark with the same reading failed', async () => {
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q1', role: 'question', number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.10, width: 0.80, height: 0.05 } },
+          { key: 'm1', role: 'teacher_mark', number: '1', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.85, y: 0.10, width: 0.08, height: 0.06 } },
+          { key: 'q2', role: 'question', number: '2', subpart: null, page: 1, order: 2, requiresDiagram: false, box: { x: 0.02, y: 0.40, width: 0.80, height: 0.05 } },
+          { key: 'm2', role: 'teacher_mark', number: '2', subpart: null, page: 1, order: 3, requiresDiagram: false, box: { x: 0.85, y: 0.40, width: 0.08, height: 0.06 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'read' && c.candidate?.key === 'm1') { send(res, { candidateKey: 'm1', text: '✗', uncertainties: [] }); return; }
+      if (c.operation === 'read' && c.candidate?.key === 'm2') { send(res, { candidateKey: 'm2', text: '×', uncertainties: [] }); return; }
+      if (c.operation === 'verify' && (c.candidate?.key === 'm1' || c.candidate?.key === 'm2')) {
+        send(res, { candidateKey: c.candidate.key, check: 'failed', coverage: 'incomplete', textMatches: true, roleMatches: true, uncertainties: ['框只框到半个叉'] });
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q1') {
+        // The model checked the cross itself while verifying question 1.
+        send(res, [verifyPassed('q1'), { role: 'teacher_mark', text: '红色叉号(判错)', check: 'passed', uncertainties: [], box: { x: 0.85, y: 0.10, width: 0.09, height: 0.06 } }]);
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q2') {
+        send(res, [verifyPassed('q2'), { role: 'teacher_mark', text: '✗', box: { x: 0.85, y: 0.40, width: 0.09, height: 0.06 } }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const passedMarks = (number: string) => result.fragments.filter(item => item.role === 'teacher_mark' && item.number === number && item.check === 'passed');
+    expect(passedMarks('1')).toEqual([expect.objectContaining({ text: '红色叉号(判错)' })]);
+    expect(passedMarks('2')).toEqual([expect.objectContaining({ text: '✗' })]);
+    expect(result.fragments.filter(item => item.role === 'teacher_mark' && item.check === 'failed').map(item => item.number).sort()).toEqual(['1', '2']);
+    // Only the unchecked recovery needed a check of its own.
+    expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(1);
+  });
+
   it('stops checking recovered marks at the per-page limit and leaves the rest unchecked', async () => {
     const extra = MAX_RECOVERED_VERIFIES + 1;
     const f = await local((body, res) => {
