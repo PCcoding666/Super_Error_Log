@@ -95,6 +95,12 @@ export function sendClientAsset(request: Request, response: Response): void {
 /** 单页应用自己的路由（相对 /s）；其余路径仍由服务端页面处理。 */
 export const CLIENT_SHELL_ROUTES = ['/', '/new', '/me', '/q/:id'] as const;
 
+/** Bind recordings to the invitation session that opened this page. */
+export function withVoiceContext(html: string, context: unknown): string {
+  if (typeof context !== 'string' || !/^[0-9a-f]{64}$/.test(context)) return html;
+  return html.replace('</head>', `<meta name="sel-voice-context" content="${context}"/></head>`);
+}
+
 /** 单页壳：每次读文件（很小），构建更新后无需重启。 */
 export function sendClientShell(response: Response): void {
   const dir = clientAppDir();
@@ -103,5 +109,6 @@ export function sendClientShell(response: Response): void {
     response.status(503).type('html').send('<!doctype html><meta charset="utf-8"><title>还没有构建</title><p>学生端还没有构建：先运行 <code>npm run client:build</code>。</p>');
     return;
   }
-  response.type('html').send(readFileSync(path.join(dir, 'index.html'), 'utf8'));
+  const html = readFileSync(path.join(dir, 'index.html'), 'utf8');
+  response.type('html').send(withVoiceContext(html, response.locals.voiceContext));
 }

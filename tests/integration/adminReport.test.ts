@@ -147,6 +147,16 @@ describe('admin account and usage report', () => {
       activity: { photos: 2, items: 1, packets: 1, printed: 1, reflections: 1, returns: 1 } });
     expect(JSON.stringify(report)).not.toContain('private-student-words');
   });
+  it('counts material uploads and legacy photos once across a mixed workspace', async () => {
+    const account = registry.createStudent();
+    const db = new DatabaseSync(path.join(account.studentDir, 'app.db'));
+    db.exec(`CREATE TABLE v2_photo (job_id TEXT); INSERT INTO v2_photo VALUES ('legacy');
+      CREATE TABLE material_asset (upload_request_id TEXT);
+      INSERT INTO material_asset VALUES (NULL), ('upload-1'), ('upload-2');`);
+    db.close();
+    const report = await readAdminReport(registry, parseAdminFilters({}));
+    expect(report.accounts[0]!.activity.photos).toBe(3);
+  });
   it('migrates old invitation records without changing redemption or public IDs on reopen', () => {
     registry.close();
     fs.rmSync(path.join(root, 'registry.db'));

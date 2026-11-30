@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Export real SSR pages from two checkouts without starting either application. */
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, copyFile, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, copyFile, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve, join, dirname, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +20,10 @@ for (let i = 0; i < args.length; i += 2) {
   if (!key || !['--before', '--after', '--out'].includes(key) || !value || value.startsWith('--')) throw new Error('Expected --before PATH --after PATH --out PATH. Use --help.');
   options[key] = resolve(value);
 }
-const before = options['--before'], after = options['--after'], output = options['--out'];
-if (!before || !after || !output) throw new Error('All three paths are required. Use --help.');
+const beforePath = options['--before'], afterPath = options['--after'], output = options['--out'];
+if (!beforePath || !afterPath || !output) throw new Error('All three paths are required. Use --help.');
+// tsx matches the checkout tsconfig against canonical module paths (e.g. /private/tmp on macOS).
+const [before, after] = await Promise.all([realpath(beforePath), realpath(afterPath)]);
 if (before === after) throw new Error('Use independent before and after checkouts.');
 for (const source of [before, after]) {
   await stat(join(source, 'src/web/views/layout.tsx'));

@@ -12,12 +12,13 @@ export const SCENARIOS = [
   ['why', '追问'], ['confirm', '确认错因'], ['settings', '设置'], ['install', '主屏幕说明'],
 ] as const;
 
-export const items: V2WeekItem[] = [
+const legacyItems: V2WeekItem[] = [
   { id: 'demo-linear', shortId: 'M-01', subject: '数学', knowledgeTags: ['一元一次方程'], questionExcerpt: '解方程：3(x − 2) = 12，并写出检验过程。', badge: 'ok', status: 'eligible_for_review', cropUrl: '', jobId: 'demo-photo' },
   { id: 'demo-triangle', shortId: 'M-02', subject: '数学', knowledgeTags: ['三角形内角和'], questionExcerpt: '三角形中，∠A = 50°，∠B = 65°，求 ∠C。', badge: 'low', status: 'needs_recheck', cropUrl: '', jobId: 'demo-photo' },
   { id: 'demo-fraction', shortId: 'M-03', subject: '数学', knowledgeTags: ['分数运算'], questionExcerpt: '计算：1/2 + 1/3，写出通分的步骤。', badge: 'ok', status: 'eligible_for_review', cropUrl: '', jobId: 'demo-photo' },
 ];
-export const cards: PracticeCard[] = items.map((item, i) => ({ ...item, reason: i === 1 ? '隔几天再独立做一次' : '还没有独立做对过', tier: 1, reflected: false }));
+export const items = legacyItems.map(item => ({ ...item, source: { kind: 'legacy' as const, jobId: item.jobId } }));
+export const cards = items.map((item, i) => ({ ...item, reason: i === 1 ? '隔几天再独立做一次' : '还没有独立做对过', tier: 1, reflected: false } satisfies PracticeCard & { source: typeof item.source }));
 export const photo: PhotoView = {
   number: 1, jobId: 'demo-photo', registeredAt: FIXTURE_DATE, state: 'needsPick', failure: null,
   pickDone: false, dismissed: false, itemCount: 1, unselectedCount: 2,

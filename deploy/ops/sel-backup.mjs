@@ -24,10 +24,12 @@ import {
 } from './lib.mjs';
 
 export function config() {
+  const keepDays = intEnv('SEL_BACKUP_KEEP_DAYS', 14);
+  if (!Number.isSafeInteger(keepDays) || keepDays < 1) throw new Error('SEL_BACKUP_KEEP_DAYS 必须是正整数');
   return {
     dataDir: path.resolve(env('SEL_OPS_DATA_DIR', DEFAULTS.dataDir)),
     backupDir: path.resolve(env('SEL_BACKUP_DIR', DEFAULTS.backupDir)),
-    keepDays: intEnv('SEL_BACKUP_KEEP_DAYS', 14),
+    keepDays,
     remote: env('SEL_BACKUP_REMOTE', 'none'),
     ossutil: env('SEL_OSSUTIL', '/usr/local/bin/ossutil'),
     rsync: env('SEL_RSYNC', '/usr/bin/rsync'),
@@ -67,11 +69,13 @@ export async function snapshot(cfg = config(), { dryRun = false, now = new Date(
     const source = path.join(cfg.dataDir, rel);
     if (SECRET_NAME.test(base)) { skip(rel, 'secret'); continue; }
     if (SQLITE_SIDECAR.test(base) || base.endsWith('.sock')) { skip(rel, 'sidecar'); continue; }
-    if (SQLITE_NAME.test(base) && isSqlite(source)) {
+    if (SQLITE_NAME.test(base)) {
       const target = path.join(work, 'db', rel);
       const entry = { path: rel, bytes: null, sha256: null, integrity: null, errorItems: null };
-      if (dryRun) { log('backup_plan', { action: 'sqlite_backup', path: rel }); summary.databases.push(entry); continue; }
+      summary.databases.push(entry);
       try {
+        if (!isSqlite(source)) throw new Error('SQLite 文件头无效或无法读取');
+        if (dryRun) { log('backup_plan', { action: 'sqlite_backup', path: rel }); continue; }
         fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
         const db = openReadOnly(source);
         try { await sqliteBackup(db, target); } finally { db.close(); }
@@ -90,7 +94,6 @@ export async function snapshot(cfg = config(), { dryRun = false, now = new Date(
         entry.integrity = 'failed';
         failures.push(`${rel}: ${error instanceof Error ? error.message.slice(0, 200) : 'backup failed'}`);
       }
-      summary.databases.push(entry);
       continue;
     }
     summary.files += 1;
@@ -123,7 +126,7 @@ export async function snapshot(cfg = config(), { dryRun = false, now = new Date(
     fs.rmSync(final, { recursive: true, force: true });
     fs.renameSync(work, final);
   }
-  summary.pruned = prune(cfg, now);
+  summary.pruned = summary.ok ? prune(cfg, now) : [];
   writeJsonAtomic(path.join(cfg.backupDir, 'last-status.json'), { ok: summary.ok, day, finishedAt: summary.finishedAt, databases: summary.databases.length,
     files: summary.files, copied: summary.copied, linked: summary.linked, failures: summary.failures });
   log(summary.ok ? 'backup_ok' : 'backup_failed', { day, databases: summary.databases.length, files: summary.files, copied: summary.copied, linked: summary.linked, failures: summary.failures });

@@ -48,9 +48,7 @@ export function walk(root, { onSkip } = {}) {
   const out = [];
   const visit = relative => {
     const absolute = path.join(root, relative);
-    let entries;
-    try { entries = fs.readdirSync(absolute, { withFileTypes: true }); }
-    catch (error) { onSkip?.(relative, `unreadable:${error.code ?? 'error'}`); return; }
+    const entries = fs.readdirSync(absolute, { withFileTypes: true });
     for (const entry of entries) {
       const rel = relative ? path.join(relative, entry.name) : entry.name;
       if (entry.isSymbolicLink()) { onSkip?.(rel, 'symlink'); continue; }

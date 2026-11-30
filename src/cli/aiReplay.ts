@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { listAiRaw, openRawReader } from '../observability/aiRaw.js';
+import { iterateAiRaw, listAiRaw, openRawReader } from '../observability/aiRaw.js';
 import { modelContent, replayRecord, requestPayload, summarizeReplay, type ReplayOutcome } from '../observability/aiReplay.js';
 
 const USAGE = `用法：npm run ai:replay -- <学生数据目录> [选项]
@@ -47,9 +47,12 @@ function main(): void {
       }, null, 2)}\n`);
       return;
     }
-    const outcomes = listAiRaw(db, { operation: parsed.values.stage, since: parsed.values.since, until: parsed.values.until })
-      .map(replayRecord)
-      .filter(item => !parsed.values.op || item.op === parsed.values.op);
+    const records = iterateAiRaw(db, { operation: parsed.values.stage, since: parsed.values.since, until: parsed.values.until });
+    const outcomes: ReplayOutcome[] = [];
+    for (const record of records) {
+      const item = replayRecord(record);
+      if (!parsed.values.op || item.op === parsed.values.op) outcomes.push(item);
+    }
     const changed = (item: ReplayOutcome) => (item.stored === 'rejected' && item.now === 'ok') || (item.stored === 'ok' && item.now === 'rejected');
     const listed = outcomes.filter(item => only === 'rejected' ? item.now === 'rejected' : only === 'changed' ? changed(item) : item.now === 'rejected' || changed(item));
     const groups = summarizeReplay(outcomes);

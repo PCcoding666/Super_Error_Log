@@ -29,4 +29,12 @@ describe('resetAllData 彻底清空', () => {
     expect(fs.existsSync(eventsLogPath())).toBe(false);
     expect(fs.existsSync(evidenceDir)).toBe(false);
   });
+  it('preserves existing rows when newer material records prevent the demo reset', () => {
+    const profile = createProfile({ nickname: '合成测试', subjects: ['数学'], weekendPref: '周六' });
+    const db = getDb();
+    db.prepare('INSERT INTO material_workspace(owner_id, draft_namespace) VALUES (?, ?)').run(profile.id, 'test');
+    expect(() => resetAllData()).toThrow(/FOREIGN KEY/);
+    expect(db.prepare('SELECT mode FROM guardian_view_policy WHERE student_id=?').get(profile.id))
+      .toMatchObject({ mode: 'aggregate_only' });
+  });
 });

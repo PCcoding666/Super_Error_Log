@@ -21,6 +21,12 @@ function dayOf(value: string | null | undefined): string | null {
   return Number.isFinite(date.getTime()) ? localDayText(date) : null;
 }
 
+/** A stored confirmation date or legacy timestamp becomes due at local midnight. */
+export function confirmationDue(value: string | null, today: string): boolean {
+  const day = dayOf(value);
+  return day !== null && day <= today;
+}
+
 /** 一次作答的作答日：纸上作答日；旧记录没有作答日时用记录时间（与掌握判定同一口径）。 */
 export function attemptDay(attempt: { performed_at: string | null; created_at: string | null }): string | null {
   return dayOf(attempt.performed_at) ?? dayOf(attempt.created_at);

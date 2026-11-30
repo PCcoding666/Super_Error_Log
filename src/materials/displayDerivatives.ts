@@ -22,6 +22,8 @@ import type { MaterialStore } from './store.js';
 export const DISPLAY_CACHE_CONTROL = 'private, max-age=31536000, immutable';
 export const PRIVATE_NO_STORE = 'private, no-store';
 const CROP_SIZES = ['thumb', 'list', 'big'] as const;
+// Earlier immutable URLs may point to another photo's shared legacy derivative.
+const DISPLAY_FORMAT = '2';
 const FRAGMENT_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
 type Versioned = { sourceHash: string; revision: number; box: Box };
@@ -47,43 +49,41 @@ export function fragmentCropUrl(fragment: Fragment, size: DisplaySize, route: 'm
   const base = route === 'preview'
     ? `/s/api/intake/candidates/${encodeURIComponent(fragment.fragmentId)}/crop`
     : `/s/materials/fragments/${encodeURIComponent(fragment.fragmentId)}/crop`;
-  const params = new URLSearchParams({ revision: String(fragment.revision), v: cropVersion(fragment), s: size });
+  const params = new URLSearchParams({ revision: String(fragment.revision), v: cropVersion(fragment), s: size, d: DISPLAY_FORMAT });
   return `${base}?${params.toString()}`;
 }
 
 export function assetImageUrl(assetId: string, sourceHash: string | null, size: DisplaySize | null): string {
   const base = `/s/materials/assets/${encodeURIComponent(assetId)}/image`;
   if (!size || !sourceHash) return base;
-  return `${base}?${new URLSearchParams({ v: sourceHash, s: size }).toString()}`;
+  return `${base}?${new URLSearchParams({ v: sourceHash, s: size, d: DISPLAY_FORMAT }).toString()}`;
 }
 
-type AssetFile = { storagePath: string; sourceHash: string };
+type AssetFile = { storagePath: string; sourceHash: string; normalizedPath: string | null };
 
 function assetFile(store: MaterialStore, assetId: string): AssetFile {
-  const row = store.db.prepare(`SELECT s.storage_path AS storagePath, s.content_hash AS sourceHash
+  const row = store.db.prepare(`SELECT s.storage_path AS storagePath, s.content_hash AS sourceHash,
+    CASE WHEN a.upload_request_id IS NOT NULL AND a.status <> 'legacy' THEN s.storage_path END AS normalizedPath
     FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id
     WHERE a.owner_id=? AND a.id=?`).get(store.studentId, assetId) as AssetFile | undefined;
   if (!row) throw new MobileRequestError(404, 'not_found', '材料不存在。');
   return row;
 }
 
-function normalizedFile(storagePath: string): string {
-  return path.basename(storagePath) === 'normalized.jpg' ? storagePath : path.join(path.dirname(storagePath), 'normalized.jpg');
-}
-
-function assetDirectory(storagePath: string): string {
-  return path.dirname(normalizedFile(storagePath));
-}
-
-function pageFile(storagePath: string, size: DisplaySize): string {
-  return path.join(assetDirectory(storagePath), `${size}.jpg`);
+function assetDirectory(file: AssetFile): string {
+  const parent = path.dirname(file.storagePath);
+  if (file.normalizedPath) return parent;
+  // Historical batch uploads share a directory. Only modern uploads own the
+  // directory containing their normalized photo and precomputed derivatives.
+  const key = createHash('sha256').update(file.sourceHash).digest('hex');
+  return path.join(parent, 'display-cache', key);
 }
 
 function cropDirectory(store: MaterialStore, fragment: Versioned & { assetId: string; fragmentId: string }): string {
   if (!FRAGMENT_ID.test(fragment.fragmentId)) throw new MobileRequestError(404, 'not_found', '材料片段版本不存在。');
   const file = assetFile(store, fragment.assetId);
   if (file.sourceHash !== fragment.sourceHash) throw new MobileRequestError(409, 'revision_conflict', '材料已更新。');
-  return path.join(assetDirectory(file.storagePath), 'crops', fragment.fragmentId, cropVersion(fragment));
+  return path.join(assetDirectory(file), 'crops', fragment.fragmentId, cropVersion(fragment));
 }
 
 async function writeAtomic(filename: string, bytes: Buffer): Promise<void> {
@@ -110,9 +110,10 @@ async function writeAtomic(filename: string, bytes: Buffer): Promise<void> {
 async function normalizedBytes(store: MaterialStore, assetId: string, sourceHash: string): Promise<Buffer> {
   const file = assetFile(store, assetId);
   if (file.sourceHash !== sourceHash) throw new MobileRequestError(409, 'revision_conflict', '材料已更新。');
-  readSourceBytes(store, { assetId, sourceHash });
-  const normalized = normalizedFile(file.storagePath);
-  if (fs.existsSync(normalized)) return fs.readFileSync(normalized);
+  if (file.normalizedPath && fs.existsSync(file.normalizedPath)) {
+    readSourceBytes(store, { assetId, sourceHash });
+    return fs.readFileSync(file.normalizedPath);
+  }
   return readNormalizedSource(store, { assetId, sourceHash });
 }
 
@@ -197,7 +198,7 @@ export async function readPageDisplay(store: MaterialStore, assetId: string, siz
     const original = await readBrowserOriginal(store, assetId, file.sourceHash);
     return { bytes: original.bytes, type: original.type, version: file.sourceHash };
   }
-  const derivative = pageFile(file.storagePath, size);
+  const derivative = path.join(assetDirectory(file), `${size}.jpg`);
   if (fs.existsSync(derivative)) return { bytes: fs.readFileSync(derivative), type: 'image/jpeg', version: file.sourceHash };
   const bytes = await withProcessImage(async () => {
     if (fs.existsSync(derivative)) return fs.readFileSync(derivative);
@@ -212,8 +213,8 @@ async function readBrowserOriginal(store: MaterialStore, assetId: string, source
   const bytes = readSourceBytes(store, { assetId, sourceHash });
   const meta = await sharp(bytes, { limitInputPixels: 40_000_000, failOn: 'none' }).metadata();
   if (meta.format === 'heif') {
-    const normalized = normalizedFile(assetFile(store, assetId).storagePath);
-    if (fs.existsSync(normalized)) return { bytes: fs.readFileSync(normalized), type: 'image/jpeg' };
+    const normalized = assetFile(store, assetId).normalizedPath;
+    if (normalized && fs.existsSync(normalized)) return { bytes: fs.readFileSync(normalized), type: 'image/jpeg' };
     return { bytes: await normalizePhoto(bytes), type: 'image/jpeg' };
   }
   const type = meta.format === 'png' ? 'image/png' : meta.format === 'webp' ? 'image/webp' : 'image/jpeg';

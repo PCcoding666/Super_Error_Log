@@ -186,9 +186,20 @@ export class Uploader {
   /** 点了「完成」：这一批结束，下次选照片开新的一批。 */
   finishBatch(): void {
     this.batchClosed = true;
-    for (const entry of this.entries) if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
-    this.entries = this.entries.filter(entry => entry.state !== 'succeeded');
+    this.releaseFinished(true);
     this.emit();
+  }
+  /** A running or retryable page keeps its whole multi-page set until settleSet can finish it. */
+  private releaseFinished(keepFailed: boolean): void {
+    const unfinished = (entry: UploadEntry): boolean => entry.state !== 'succeeded' && (entry.state !== 'failed' || entry.retryable);
+    const openSets = new Set(this.entries.filter(unfinished).map(entry => entry.setId));
+    this.entries = this.entries.filter(entry => {
+      if (unfinished(entry) || (entry.setId && openSets.has(entry.setId)) || (keepFailed && entry.state === 'failed')) return true;
+      if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
+      this.attempts.delete(entry.key);
+      if (entry.setId) this.captureSlots.delete(entry.setId);
+      return false;
+    });
   }
   private emit(): void { this.entries = [...this.entries]; for (const listener of this.listeners) listener(); }
   setMode(mode: UploadMode): void {
@@ -221,14 +232,10 @@ export class Uploader {
 
   add(files: File[], detail?: { hints?: CaptureUploadHints | CaptureUploadHints[]; setId?: string | null }): void {
     if (this.batchClosed) {
-      this.batchClosed = false; this.batchIds = []; this.saveBatch();
-      const kept = new Set<string>();
-      this.entries = this.entries.filter(entry => {
-        const keep = (entry.state === 'failed' && entry.retryable) || entry.state === 'backoff';
-        if (keep) kept.add(entry.key);
-        return keep;
-      });
-      for (const [key, timer] of this.timers) if (!kept.has(key)) { timer.cancel(); this.timers.delete(key); this.flights.releaseSchedule(key); this.flights.finish(key); this.attempts.delete(key); }
+      this.batchClosed = false;
+      this.releaseFinished(false);
+      this.batchIds = this.entries.flatMap(entry => entry.photoId ? [entry.photoId] : []);
+      this.saveBatch();
     }
     files.forEach((file, index) => {
       let previewUrl: string | null = null;

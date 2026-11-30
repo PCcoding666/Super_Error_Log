@@ -2,6 +2,7 @@
 import { createElement } from 'react';
 import type { ComponentType } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { existsSync } from 'node:fs';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -33,19 +34,21 @@ type Props = {
   settings: Parameters<typeof import('../../src/web/views/practice.js').SettingsPage>[0];
   install: Record<string, never>;
 };
+// The historic settings page reads the schedule fields; newer checkouts read the grade.
+const settings = { practiceSlot: '周三晚自习', paperLocation: 'school', saved: false, studentHostWorker: true, grade: '初中' };
 const scenes: { [K in keyof Props]: [ComponentType<Props[K]>, Props[K], string] } = {
   login: [login.LoginPage, {}, 'src/studentHost/loginView.tsx#LoginPage'],
   today: [today.TodayPage, { state: { plan, week: { week: FIXTURE_WEEK, photos: [], items, backlog: [] }, photos: [photo], practices: [], latestDetail: null, preparingPrintID: null, marks: { pickDone: new Set(), dismissed: new Set() }, skips: { steps: new Set(), passedItems: new Set() } }, practiceSlot: '周三晚自习', showInstallHint: true }, 'src/web/views/today.tsx#TodayPage'],
   capture: [photos.CapturePage, { photos: [], next: { title: '勾出错题', href: '/s/photos' }, caption: '拍完以后，看看有哪些错题' }, 'src/web/views/photos.tsx#CapturePage'],
   photos: [photos.PhotosPage, { photos: [photo, { ...photo, jobId: 'demo-finding', number: 2, state: 'finding', job: null }], bar, refresh: true, itemCount: items.length }, 'src/web/views/photos.tsx#PhotosPage'],
   pick: [photos.PickPage, { photo }, 'src/web/views/photos.tsx#PickPage'],
-  items: [itemViews.ItemsPage, { items, backlog: [], anyPhoto: true, finding: false, bar }, 'src/web/views/items.tsx#ItemsPage'],
+  items: [itemViews.ItemsPage, { items, backlog: [], anyPhoto: true, finding: false, bar, category: { grade: '初中', subject: '数学', subjects: ['数学'] } }, 'src/web/views/items.tsx#ItemsPage'],
   practices: [practice.PracticesPage, { practices: [] }, 'src/web/views/practice.tsx#PracticesPage'],
   item: [itemViews.ItemDetailPage, { item: items[0]!, evidence: null, canDiscard: true, reflected: false }, 'src/web/views/items.tsx#ItemDetailPage'],
   choose: [practice.ChoosePage, { recommend: { recommended: cards.slice(0, 2), others: cards.slice(2), notes: ['合成示例：建议先练这两道题。'], limits: { min: 1, max: 8 } }, practiceSlot: '周三晚自习', caption: '选完以后，说说为什么错' }, 'src/web/views/practice.tsx#ChoosePage'],
   why: [practice.WhyAskPage, { practiceId: 'demo-practice', card: cards[0]!, index: 0, total: 2, turns: [{ turn: 1, source: 'ai', question: '从 3x − 6 = 12 到下一行，你是怎样移项的？', answer: null }], answer: '' }, 'src/web/views/practice.tsx#WhyAskPage'],
   confirm: [practice.WhyConfirmPage, { practiceId: 'demo-practice', card: cards[0]!, index: 0, total: 2, last: false, suggestion: { summary: '移项时忘记改变符号。', suggestedAttemptState: '方法基本正确但步骤出错', suggestedCause: '计算' }, previous: null }, 'src/web/views/practice.tsx#WhyConfirmPage'],
-  settings: [practice.SettingsPage, { practiceSlot: '周三晚自习', paperLocation: 'school', saved: false, studentHostWorker: true }, 'src/web/views/practice.tsx#SettingsPage'],
+  settings: [practice.SettingsPage, settings, 'src/web/views/practice.tsx#SettingsPage'],
   install: [today.InstallPage, {}, 'src/web/views/today.tsx#InstallPage'],
 };
 await mkdir(output, { recursive: true });
@@ -57,8 +60,11 @@ for (const theme of ['light', 'dark']) {
   await writeFile(join(output, `assets/${theme}.css`), css);
 }
 await writeFile(join(output, 'assets/icon.svg'), assets.iconSvg());
-await copyFile(join(source, 'src/web/examples/capture-page.jpg'), join(output, 'assets/capture-page.jpg'));
-await copyFile(join(source, 'src/web/examples/capture-question.jpg'), join(output, 'assets/capture-question.jpg'));
+for (const name of ['capture-page.jpg', 'capture-question.jpg']) {
+  const example = join(source, 'src/web/examples', name);
+  // Older versions predate these sample images. Output validation checks every rendered image URL.
+  if (existsSync(example)) await copyFile(example, join(output, 'assets', name));
+}
 // Reuse only the audited, network-free sheet enhancer. Upload/AI/session scripts stay excluded.
 const sheetEnhancement = typeof assets.UI_SHEET_SCRIPT === 'string' ? assets.UI_SHEET_SCRIPT : null;
 if (sheetEnhancement) await writeFile(join(output, 'assets/sheet.js'), sheetEnhancement);
