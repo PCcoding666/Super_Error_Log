@@ -91,6 +91,16 @@ final class WebModelsTests: XCTestCase {
      "materialUrl":null}
     """#
     let detail = try JSONDecoder().decode(ItemDetailResponse.self, from: Data(json.utf8))
+    XCTAssertEqual(detail.displayNotes.map(\.text), ["x=2"])
+    // Current /s/api/items uses grouped traces. Older gateways used notes.
+    var current = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+    current.removeValue(forKey: "notes")
+    current["work"] = [["id": "a", "label": "订正", "text": "x=-2"]]
+    current["marking"] = [["id": "b", "text": "漏解"]]
+    current["sourceAnswers"] = [["id": "c", "text": "±2"]]
+    let currentDetail = try JSONDecoder().decode(ItemDetailResponse.self, from: JSONSerialization.data(withJSONObject: current))
+    XCTAssertEqual(currentDetail.displayNotes.map(\.title), ["订正", "批改痕迹", "参考答案"])
+    XCTAssertEqual(currentDetail.displayNotes.map(\.text), ["x=-2", "漏解", "±2"])
     XCTAssertEqual(detail.badge, "low")
     XCTAssertEqual(detail.revision, 3)
     XCTAssertEqual(detail.images.first?.title, "原图")

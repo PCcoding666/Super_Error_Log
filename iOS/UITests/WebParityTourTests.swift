@@ -56,8 +56,10 @@ final class WebParityTourTests: XCTestCase {
     XCTAssertTrue(candidate.waitForExistence(timeout: 60), app.debugDescription)
     shot("intake-candidates")
     candidate.tap()
+    let submit = app.buttons["pick-submit"]
+    XCTAssertTrue(submit.isEnabled)
     shot("intake-picked")
-    app.buttons["pick-submit"].tap()
+    submit.tap()
     let question = app.buttons["intake-question"].firstMatch
     XCTAssertTrue(question.waitForExistence(timeout: 60), app.debugDescription)
     shot("intake-found")

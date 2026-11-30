@@ -146,6 +146,7 @@ struct IntakeView: View {
             }
             Spacer(minLength: 0)
           }
+          .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("pick-candidate")
       }
