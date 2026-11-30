@@ -28,6 +28,7 @@ struct StudentRootView: View {
 private struct SignedInView: View {
   let account: AccountSession
   let api: any WebAPI
+  let uploads: UploadQueue
   @State private var path: [AppRoute] = []
   @State private var notebook: NotebookModel
   @State private var images: ImageStore
@@ -36,6 +37,7 @@ private struct SignedInView: View {
   init(account: AccountSession, api: any WebAPI) {
     self.account = account
     self.api = api
+    self.uploads = account.uploads
     _notebook = State(initialValue: NotebookModel(api: api))
     _images = State(initialValue: ImageStore(api: api))
   }
@@ -49,7 +51,7 @@ private struct SignedInView: View {
         .navigationDestination(for: AppRoute.self) { route in
           switch route {
           case .intake:
-            IntakeView(api: api, uploads: account.uploads, onPicked: picked, openItem: { path.append(.item($0)) }, done: { path.removeAll() })
+            IntakeView(api: api, uploads: uploads, onPicked: picked, openItem: { path.append(.item($0)) }, done: { path.removeAll() })
           case .item(let id):
             ItemView(itemID: id, api: api, removed: { if !path.isEmpty { path.removeLast() } })
           case .settings:
@@ -74,7 +76,7 @@ private struct SignedInView: View {
 
   /// 选好 / 拍好的照片进上传队列，并停在录入页看进度。
   private func picked(_ photos: [Data]) {
-    account.uploads.add(photos)
+    guard account.acceptPicked(photos, from: uploads) else { return }
     if path.last != .intake { path.append(.intake) }
   }
 }

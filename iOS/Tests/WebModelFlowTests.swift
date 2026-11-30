@@ -524,6 +524,33 @@ final class AccountSessionTests: XCTestCase {
     XCTAssertEqual(account.notice, "登录已失效，请重新输入邀请码。")
   }
 
+  func testPhotoPickerCompletionBelongsToTheSessionThatOpenedIt() async throws {
+    InvitationSyntheticProtocol.reset()
+    let previous = try PairingConfiguration.invitation(baseURL: Self.entry, serviceId: Self.serviceId,
+      token: "previous-session-token-32-bytes-test!", expiresAt: nil)
+    let oldAPI = FakeWebAPI(), newAPI = FakeWebAPI()
+    let account = AccountSession(credentials: MemoryCredentials(previous),
+      makeAPI: { $0.token == previous.token ? oldAPI : newAPI }, makeAuthClient: Self.authClient)
+    // Model the closure held by the picker while iCloud is loading the selected photos.
+    let oldQueue = account.uploads
+    let completeOldPicker = { (photos: [Data]) in account.acceptPicked(photos, from: oldQueue) }
+    let photo = ImagePreparerTests.makeImage(width: 32, height: 32)
+    await account.logout()
+    XCTAssertFalse(completeOldPicker([photo]))
+    XCTAssertTrue(oldQueue.entries.isEmpty)
+    let loggedIn = await account.login(code: "ABCDEFGHJK12")
+    XCTAssertTrue(loggedIn)
+    XCTAssertFalse(completeOldPicker([photo]))
+    XCTAssertTrue(oldQueue.entries.isEmpty)
+    XCTAssertTrue(account.uploads.entries.isEmpty)
+    XCTAssertTrue(oldAPI.calls.isEmpty && newAPI.calls.isEmpty)
+    XCTAssertTrue(account.acceptPicked([photo], from: account.uploads))
+    let deadline = Date().addingTimeInterval(5)
+    while account.uploads.busy && Date() < deadline { await Task.yield() }
+    XCTAssertEqual(account.uploads.batchIDs, ["job-1"])
+    XCTAssertTrue(oldAPI.calls.isEmpty)
+  }
+
   func testUnauthorizedFromPreviousLoginLeavesCurrentSessionAndQueueAlone() async throws {
     InvitationSyntheticProtocol.reset()
     let previous = try PairingConfiguration.invitation(baseURL: Self.entry, serviceId: Self.serviceId,

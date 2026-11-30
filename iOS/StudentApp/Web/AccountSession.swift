@@ -101,6 +101,13 @@ final class AccountSession {
     notice = "登录已失效，请重新输入邀请码。"
   }
 
+  /// A picker may finish loading its photos after logout and another login.
+  func acceptPicked(_ photos: [Data], from queue: UploadQueue) -> Bool {
+    guard isLoggedIn, uploads === queue, !photos.isEmpty else { return false }
+    queue.add(photos)
+    return true
+  }
+
   private func adopt(_ configuration: PairingConfiguration) {
     self.configuration = configuration
     let base = makeAPI(configuration)
