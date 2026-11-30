@@ -18,6 +18,10 @@ Reviewed the 856 tracked-file inventory on `main` at `da02991`. The review follo
 
 The student proof used a temporary invitation fixture with mock providers. Screenshots cover the [empty notebook capture entry](2026-11-30-project-audit/capture/sheet-empty.png), [intake capture entry](2026-11-30-project-audit/capture/sheet-intake.png), [multi-page tray](2026-11-30-project-audit/capture/tray.png), [single-page intake](2026-11-30-project-audit/intake/from-single.png), and [multi-page intake](2026-11-30-project-audit/intake/from-tray.png). The question was opened from the [grid](2026-11-30-project-audit/item-detail/from-grid.png), [list](2026-11-30-project-audit/item-detail/from-list.png), and [intake](2026-11-30-project-audit/item-detail/from-intake.png). Separate captures show the [saved remark](2026-11-30-project-audit/item-detail/remark.png), [selection Undo](2026-11-30-project-audit/notebook/undo.png), and [swipe Undo](2026-11-30-project-audit/notebook/swipe-undo.png). The fake-microphone regression verifies transcription independently of the screenshot walkthrough.
 
+## Native iPhone branch
+
+[PR #175](https://github.com/PCcoding666/Super_Error_Log/pull/175) follows the native client on `ios/main`. The audit reproduced a late upload completion updating the next account's batch and queued album photos disappearing when starting another batch. Account switching and unfinished uploads have separate synthetic Swift regressions. The PR records simulator and CI results for its current revision.
+
 ## Items for the maintainer
 
 | Priority | Review item | Decision or evidence needed |
@@ -27,6 +31,7 @@ The student proof used a temporary invitation fixture with mock providers. Scree
 | Medium | Linking fragments can rescan the student's questions and update timestamps on unrelated items. See [material store](../../src/materials/store.ts) and [learning synchronization](../../src/materials/learning.ts). | Measure multi-page ingest against a large notebook before limiting updates by affected question. Include merges, exclusions and legacy imports. |
 | Medium | Viewing a single question loads notebook history for the item and again for chapter choices. Filtered admin reports inspect historical job files across accounts. See [student API](../../src/web/api.ts) and [admin report](../../src/admin/report.ts). | Benchmark representative large synthetic accounts to choose between indexed lookups, filtered reads or caching. |
 | Medium | A microphone permission prompt can outlive a detail view. The unmount cleanup only cancels sessions already obtained. See [recorder button](../../client/src/components/VoiceButton.tsx). | Exercise leave, switch question and background/resume during the platform prompt on Safari and Android, including Ionic's cached pages. |
+| Low | SQLite audit rows roll back with the transaction, but a line already appended to the diagnostic file can survive a later rollback. See [event logging](../../src/services/eventLog.ts). | Decide whether operators need committed-event semantics in the file before changing the shared logging API. |
 | Low | Each visit to the old local plan page can write another recommendation history entry. See [plan page](../../src/routes/pages.ts) and [recommendation storage](../../src/services/planService.ts). | Define retention and whether this demo history is useful before changing existing records. |
 | Low | The old SSR practice pages and retrospective preview still have callers and tests. The README describes the older practice home. | Decide the retirement scope with [PR #142](https://github.com/PCcoding666/Super_Error_Log/pull/142). The README refresh already has a separate [PR #107](https://github.com/PCcoding666/Super_Error_Log/pull/107). |
 
