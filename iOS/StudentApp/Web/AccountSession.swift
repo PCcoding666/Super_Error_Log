@@ -37,7 +37,7 @@ final class AccountSession {
   /// 登录失败的原因（服务器给的话，不含令牌）。
   private(set) var loginError: String?
   private(set) var isLoggingIn = false
-  let uploads = UploadQueue()
+  private(set) var uploads = UploadQueue()
 
   private let credentials: any CredentialStoring
   private let makeAPI: @Sendable (PairingConfiguration) -> any WebAPI
@@ -82,15 +82,16 @@ final class AccountSession {
     }
   }
 
-  /// 退出登录：尽力让服务器撤销这枚令牌（失败不阻塞），然后清掉本机凭据。错题记录在服务器上，重新登录就能看到。
+  /// 退出时先清掉本机凭据和上传队列，再尽力撤销刚退出的那枚令牌。
   func logout() async {
-    if let configuration {
-      let client = makeAuthClient(configuration)
+    let previous = configuration
+    clear()
+    notice = nil
+    if let previous {
+      let client = makeAuthClient(previous)
       try? await client.logoutInvitation()
       client.close()
     }
-    clear()
-    notice = nil
   }
 
   /// 服务器说令牌无效（401）：清掉凭据，回登录页。
@@ -103,7 +104,16 @@ final class AccountSession {
   private func adopt(_ configuration: PairingConfiguration) {
     self.configuration = configuration
     let base = makeAPI(configuration)
-    let guarded = GuardedAPI(base: base, onUnauthorized: { [weak self] in Task { @MainActor in self?.expire() } })
+    // A previous screen can finish a reload or receive a 401 after another login.
+    uploads.bind(api: nil)
+    let queue = UploadQueue()
+    uploads = queue
+    let guarded = GuardedAPI(base: base, onUnauthorized: { [weak self, weak queue] in
+      Task { @MainActor in
+        guard let self, let queue, self.uploads === queue else { return }
+        self.expire()
+      }
+    })
     api = guarded
     uploads.bind(api: guarded)
   }
