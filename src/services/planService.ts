@@ -1,22 +1,23 @@
 import { getDb, newId, now } from '../db/connection.js';
 import { scoreItem } from '../domain/scoring.js';
-import { isoWeekKey, plannedDateForPacket, PLAN_MAX, PLAN_MIN, selectWeeklyPlan } from '../domain/scheduling.js';
+import { isoWeekKey, plannedDateForPacket, PLAN_MAX, PLAN_MIN } from '../domain/scheduling.js';
 import type { Cause, MasteryFeeling, ReviewValue } from '../domain/types.js';
 import { audit } from './eventLog.js';
 import { getDiagnosis, listItems, recurrenceCount, type ItemRow } from './itemService.js';
 import { getEvidence, assertEvidenceReady } from './evidenceService.js';
+import { confirmationDue, todayText } from '../learning/redoSchedule.js';
 import { isDemoAsset } from './assetOrigin.js';
 
 /** 可安排的候选：待复习/需重做/当场做过待延迟验证 + 确认轮到期的暂时掌握题 */
 function reviewableItems(studentId: string): ItemRow[] {
-  const nowIso = now();
+  const today = todayText();
   const active = new Set((getDb().prepare(`SELECT rpi.item_id FROM review_packet_item rpi JOIN review_packet rp ON rp.id=rpi.packet_id WHERE rp.student_id=? AND rp.status IN ('scheduled','generated') AND NOT EXISTS (SELECT 1 FROM review_attempt ra WHERE ra.packet_id=rpi.packet_id AND ra.item_id=rpi.item_id)`).all(studentId) as Array<{item_id:string}>).map(r => r.item_id));
   return listItems(studentId).filter(
     (i) =>
       !active.has(i.id) && hasReadyEvidence(i) && (i.status === 'eligible_for_review' ||
       i.status === 'needs_recheck' ||
       i.status === 'attempted' ||
-      (i.status === 'temporarily_mastered' && i.next_review_at !== null && i.next_review_at <= nowIso)),
+      (i.status === 'temporarily_mastered' && confirmationDue(i.next_review_at, today))),
   );
 }
 

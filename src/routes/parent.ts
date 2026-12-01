@@ -37,8 +37,15 @@ export function wipeAllData(): void {
     'mastery_event', 'error_diagnosis', 'error_item', 'source_asset', 'source_batch',
     'knowledge_tag', 'guardian_view_policy', 'student_profile', 'ai_run', 'audit_event',
   ];
-  for (const t of tables) {
-    db.prepare(`DELETE FROM ${t}`).run();
+  db.exec('SAVEPOINT wipe_demo_data');
+  try {
+    for (const t of tables) {
+      db.prepare(`DELETE FROM ${t}`).run();
+    }
+    db.exec('RELEASE wipe_demo_data');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK TO wipe_demo_data; RELEASE wipe_demo_data');
+    throw error;
   }
 }
 

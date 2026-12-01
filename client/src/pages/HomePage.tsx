@@ -40,7 +40,9 @@ export function HomePage(): ReactNode {
   const [searchOpen, setSearchOpen] = useState(!!query.q);
   // 筛选用的 action sheet 走命令式 present（见 lib/sheets.ts），上一张收起的回调不会把刚打开的这张关掉。
   const [confirming, setConfirming] = useState(false);
-  const [toast, setToast] = useState<{ message: string; undo?: string[] } | null>(null);
+  const toastSequence = useRef(0);
+  const [toast, setToast] = useState<{ id: number; message: string; undo?: string[] } | null>(null);
+  const showToast = (message: string, undo?: string[]): void => setToast({ id: ++toastSequence.current, message, undo });
   const [connected, setConnected] = useState(params.get('paired') === '1' || params.get('login') === '1');
   // 录入页主按钮保存勾选后回首页时，把「已保存选择」的提示带过来：录入页的 toast 随导航消失，
   // 这里显示一次并清掉导航 state，刷新或再次进入不会重复弹。
@@ -138,14 +140,17 @@ export function HomePage(): ReactNode {
   const discard = async (ids: string[]): Promise<void> => {
     try {
       const result = await api.discard(ids);
-      setToast({ message: result.removed.length ? `已移除 ${result.removed.length} 道` : (result.failed[0]?.message ?? '没有移除'), undo: result.removed.length ? result.removed : undefined });
-    } catch (caught) { setToast({ message: caught instanceof Error ? caught.message : '没有移除' }); }
+      showToast(result.removed.length ? `已移除 ${result.removed.length} 道` : (result.failed[0]?.message ?? '没有移除'), result.removed.length ? result.removed : undefined);
+    } catch (caught) { showToast(caught instanceof Error ? caught.message : '没有移除'); }
     leaveSelect();
     await reload();
   };
   const undo = async (ids: string[]): Promise<void> => {
-    for (const id of ids) { try { await api.restore(id); } catch { /* 留给下一次刷新 */ } }
-    setToast(null);
+    const failed: string[] = [];
+    for (const id of ids) {
+      try { await api.restore(id); } catch { failed.push(id); }
+    }
+    if (failed.length) showToast(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
     await reload();
   };
 
@@ -246,8 +251,9 @@ export function HomePage(): ReactNode {
       </> : <IonFab vertical="bottom" horizontal="end" slot="fixed"><IonFabButton color="danger" className="corner" aria-label="移除所选" data-testid="discard-selected" disabled={!selected.size} onClick={() => setConfirming(true)}><IonIcon icon={trashOutline} /></IonFabButton></IonFab>}
       <IonActionSheet isOpen={confirming} onDidDismiss={() => setConfirming(false)} header={`把这 ${selected.size} 道移出错题本？`} subHeader="原图保留，移出后可以撤销。"
         buttons={[{ text: '移除', role: 'destructive', handler: () => { void discard([...selected]); } }, { text: '取消', role: 'cancel' }]} />
-      <IonToast isOpen={!!toast} message={toast?.message ?? ''} duration={6000} position="bottom" onDidDismiss={() => setToast(null)}
-        buttons={toast?.undo ? [{ text: '撤销', handler: () => { void undo(toast.undo!); } }] : []} />
+      {toast && <IonToast key={toast.id} isOpen message={toast.message} duration={6000} position="bottom"
+        onDidDismiss={() => setToast(current => current === toast ? null : current)}
+        buttons={toast.undo ? [{ text: '撤销', handler: () => { void undo(toast.undo!); } }] : []} />}
       <IonToast isOpen={connected} message="已连接 ✓" duration={2000} position="top" onDidDismiss={() => { setConnected(false); patch({}); }} />
     </IonContent>
   </IonPage>;

@@ -50,7 +50,7 @@ export async function doctor(): Promise<DoctorReport> {
   if (!alive(instance.supervisorPid)) reasons.push(`supervisor ${instance.supervisorPid} is not running`);
   if (!alive(instance.serverPid)) reasons.push(`student host ${instance.serverPid} is not running`);
   const cmdline = commandLine(instance.serverPid);
-  if (cmdline && !cmdline.includes('studentHostServer')) {
+  if (!cmdline?.includes('studentHostServer')) {
     reasons.push('the recorded server pid is not studentHostServer');
   }
   const envProblem = alive(instance.serverPid) ? serverEnvExpect(instance.serverPid) : null;

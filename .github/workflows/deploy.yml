@@ -20,7 +20,9 @@ jobs:
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Must cover build (~300 s) + submit wait (330 s) + status wait (1050 s) + margin;
+    # 35 min = 2100 s > 1680 s worst case, so GitHub never kills a still-deploying job.
+    timeout-minutes: 35
     environment:
       name: production
       url: https://study.pccoding666.com/s/

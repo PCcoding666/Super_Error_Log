@@ -30,10 +30,12 @@ PUBLIC = 'https://study.pccoding666.com'
 RUN = r'[0-9]{1,16}-[0-9]{1,4}'
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
+# Large archives over slow cross-border links need more than the old 90 s to arrive.
+RECEIVE_TIMEOUT_SECONDS = 300
 # Release backups exist only to roll back a bad deploy; real backups are deploy/ops (daily, off-site).
 KEEP_BACKUPS = 3
 KEEP_RELEASES = 3
-SQLITE_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.db-journal', '.sqlite', '.sqlite-wal', '.sqlite-shm')
+SQLITE_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.db-journal', '.sqlite', '.sqlite-wal', '.sqlite-shm', '.sqlite-journal')
 # Never copy secrets into a release backup: env files and TLS private keys stay in their own places.
 SECRET_EXCLUDES = ('env', '*.env', '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', 'tls', 'tls-*', 'certificates')
 UNIT = 'etc/systemd/system/super-error-log.service'
@@ -51,6 +53,7 @@ def write_json(path, value):
 def run(args, timeout=60, cwd=None, log=None, allowed=(0,)):
     # No shell and no inherited SSH/proxy/AI variables.
     env = {'PATH': str(ROOT / 'node-v24/bin') + ':/usr/sbin:/usr/bin:/sbin:/bin',
+           'COPYFILE_DISABLE': '1',  # Keep AppleDouble metadata out of local archive drills.
            'HOME': '/var/cache/sel-build', 'LANG': 'C.UTF-8',
            'NPM_CONFIG_CACHE': '/var/cache/sel-build/npm',
            'NPM_CONFIG_REPLACE_REGISTRY_HOST': 'always'}
@@ -77,11 +80,15 @@ def backup_files_live(backup, log):
     stop-to-start window short. JPEGs do not compress: plain tar, no gzip CPU.
     GNU tar exits 1 when a file changes while being read; that is acceptable here.
     """
-    args = ['/usr/bin/tar', '--warning=no-file-changed', '--ignore-failed-read', '--exclude=*.sock']
+    args = ['/usr/bin/tar', '--exclude=*.sock']
     args += ['--exclude=*' + suffix for suffix in SQLITE_SUFFIXES]
     args += ['--exclude=' + pattern for pattern in SECRET_EXCLUDES]
     args += ['-cf', str(backup / 'files.tar'), '-C', '/', data_relative()]
     run(args, timeout=420, log=log, allowed=(0, 1))
+    # Check for an actual archive before entering the service-stop phase.
+    with tarfile.open(str(backup / 'files.tar'), 'r:') as archive:
+        if archive.next() is None:
+            raise ValueError('Live backup archive has no data directory')
 
 
 def sqlite_file_list():
@@ -137,6 +144,21 @@ def prune_old(previous):
 
 def read_status(job):
     return json.loads((job / 'status.json').read_text())
+
+
+def query_status(job):
+    """SSH `status <run>`: a receive aborted after mkdir leaves a dir without status.json.
+
+    Report it instead of raising, so publish.sh does not poll a dead run for 1050 s:
+    young dirs (by mtime) are still receiving, older ones failed without a rollback.
+    A run with no job directory keeps the original error behaviour.
+    """
+    if job.is_dir() and not job.is_symlink() and not (job / 'status.json').exists():
+        if time.time() - job.stat().st_mtime < RECEIVE_TIMEOUT_SECONDS + 30:
+            return {'run': job.name, 'phase': 'receiving'}
+        return {'run': job.name, 'phase': 'failed', 'rollback': 'not_needed',
+                'reason': 'Archive was not fully received'}
+    return read_status(job)
 
 
 def state(job, phase, **kwargs):
@@ -256,7 +278,9 @@ def check_migrations(release, previous):
             raise ValueError('Database migration code changed; manual release required')
 
 
-def healthy(deadline=None):
+def healthy(deadline=None, expected=None, problems=None):
+    """Boolean health probe. `problems` optionally records the last /s/version problem
+    (commit/run values only, never response bodies) so wait_healthy can diagnose it."""
     try:
         if deadline is None:
             deadline = time.monotonic() + 20
@@ -282,19 +306,48 @@ def healthy(deadline=None):
             code = subprocess.check_output(cmd + ['--output', '/dev/null', '--write-out', '%{http_code}', PUBLIC + route], timeout=remaining())
             if code != b'401':
                 return False
+        if expected is not None:
+            # The switched release must report its own commit/run; 404, nulls and bad JSON are unhealthy.
+            try:
+                body = subprocess.check_output(cmd + ['--fail', PUBLIC + '/s/version'], timeout=remaining())
+            except subprocess.SubprocessError:
+                if problems is not None:
+                    problems['version'] = 'request failed'
+                return False
+            try:
+                version = json.loads(body)
+            except ValueError:
+                version = None
+            if not isinstance(version, dict):
+                if problems is not None:
+                    problems['version'] = 'invalid JSON'
+                return False
+            if version.get('commit') != expected['commit'] or version.get('run') != expected['run']:
+                if problems is not None:
+                    # Only commit/run values; never response bodies or student content.
+                    details = []
+                    if version.get('run') != expected['run']:
+                        details.append('expected run %s, got %s' % (expected['run'], version.get('run')))
+                    if version.get('commit') != expected['commit']:
+                        details.append('expected commit %s, got %s' % (expected['commit'], version.get('commit')))
+                    problems['version'] = '; '.join(details)
+                return False
         return True
     except (subprocess.SubprocessError, OSError):
         return False
 
 
-def wait_healthy():
+def wait_healthy(expected=None):
     deadline = time.monotonic() + 45
+    problems = {}
     while time.monotonic() < deadline:
-        if healthy(deadline):
+        if healthy(deadline, expected, problems):
             time.sleep(min(2, max(0, deadline - time.monotonic())))
-            if healthy(deadline):
+            if healthy(deadline, expected, problems):
                 return
         time.sleep(3)
+    if 'version' in problems:
+        raise RuntimeError('Health checks failed (version: %s)' % problems['version'])
     raise RuntimeError('Health checks failed')
 
 
@@ -368,7 +421,11 @@ def deploy(job):
         state(job, 'starting', backup=str(backup))
         point_to(release)
         run(['/usr/bin/systemctl', 'start', SERVICE], timeout=45)
-        wait_healthy()
+        # Only releases that ship the version endpoint can be checked; older ones keep the old checks.
+        expected = None
+        if (release / 'dist/studentHost/releaseManifest.js').is_file():
+            expected = {'commit': status['commit'], 'run': status['run']}
+        wait_healthy(expected)
         state(job, 'succeeded')
     except BaseException as error:
         rollback = 'not_needed'
@@ -439,7 +496,7 @@ def main():
     command = sys.argv[1]
     match = re.fullmatch(r'status (' + RUN + ')', command)
     if match:
-        print(json.dumps(read_status(STATE / match[1])))
+        print(json.dumps(query_status(STATE / match[1])))
         return
     match = re.fullmatch(r'submit ([0-9a-f]{40}) ([0-9a-f]{64}) (' + RUN + ')', command)
     if not match:
@@ -450,7 +507,7 @@ def main():
         raise SystemExit('Run already submitted; query status or use a new attempt')
     job.mkdir(mode=0o700)
     signal.signal(signal.SIGALRM, interrupted)
-    signal.alarm(90)
+    signal.alarm(RECEIVE_TIMEOUT_SECONDS)
     digest, size = hashlib.sha256(), 0
     with (job / 'release.tar.gz').open('xb') as output:
         while True:

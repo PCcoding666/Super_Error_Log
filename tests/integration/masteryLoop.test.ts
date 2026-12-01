@@ -118,6 +118,38 @@ describe('P0-3 默认流程（今天该做、当天做完）能走到掌握', ()
     expect(statuses([wrong, helped])).toEqual(['temporarily_mastered', 'temporarily_mastered']);
   });
 
+  it('最后一题的状态写入失败时仍可重试，不留下半条掌握记录', () => {
+    const [id] = seedPracticeItems(1) as [string];
+    at(3);
+    const packet = startSuggested();
+    const db = getDb();
+    const before = status(id);
+    db.exec(`CREATE TEMP TRIGGER fail_return BEFORE UPDATE OF status ON review_packet
+      WHEN NEW.status = 'returned' BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END`);
+    try {
+      expect(() => doAll(packet, day(3))).toThrow('simulated write failure');
+      expect(status(id)).toBe(before);
+      expect(db.prepare('SELECT 1 FROM review_attempt WHERE packet_id=?').get(packet)).toBeUndefined();
+      expect(masteryEvents()).toEqual([]);
+    } finally {
+      db.exec('DROP TRIGGER fail_return');
+    }
+    doAll(packet, day(3));
+    expect(status(id)).toBe('temporarily_mastered');
+    expect(masteryEvents()).toHaveLength(1);
+  });
+
+  it('确认日的凌晨即进入当天的推荐，兼容日期及旧时间戳', () => {
+    const ids = seedPracticeItems(2);
+    at(3); doAll(startSuggested(), day(3));
+    const due = day(13);
+    getDb().prepare('UPDATE error_item SET next_review_at=? WHERE id=?').run(due.toISOString(), ids[0]!);
+    due.setHours(0, 1, 0, 0);
+    vi.setSystemTime(due);
+    expect(learningRedoOverview().dueCount).toBe(2);
+    expect(tasks.suggestedPractice('/none').recommended.map(card => card.id).sort()).toEqual([...ids].sort());
+  });
+
   it('确认轮离上次作答不足 3 天（手动提前选）时保持暂时掌握，不降级也不升级', () => {
     const [id] = seedPracticeItems(1) as [string];
     at(4); doAll(startSuggested(), day(4));

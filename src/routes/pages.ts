@@ -321,13 +321,14 @@ export function pagesRouter(): Router {
   r.get('/packets/:id/pdf', requireStudent, (req, res) => {
     const packet = getPacket(String(req.params.id));
     const resolved = packet?.pdf_path ? path.resolve(packet.pdf_path) : '';
-    if (!packet?.pdf_path || !resolved.startsWith(path.resolve(packetsDir()) + path.sep) || !fs.existsSync(resolved)) {
+    const root = path.resolve(packetsDir());
+    if (!packet?.pdf_path || !resolved.startsWith(root + path.sep) || !fs.existsSync(resolved)) {
       res.status(404).send('PDF 尚未生成');
       return;
     }
     try { buildPacketPrintData(String(req.params.id)); }
     catch (e) { res.status(409).send(e instanceof Error ? e.message : '打印证据需要重新校对'); return; }
-    res.download(resolved, `复习包_${packet.week}.pdf`);
+    res.download(path.relative(root, resolved), `复习包_${packet.week}.pdf`, { root });
   });
 
   r.get('/packets/:id/print-preview', requireStudent, (req, res) => {

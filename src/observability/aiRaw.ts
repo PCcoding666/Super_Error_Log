@@ -200,24 +200,29 @@ export function openRawReader(dataDir: string): DatabaseSync | null {
 export interface RawQuery { id?: string; operation?: string; since?: string; until?: string; limit?: number }
 
 export function listAiRaw(db: DatabaseSync, query: RawQuery = {}): AiRawRecord[] {
+  return Array.from(iterateAiRaw(db, { ...query, limit: query.limit ?? 100_000 }));
+}
+
+/** Iterate one exchange at a time; raw bodies can reach half a megabyte each. */
+export function* iterateAiRaw(db: DatabaseSync, query: RawQuery = {}): Generator<AiRawRecord> {
   const clauses = ['1 = 1']; const params: (string | number)[] = [];
   if (query.id) { clauses.push('r.id = ?'); params.push(query.id); }
   if (query.operation) { clauses.push('r.operation = ?'); params.push(query.operation); }
   if (query.since) { clauses.push('r.started_at >= ?'); params.push(query.since); }
   if (query.until) { clauses.push('r.started_at < ?'); params.push(query.until); }
-  params.push(query.limit ?? 100_000);
-  const rows = db.prepare(`SELECT r.id, r.started_at, r.operation, r.model, r.request_json, r.request_truncated, r.response_raw, r.response_truncated,
-      r.http_status, r.error_code, r.error_cause, r.parse_status, r.parse_code, r.parse_site, p.text AS prompt
+  params.push(query.limit ?? -1);
+  // Archived databases can predate optional columns such as error_cause.
+  const rows = db.prepare(`SELECT r.*, p.text AS prompt
     FROM ai_raw r LEFT JOIN ai_prompt p ON p.sha256 = r.prompt_sha256
-    WHERE ${clauses.join(' AND ')} ORDER BY r.started_at, r.id LIMIT ?`).all(...params) as Array<Record<string, unknown>>;
-  return rows.map(row => {
+    WHERE ${clauses.join(' AND ')} ORDER BY r.started_at, r.id LIMIT ?`).iterate(...params);
+  for (const row of rows) {
     let request: Record<string, unknown>;
     try { request = JSON.parse(String(row.request_json)) as Record<string, unknown>; } catch { request = {}; }
     if (typeof row.prompt === 'string' && Array.isArray(request.messages)) {
       request = { ...request, messages: request.messages.map(message => message && typeof message === 'object' && (message as { role?: unknown }).role === 'system'
         ? { role: 'system', content: row.prompt } : message) };
     }
-    return {
+    yield {
       id: String(row.id), startedAt: String(row.started_at), operation: String(row.operation), model: String(row.model),
       request, requestTruncated: row.request_truncated === 1,
       responseRaw: typeof row.response_raw === 'string' ? row.response_raw : null, responseTruncated: row.response_truncated === 1,
@@ -226,5 +231,5 @@ export function listAiRaw(db: DatabaseSync, query: RawQuery = {}): AiRawRecord[]
       parseStatus: row.parse_status === 'ok' || row.parse_status === 'rejected' ? row.parse_status : null,
       parseCode: typeof row.parse_code === 'string' ? row.parse_code : null, parseSite: typeof row.parse_site === 'string' ? row.parse_site : null,
     };
-  });
+  }
 }

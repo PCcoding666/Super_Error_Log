@@ -29,7 +29,8 @@ const test = base.extend<{ gateway: { base: string; codes: string[] } }>({
     }
   },
 });
-test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block', permissions: ['microphone'],
+  launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] } });
 
 let shade = 0;
 async function jpeg(): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
@@ -101,6 +102,15 @@ test('邀请码登录后先选学段，拍照收录材料里的题，详情显�
   await expect(page.frameLocator('[data-testid="solution-figure"]').locator('#t')).toContainText(/mock 交互图已运行（看到 [1-9]/);
   await page.getByTestId('solution-close').click();
   await expect(page.getByTestId('solution-sheet')).toHaveClass(/overlay-hidden/);
+  // 真正走邀请码网关：录音带打开本页时的会话标记，模拟转写保存在对应题目的备注里。
+  await page.getByTestId('voice-button').click();
+  await expect(page.getByTestId('voice-button')).toContainText(/说完了 0:0[1-9]/);
+  const voiceResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/s/voice');
+  await page.getByTestId('voice-button').click();
+  expect((await voiceResponse).status()).toBe(200);
+  await expect(page.getByTestId('remark-status')).toHaveText('已保存');
+  await page.reload();
+  await expect(page.getByTestId('item-remark').locator('textarea')).toHaveValue(/我以为移项不用变号/);
   await page.getByTestId('back-link').click();
   await page.getByTestId('settings-link').click();
   await expect(page.getByTestId('settings-my-invite')).toHaveAttribute('href', '/s/account');

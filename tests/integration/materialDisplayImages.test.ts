@@ -1,7 +1,7 @@
 /** Display-sized materials images. Synthetic pixels only. */
 import { afterEach, expect, it } from 'vitest';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -60,7 +60,7 @@ async function fixture() {
     page: 1, order: 0, requiresDiagram: false, check: 'passed', uncertainties: [],
   };
   store.putFragment(fragment);
-  return { base, saved, source, fragment, bytes };
+  return { base, saved, source, fragment, bytes, store, dir };
 }
 
 async function jpeg(response: Response): Promise<{ width: number; height: number; bytes: number; cache: string | null; type: string | null }> {
@@ -116,4 +116,33 @@ it('writes a missing crop derivative once and then serves that file', async () =
   const full = await jpeg(await fetch(f.base + url.replace(/[?&]s=big/, '').replace(/[?&]v=[^&]+/, '')));
   expect(full.width).toBe(2400);
   expect(full.cache).toContain('no-store');
+});
+
+it('keeps the thumbnails and crops of legacy photos in a shared uploads directory separate', async () => {
+  const { base, store, dir, fragment } = await fixture();
+  const capture = store.createCapture(randomUUID());
+  store.db.prepare("INSERT INTO source_batch(id,student_id,created_at) VALUES ('legacy-batch','a',CURRENT_TIMESTAMP)").run();
+  const urls: { page: string; crop: string; width: number }[] = [];
+  for (const width of [40, 80]) {
+    const bytes = await sharp({ create: { width, height: 32, channels: 3, background: '#abc' } }).jpeg().toBuffer();
+    const hash = createHash('sha256').update(bytes).digest('hex');
+    const assetId = `ast_legacy_${width}`;
+    const filename = path.join(dir, `${hash}.jpg`);
+    writeFileSync(filename, bytes);
+    store.db.prepare("INSERT INTO source_asset(id,batch_id,filename,mime,size,content_hash,storage_path,created_at) VALUES (?,'legacy-batch',?,'image/jpeg',?,?,?,CURRENT_TIMESTAMP)")
+      .run(assetId, path.basename(filename), bytes.length, hash, filename);
+    store.db.prepare("INSERT INTO material_asset(id,owner_id,capture_id,source_asset_id,status) VALUES (?,'a',?,?,'legacy')")
+      .run(assetId, capture.id, assetId);
+    const f = { ...fragment, fragmentId: `mfr_legacy_${width}`, assetId, sourceHash: hash };
+    store.putFragment(f);
+    urls.push({ page: assetImageUrl(assetId, hash, 'thumb'), crop: fragmentCropUrl(f, 'big'), width });
+  }
+  const unrelated = await sharp({ create: { width: 16, height: 16, channels: 3, background: '#000' } }).jpeg().toBuffer();
+  // The previous release could already have populated shared derivative names.
+  writeFileSync(path.join(dir, 'thumb.jpg'), unrelated);
+  writeFileSync(path.join(dir, 'normalized.jpg'), unrelated);
+  for (const { page, crop, width } of urls) {
+    expect((await jpeg(await fetch(base + page))).width).toBe(width);
+    expect((await jpeg(await fetch(base + crop))).width).toBe(width);
+  }
 });

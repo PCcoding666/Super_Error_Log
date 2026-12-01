@@ -58,7 +58,7 @@ import { answerFollowup, askFollowup, getV2Reflection, submitV2Reflection } from
 import { acceptCorrection, directCorrection, getEvidenceView, proposeCorrection } from '../v2/correctionService.js';
 import { TRANSCRIBE_MAX_BYTES, transcribeClip } from '../v2/transcribe.js';
 import { registerStaticAssets } from './staticAssets.js';
-import { CLIENT_SHELL_ROUTES, sendClientShell } from './clientApp.js';
+import { CLIENT_SHELL_ROUTES, sendClientShell, withVoiceContext } from './clientApp.js';
 import { createStudentApi } from './api.js';
 import { fragmentCropUrl } from '../materials/displayDerivatives.js';
 import { displayImage, displaySize } from './images.js';
@@ -131,10 +131,8 @@ function render(response: Response, node: ReactNode, status = 200): void {
   response.status(status);
   const namespace = response.locals.draftNamespace as string | undefined;
   const context = response.locals.voiceContext;
-  const voice = typeof context === 'string' && /^[0-9a-f]{64}$/.test(context) ? context : '';
-  if (!namespace && !voice) { sendHtml(response, node); return; }
-  let html = renderToStaticMarkup(node);
-  if (voice) html = html.replace('</head>', `<meta name="sel-voice-context" content="${voice}"/></head>`);
+  if (!namespace && !context) { sendHtml(response, node); return; }
+  let html = withVoiceContext(renderToStaticMarkup(node), context);
   if (namespace) {
     html = html.replace(/<body\b/, `<body data-draft-namespace="${namespace}"`).replace(/(<form\b[^>]*>)([\s\S]*?)(<\/form>)/g, (_match, open: string, body: string, close: string) => `${open}${body.includes('name="namespace"') ? '' : `<input type="hidden" name="namespace" value="${namespace}"/>`}${body}${close}`);
   }
@@ -839,24 +837,23 @@ export function createWebClientRouter(options: WebClientOptions): Router {
   r.use(practiceRouter({ coachProvider: options.coachProvider, practiceReviewer:options.practiceReviewer, limiter: options.limiter, admission: options.admission, handwriting: options.handwriting, timeZone: ctx.timeZone, now: ctx.now }));
 
   // ---------- 选这周要练的题 ----------
-  const choosePage = async (request: Request, error?: string | null, reason?: string | null): Promise<ReactNode> => {
-    const state = await loadToday(ctx, request);
+  const choosePage = (request: Request, error?: string | null, reason?: string | null): ReactNode => {
     // 默认勾选与练习页「今天该做」同一组；没到期的题在「其他可以选的」里。
     return ChoosePage({ recommend: suggestedPractice(ctx.mobileDataDir), practiceSlot: getV2Settings().practiceSlot, caption: '', error, reason, ...(request.method === 'POST' ? { selectedIds: list(request.body?.itemIds) } : {}) });
   };
-  r.get('/choose', page(async (request, response) => render(response, await choosePage(request))));
+  r.get('/choose', page(async (request, response) => render(response, choosePage(request))));
 
   r.post('/choose', form, page(async (request, response) => {
     const itemIds = [...new Set(list(request.body?.itemIds).filter(id => ITEM_ID.test(id)))];
-    if (itemIds.length === 0) { failed(response, 'none_chosen'); render(response, await choosePage(request, '至少选 1 道'), 400); return; }
-    if (itemIds.length > 8) { failed(response, 'too_many'); render(response, await choosePage(request, '最多 8 道。想加这道，先去掉一道。'), 400); return; }
+    if (itemIds.length === 0) { failed(response, 'none_chosen'); render(response, choosePage(request, '至少选 1 道'), 400); return; }
+    if (itemIds.length > 8) { failed(response, 'too_many'); render(response, choosePage(request, '最多 8 道。想加这道，先去掉一道。'), 400); return; }
     const slotChoice = str(request.body?.practiceSlot);
     const practiceSlot = (slotChoice === '__other' ? str(request.body?.practiceSlotOther) : slotChoice).trim();
     const result = createPractice({ itemIds, ...(practiceSlot ? { practiceSlot } : {}) });
     if (!result.ok) {
       failed(response, result.httpStatus === 409 ? 'conflict' : 'create_failed');
       const message = result.httpStatus === 409 ? '有几道题刚刚变了，已经重新推荐。再看一眼。' : result.message;
-      render(response, await choosePage(request, message, result.httpStatus === 409 ? result.message : null), result.httpStatus);
+      render(response, choosePage(request, message, result.httpStatus === 409 ? result.message : null), result.httpStatus);
       return;
     }
     requestPrint(result.detail.id, options.coachProvider, 'all');

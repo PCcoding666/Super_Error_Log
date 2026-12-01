@@ -6,7 +6,7 @@
 
 ## 0. 2026-10-23：学生端换成 Ionic React 单页应用
 
-产品决定这一轮做减法：只保留错题本和录入，练习「即将推出」，没有底部标签栏，界面照 iOS Siri 对话列表的一屏结构。为此学生端界面改成 `client/` 里的 Ionic React 单页应用，由同一个服务器在 `/s/` 下发，数据走 `/s/native`（`src/web/api.ts`）。结构、接口、迁移状态和未搬完的部分见 [学生端单页应用](CLIENT_APP.md)。旧的服务端渲染页面保留在原路径上，没有入口，等练习模块的去留定了再清理。
+产品决定这一轮做减法：只保留错题本和录入，练习「即将推出」，没有底部标签栏，界面照 iOS Siri 对话列表的一屏结构。为此学生端界面改成 `client/` 里的 Ionic React 单页应用，由同一个服务器在 `/s/` 下发，数据走 `/s/api`（`src/web/api.ts`）。结构、接口、迁移状态和未搬完的部分见 [学生端单页应用](CLIENT_APP.md)。旧的服务端渲染页面保留在原路径上，没有入口，等练习模块的去留定了再清理。
 
 2026-10-24：详情页改成五块（你写的、批改痕迹、章节与知识点、正确答案、错因备注），AI 解答（qwen3.8-max、看图、交互图）在后台排队生成，识别结果可改、可拍照录入答案、备注可语音输入。新增三张表，需人工发布；取舍、证据和给服务器 agent 的发布提示词见 [详情页解答验收](quality/2026-10-24-item-detail-insight.md)。
 
@@ -77,7 +77,7 @@
 | `src/mobile/` | 图片识别、先找题后精读、队列/容量/重试、旧原生App API |
 | `src/bridge/recognitionToItems.ts` | 已选/自动识别的题桥接为学习记录，避免重复 |
 | `src/v2/` | 周数据、练习选择、追问、修正、打印快照、回传和总结 |
-| `src/web/router.ts` / `views/` | 当前手机网页路由与SSR页面，无React hydration |
+| `client/`、`src/web/api.ts`、`src/web/router.ts` | Ionic 学生应用、JSON 接口和网页路由；旧 SSR 页面保留在 `src/web/views/` |
 | `src/web/assets.ts` / `clientScript.ts` / `photoUpload.ts` | 静态壳与浏览器渐进增强、图片转换/上传；CSS/JS 内容指纹自动更新缓存 |
 | `src/web/weekPlan.ts` | 今天页和本周各步骤的下一步指引 |
 | `src/ai/asr.ts` | Qwen ASR；密钥留在服务端，转写结果可编辑再提交 |
@@ -118,8 +118,6 @@ npx playwright test tests/e2e/studentHost.spec.ts tests/e2e/photoUpload.spec.ts
 `tests/e2e/studentHostServer.ts`由测试fork启动，以IPC传本机地址和测试邀请码；不要直接运行它等终端打印网址。浏览器测试自动清理临时学生目录。`tests/fixtures/photo-upload.heic`是1994字节的纯色合成图片，不是用户照片。
 
 CI：`.github/workflows/ci.yml`在每个PR以及 `main` 推送时验证；**仅 `main` push 全绿后自动发布**。详见[CI说明](ci.md)和[发布说明](../deploy/ci/README.md)。Cloud的实现报告要区分本地测试、Actions检查、线上运行和用户验收。
-
-已知开发限制：旧本地PDF下载使用Express默认dotfiles策略，工作树位于隐藏路径（例如`.codex`）时可能404；上次在非隐藏目录的等内容副本验收通过。不要因此改宽整个生产静态文件访问权限。
 
 ## 新增开发：管理后台（2026-10-20，未部署）
 

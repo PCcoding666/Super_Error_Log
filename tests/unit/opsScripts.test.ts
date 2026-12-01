@@ -72,6 +72,40 @@ describe('daily backup snapshot', () => {
     } finally { live.close(); }
   });
 
+  it('preserves the last good snapshot when a database header becomes unreadable', async () => {
+    const { snapshot, config } = await load('sel-backup.mjs');
+    const now = new Date('2026-10-22T04:00:00Z');
+    const cfg = config();
+    const live = studentDb(); live.close();
+    await snapshot(cfg, { now });
+    const rel = 'student-host/students/0000aaaa-synthetic/app.db';
+    const prior = path.join(backups, '2026-10-22/db', rel);
+    const original = fs.readFileSync(prior);
+    fs.writeFileSync(path.join(data, rel), 'damaged');
+    const result = await snapshot(cfg, { now });
+    expect(result.ok).toBe(false);
+    expect(result.failures.join(' ')).toContain(rel);
+    expect(fs.readFileSync(prior)).toEqual(original);
+  });
+
+  it('refuses a retention period that would prune the newly created snapshot', async () => {
+    const { config } = await load('sel-backup.mjs');
+    for (const days of ['0', '0.5']) {
+      process.env.SEL_BACKUP_KEEP_DAYS = days;
+      expect(() => config()).toThrow(/SEL_BACKUP_KEEP_DAYS/);
+    }
+  });
+
+  it('does not publish or prune backups if a source directory cannot be read', async () => {
+    const { snapshot, config } = await load('sel-backup.mjs');
+    fs.mkdirSync(path.join(backups, '2026-09-01'), { recursive: true });
+    // Passing a file as the source deterministically produces ENOTDIR, including as root.
+    const cfg = { ...config(), dataDir: path.join(data, 'student-host/registry.db') };
+    const now = new Date('2026-10-22T04:00:00Z');
+    await expect(snapshot(cfg, { now })).rejects.toThrow(/ENOTDIR/);
+    expect(fs.readdirSync(backups)).toEqual(['2026-09-01']);
+  });
+
   it('keeps 14 days and only removes snapshot-named directories', async () => {
     const { prune, config } = await load('sel-backup.mjs');
     for (const name of ['2026-10-01', '2026-10-08', '2026-10-09', '2026-10-21', 'notes']) fs.mkdirSync(path.join(backups, name), { recursive: true });
@@ -159,6 +193,37 @@ describe('restore', () => {
     expect(() => restore({ from, target: path.join(root, 'live-nouser'), live: true, confirmStopped: true, serviceActive: () => false,
       isRoot: () => true, resolveOwner: () => null, chown: () => undefined })).toThrow(/查不到应用用户/);
     expect(fs.existsSync(path.join(root, 'live-nouser'))).toBe(false);
+  });
+
+  it('requires a confirmed stopped state for a live restore', async () => {
+    const { defaultServiceActive } = await load('sel-restore.mjs');
+    expect(defaultServiceActive(() => ({ status: 3, stdout: 'inactive\n' }))).toBe(false);
+    expect(defaultServiceActive(() => ({ status: 0, stdout: 'active\n' }))).toBe(true);
+    for (const result of [{ status: 3, stdout: 'deactivating' }, { status: 1, stdout: '' }, { status: null }]) {
+      expect(() => defaultServiceActive(() => result)).toThrow(/无法确认/);
+    }
+  });
+
+  it('refuses an incomplete photo snapshot before moving the live target', async () => {
+    const { restore } = await load('sel-restore.mjs');
+    const from = await snapshotDir();
+    fs.unlinkSync(path.join(from, 'files/student-host/students/0000aaaa-synthetic/photos/page-2.jpg'));
+    expect(() => restore({ from, target: data, live: true, confirmStopped: true, serviceActive: () => false })).toThrow(/快照不完整/);
+    expect(fs.existsSync(path.join(data, 'env'))).toBe(true);
+    expect(fs.readdirSync(root).filter(name => name.includes('before-restore'))).toEqual([]);
+  });
+
+  it('refuses older snapshots containing an unverified database among ordinary files', async () => {
+    const { restore } = await load('sel-restore.mjs');
+    const from = await snapshotDir();
+    const manifestFile = path.join(from, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
+    fs.writeFileSync(path.join(from, 'files/unverified.db'), 'damaged');
+    manifest.files += 1;
+    fs.writeFileSync(manifestFile, JSON.stringify(manifest));
+    const target = path.join(root, 'drill');
+    expect(() => restore({ from, target })).toThrow(/快照不完整/);
+    expect(fs.existsSync(target)).toBe(false);
   });
 
   it('rejects a tampered snapshot', async () => {

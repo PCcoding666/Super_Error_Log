@@ -37,7 +37,8 @@ checksum="$(sha256sum "$archive" | cut -d ' ' -f 1)"
 
 # Submission is idempotently identified by run+attempt. If SSH drops after queuing,
 # query status; do not upload again or cancel the server's independent systemd job.
-if ! timeout 120 ssh "${ssh_args[@]}" "submit ${GITHUB_SHA} ${checksum} ${run_id}" < "$archive"; then
+# Must stay above the server's RECEIVE_TIMEOUT_SECONDS (300) plus a margin.
+if ! timeout 330 ssh "${ssh_args[@]}" "submit ${GITHUB_SHA} ${checksum} ${run_id}" < "$archive"; then
   echo 'Submission connection ended; checking whether the server accepted this run.'
 fi
 last_phase=''
