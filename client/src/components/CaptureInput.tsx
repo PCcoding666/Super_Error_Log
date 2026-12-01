@@ -1,9 +1,8 @@
 import { useNavigate } from 'react-router-dom';
 import { useEffect, useRef, type ChangeEvent, type ReactNode } from 'react';
-import { pickedFileDestination, type CaptureRouteKind } from '../lib/captureEntry';
-import { captureSession, type CaptureMode } from '../lib/captureSession';
+import { commitPickedFiles } from '../lib/captureCommit';
+import { type CaptureMode } from '../lib/captureSession';
 import { bindPickerSession, watchChooser } from '../lib/chooserWatch';
-import { uploader } from '../lib/uploader';
 
 /**
  * 拍照和相册是两个文件框，手指点在框自己身上。
@@ -19,22 +18,13 @@ import { uploader } from '../lib/uploader';
  */
 const ACCEPT = 'image/*';
 
-function usePickFiles(route: CaptureRouteKind | null, explicit: CaptureMode | undefined): (event: ChangeEvent<HTMLInputElement>) => void {
+function usePickFiles(explicit: CaptureMode | undefined): (event: ChangeEvent<HTMLInputElement>) => void {
   const navigate = useNavigate();
   return event => {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
     if (!files.length) return;
-    // 多页先留在本页。还没确认是材料流程时，不按 localStorage 里的多页进托盘。
-    // 材料流程里已经有一组时，新照片并进这一组，不另开一次上传。
-    if (pickedFileDestination(route, explicit, captureSession.pages.length) === 'tray') {
-      if (captureSession.mode !== 'multi') captureSession.setMode('multi');
-      captureSession.add(files);
-      return;
-    }
-    if (captureSession.mode !== 'single') captureSession.setMode('single');
-    uploader.add(files);
-    navigate('/new');
+    void commitPickedFiles(files, explicit, navigate);
   };
 }
 
@@ -46,13 +36,11 @@ export function PickLabel(props: {
   inputId?: string;
   /** Spoken name for this file control. Defaults to 拍照 / 从相册选择. */
   inputLabel?: string;
-  /** Route known when this label was rendered. Unknown and legacy commits are 单页. */
-  route?: CaptureRouteKind | null;
   /** iOS: one input. The system sheet already offers the camera and the library. */
   combined?: boolean;
   /**
-   * Set only when this label itself is the mode choice (the sheet). Omitted labels follow the open tray.
-   * Written when a file arrives, not when the picker merely opens, so cancelling does not persist 多页.
+   * The intended mode for this label: the sheet's chosen mode, or the remembered mode for a direct entry.
+   * It is only persisted when a file actually arrives on a materials route, so cancelling does not change it.
    */
   mode?: CaptureMode;
   /** The student tapped this input. Keep it mounted until the picker finishes. */
@@ -61,7 +49,7 @@ export function PickLabel(props: {
   onCancel?: () => void;
   children: ReactNode;
 }): ReactNode {
-  const onChange = usePickFiles(props.route ?? null, props.mode);
+  const onChange = usePickFiles(props.mode);
   const stopSession = useRef<(() => void) | null>(null);
   useEffect(() => () => { stopSession.current?.(); stopSession.current = null; }, []);
   const album = props.kind === 'album' || props.combined === true;

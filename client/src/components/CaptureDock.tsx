@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { flushSync } from 'react-dom';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { CAPTURE_MODE_NOTE, captureEntryAction, captureSheet, pickerLease, showCaptureModeBar, type CaptureRouteKind } from '../lib/captureEntry';
+import { CAPTURE_MODE_NOTE, captureEntryAction, captureModeControlLocked, captureSheet, pickerLease, showCaptureModeControl, type CaptureRouteKind } from '../lib/captureEntry';
 import { MAX_SET_PAGES, captureSession, hintsForPages, useCaptureSession, type CaptureMode } from '../lib/captureSession';
 import { uploader } from '../lib/uploader';
 import { PickLabel } from './CaptureInput';
@@ -18,24 +18,31 @@ function useCaptureRoute(): CaptureRouteKind | null {
   return route;
 }
 
-/** Pill on an open multi-page tray. The first choice is the sheet, not this bar. */
-export function CaptureModeSwitch(): ReactNode {
-  const route = useCaptureRoute();
+/**
+ * The explicit mode control (#111): a compact chip on the corner dock, a quiet text link on the inline
+ * intake dock. It shows the remembered mode and opens the single/multi sheet on tap. While a set is open
+ * it is disabled with a hint — changing mode must wait for 完成 or 放弃这组, and never discards or submits.
+ * This is not an always-on mode bar over the idle list.
+ */
+function CaptureModeControl(props: { placement: 'corner' | 'inline'; pageCount: number }): ReactNode {
   const { mode } = useCaptureSession();
-  if (route !== 'materials') return null;
-  return <div className="capture-mode-switch">
-    <div className="capture-mode-bar" role="radiogroup" aria-label="拍摄模式" data-testid="capture-mode-bar">
-      <button type="button" role="radio" aria-checked={mode === 'single'} data-testid="capture-mode-single" onClick={() => captureSession.setMode('single')}>单页</button>
-      <button type="button" role="radio" aria-checked={mode === 'multi'} data-testid="capture-mode-multi" onClick={() => captureSession.setMode('multi')}>多页</button>
-    </div>
-    <p className="capture-mode-note" data-testid="capture-mode-note">{CAPTURE_MODE_NOTE[mode]}</p>
+  const locked = captureModeControlLocked(props.pageCount);
+  const label = mode === 'multi' ? '多页' : '单页';
+  const open = (): void => { if (!locked) captureSheet.show(); };
+  const ariaLabel = locked ? `拍摄模式：${label}，先完成或放弃这组` : `拍摄模式：${label}，点按更改`;
+  const control = props.placement === 'corner'
+    ? <button type="button" className="capture-mode-chip" data-testid="capture-mode-control" disabled={locked} aria-disabled={locked} aria-label={ariaLabel} onClick={open}>{label} <span aria-hidden="true">▾</span></button>
+    : <button type="button" className="capture-mode-link" data-testid="capture-mode-control" disabled={locked} aria-disabled={locked} aria-label={ariaLabel} onClick={open}>{label} · 更改</button>;
+  return <div className="capture-mode-control">
+    {control}
+    {locked ? <p id="capture-mode-hold" className="capture-mode-hold" data-testid="capture-mode-hold" role="status">先完成或放弃这组</p> : null}
   </div>;
 }
 
 /**
- * 新增. Idle materials opens the mode sheet. Legacy, and an open multi-page tray, are a real file label.
- * A tray switched back to 单页 stays closed until 完成 or 放弃.
- * Do not script a click on a hidden file input.
+ * 新增. Always a real file label opened by the student's own tap (#111): the remembered mode decides
+ * where the file goes, so a routine shot needs no mode-selection tap. Legacy and an open multi-page tray
+ * are handled at file-arrival time. Do not script a click on a hidden file input.
  */
 export function CaptureEntry(props: {
   className?: string;
@@ -43,48 +50,17 @@ export function CaptureEntry(props: {
   inputId?: string;
   children: ReactNode;
 }): ReactNode {
-  const route = useCaptureRoute();
-  const { mode, pages } = useCaptureSession();
-  const leased = useRef(false);
-  const pinSingle = useRef(false);
+  const { mode } = useCaptureSession();
   const leaseEnd = useRef<(() => void) | null>(null);
-  const [, bump] = useState(0);
-  const action = captureEntryAction(route, pages.length, mode);
-  const disarm = (): void => {
-    if (!leased.current) return;
-    leased.current = false;
-    pinSingle.current = false;
-    leaseEnd.current?.();
-    leaseEnd.current = null;
-    bump(value => value + 1);
-  };
   const arm = (): void => {
-    if (leased.current) return;
-    // A picker opened before materials is known must stay 单页, even if the route arrives as materials
-    // and localStorage still says 多页.
-    pinSingle.current = route !== 'materials';
-    leased.current = true;
+    if (leaseEnd.current) return;
     leaseEnd.current = pickerLease.begin();
-    bump(value => value + 1);
   };
-  useEffect(() => () => {
+  const disarm = (): void => {
     leaseEnd.current?.();
     leaseEnd.current = null;
-    leased.current = false;
-  }, []);
-  if (!leased.current && action === 'held') {
-    return <button
-      type="button"
-      className={`${props.className ?? ''} is-held`}
-      data-testid={props.testId}
-      aria-label="新增"
-      aria-disabled="true"
-      aria-describedby="capture-mode-hold"
-    >{props.children}</button>;
-  }
-  if (!leased.current && action === 'sheet') {
-    return <button type="button" className={props.className} data-testid={props.testId} onClick={() => captureSheet.show()}>{props.children}</button>;
-  }
+  };
+  useEffect(() => () => { leaseEnd.current?.(); leaseEnd.current = null; }, []);
   return <PickLabel
     kind="album"
     combined
@@ -92,15 +68,14 @@ export function CaptureEntry(props: {
     testId={props.testId}
     inputId={props.inputId ?? 'camera-input'}
     inputLabel="新增"
-    route={route}
-    mode={pinSingle.current || route !== 'materials' ? 'single' : mode}
+    mode={mode}
     onArm={arm}
     onPicked={disarm}
     onCancel={disarm}
   >{props.children}</PickLabel>;
 }
 
-/** Mode sheet. 单页 / 多页 does not open the picker. 开始 is the file label, and the sheet hides on that tap. */
+/** Mode sheet. 单页 / 多页 pick a draft; 开始 is the real file label. The mode is saved only when a file arrives. */
 export function CaptureModeSheet(): ReactNode {
   const route = useCaptureRoute();
   const [open, setOpen] = useState(captureSheet.open);
@@ -139,12 +114,10 @@ export function CaptureModeSheet(): ReactNode {
         combined
         className="pick-button pick-solid capture-sheet-go"
         testId="capture-start"
-        inputId="camera-input"
+        inputId="capture-start-input"
         inputLabel="开始"
-        route={route}
         mode={draft}
         onArm={() => {
-          captureSession.setMode(draft);
           flushSync(() => setPicking(true));
           captureSheet.hide();
         }}
@@ -157,17 +130,16 @@ export function CaptureModeSheet(): ReactNode {
 }
 
 /**
- * Bottom capture control. One 新增 on every phone.
- * The mode pill on this dock is only the open tray; the first choice is the sheet.
+ * Bottom capture control. One 新增 on every phone, opened directly in the remembered mode (#111).
+ * The mode chip / link is the only way to reach the single/multi sheet; there is no mode bar over the idle list.
  */
 export function CaptureDock(props: {
   placement: 'corner' | 'inline';
   /** Empty notebook already shows 新增 in the page body. */
   showAdd?: boolean;
-  showMode?: boolean;
 }): ReactNode {
   const navigate = useNavigate();
-  const { mode, pages, overflow } = useCaptureSession();
+  const { pages, overflow } = useCaptureSession();
   // Ionic keeps the previous page mounted. A second dock would cover this one and duplicate the file input.
   const [active, setActive] = useState(true);
   const route = useCaptureRoute();
@@ -175,14 +147,14 @@ export function CaptureDock(props: {
   useIonViewWillLeave(() => { setActive(false); captureSheet.hide(); });
   useEffect(() => {
     if (!active || route !== 'legacy') return;
-    captureSession.setMode('single');
+    // Legacy is single-only and must not overwrite the remembered mode. A tray staged before we knew this
+    // server is legacy must not sit here as 多页: upload those photos as single pages.
     if (captureSession.pages.length === 0) return;
-    // A tray staged before we knew this server is legacy must not sit here as 多页. Upload the photos as single pages.
     const staged = captureSession.take();
     uploader.add(staged.map(page => page.file));
     navigate('/new');
   }, [active, route, navigate]);
-  const action = captureEntryAction(route, pages.length, mode);
+  const action = captureEntryAction(route, pages.length, captureSession.mode);
   if (!active) return null;
   const tray = pages.length > 0;
   const finish = (): void => {
@@ -195,6 +167,7 @@ export function CaptureDock(props: {
     className={props.placement === 'inline' ? 'pick-button pick-text' : 'pick-button pick-solid capture-add-fab'}
     testId="capture-add"
   >新增</CaptureEntry>;
+  const control = showCaptureModeControl(route) ? <CaptureModeControl placement={props.placement} pageCount={pages.length} /> : null;
   const body = <>
     {tray ? <div className="capture-tray" data-testid="capture-tray">
       <div className="capture-tray-head">
@@ -216,9 +189,9 @@ export function CaptureDock(props: {
       </ul>
       {overflow ? <p className="capture-overflow" data-testid="capture-overflow">一次最多 {MAX_SET_PAGES} 页</p> : null}
     </div> : null}
-    {action === 'held' ? <p id="capture-mode-hold" className="capture-mode-hold" data-testid="capture-mode-hold" role="status">这组还在。先点完成或放弃，再拍单页。</p> : null}
-    {props.showMode !== false && showCaptureModeBar(route, pages.length) ? <CaptureModeSwitch /> : null}
+    {props.placement === 'corner' ? control : null}
     {add}
+    {props.placement === 'inline' ? control : null}
   </>;
   const dock = props.placement === 'inline'
     ? <div className="capture-inline" data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{body}</div>
