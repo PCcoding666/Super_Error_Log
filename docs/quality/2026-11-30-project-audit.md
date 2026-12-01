@@ -8,6 +8,7 @@ Reviewed the 856 tracked-file inventory on `main` at `da02991`. The review follo
 | --- | --- | --- |
 | Voice notes | A signed-in student's recording received HTTP 409. The Ionic page lacked the recording session context required by the gateway. | Bind recordings to the session that opened the page. Browser regression uses a synthetic microphone through the invitation gateway and verifies the transcript after reload. |
 | Uploads | Starting another batch dropped pending files. Leaving a multi-page set after a partial failure could also strand a saved page. | Carry unfinished entries into the next batch and retain their original request IDs. A two-page regression checks that the saved page completes exactly once. |
+| Large images | A synthetic 48 MP upload received HTTP 503 after the browser had reduced it to 4096 × 3072. Server normalization encoded the page twice before the worker's memory check. | Resize and normalize the material source in one pass. The browser regression downloads the stored JPEG to check its dimensions. The worker retains its memory limit. |
 | Undo | Dismissing the first removal notification could clear the second removal's Undo action. A failed restore was hard to retry. | Bind dismissal to the matching notification and keep failed IDs for retry. Checked consecutive removals and a failed restore followed by a successful retry. |
 | Worksheet images | Two older photos sharing an uploads directory could return the first photo's cached thumbnail or crop. | Isolate generated files by source, version display URLs, and keep original-image links free of display parameters. HTTP tests use distinguishable synthetic images. |
 | Learning records | Due counts and recommendation eligibility disagreed around local midnight. A failed final packet update could leave an attempt recorded and block retry. | Apply the same calendar-day rule in both paths and save the result, mastery event and packet update together. Test an injected failure followed by a successful retry. |
@@ -21,6 +22,8 @@ The student proof used a temporary invitation fixture with mock providers. Scree
 ## Native iPhone branch
 
 [PR #175](https://github.com/PCcoding666/Super_Error_Log/pull/175) follows the native client on `ios/main`. The audit reproduced a late upload completion updating the next account's batch and queued album photos disappearing when starting another batch. Account switching and unfinished uploads have separate synthetic Swift regressions. The PR records simulator and CI results for its current revision.
+
+On a physical iPhone, an in-progress image decode may outlast the upload preparation timeout. Measure cancellation latency and peak memory with large photos before changing that timeout.
 
 ## Items for the maintainer
 
