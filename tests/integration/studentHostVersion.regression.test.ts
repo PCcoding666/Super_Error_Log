@@ -223,20 +223,20 @@ describe('GET /s/version regression (issue #195)', () => {
     }
   });
 
-  it('req 5c: createdAt must be a non-empty string of at most 64 chars; other fields survive', async () => {
+  it('req 5c: createdAt must be the exact toISOString() shape CI writes; other fields survive', async () => {
     const commit = sha('6a');
     const run = '24680-12';
-    const invalid: unknown[] = ['', 't'.repeat(65), 1763627400000, true, null];
+    const invalid: unknown[] = ['', 'u'.repeat(24), '2026-12-01', '2026-12-01T08:30:00Z', '2026-12-01 08:30:00.000Z', ' 2026-12-01T08:30:00.000Z', 1763627400000, true, null];
     for (const createdAt of invalid) {
       const env = await hostFor({ commit, run, createdAt });
       const result = await version(env.base);
       expect(result.status).toBe(200);
       expect(result.body).toEqual({ commit, run, createdAt: null });
     }
-    // Exactly 64 characters is still accepted, and the other two fields stay intact.
-    const atLimit = 'u'.repeat(64);
-    const env = await hostFor({ commit, run, createdAt: atLimit });
-    expect((await version(env.base)).body).toEqual({ commit, run, createdAt: atLimit });
+    // A real new Date().toISOString() value is kept, and the other two fields stay intact.
+    const iso = '2031-07-09T04:05:06.789Z';
+    const env = await hostFor({ commit, run, createdAt: iso });
+    expect((await version(env.base)).body).toEqual({ commit, run, createdAt: iso });
   });
 
   it('req 6: cache-control is exactly no-store', async () => {
