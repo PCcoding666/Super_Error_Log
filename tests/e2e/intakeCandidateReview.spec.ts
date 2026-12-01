@@ -456,3 +456,46 @@ test('a failed select keeps the student on intake with the picks and a reason', 
     expect(selectCount).toBe(3);
   } finally { await g.close(); }
 });
+
+test('a pending select result carries the notice home once, and a reload does not repeat it', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [{ parts: [
+    { role: 'question', number: '1', text: '1. NOTICE-A 计算 1+1。' },
+    { role: 'question', number: '2', text: '2. NOTICE-B 计算 2+2。' },
+  ] }] });
+  const selectPosts = trackSelects(page);
+  // The server keeps the picks pending verification: select succeeds with a pending count.
+  await page.route(/\/intake\/photos\/[^/]+\/select$/, async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, included: 0, pending: 2, skipped: 0 }),
+    });
+  });
+  const notice = '已保存选择；未通过校验的题暂未收录，请重试或补拍清楚的照片。';
+  const noticeToasts = async (): Promise<number> => page.locator('ion-toast')
+    .evaluateAll((elements, message) => elements.filter(element => (element as { message?: string }).message === message).length, notice);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadOne(page, await jpeg({ r: 205, g: 215, b: 225 }), false);
+    // Let verification finish first, so the photo is terminal and the expected copy is deterministic.
+    await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state)))).toBe(true);
+    const photo = page.locator('section.intake-photo');
+    await expect(photo.getByTestId('pick-candidate')).toHaveCount(2, { timeout: 30_000 });
+    await photo.getByTestId('pick-page').click();
+    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/s/');
+    expect(selectPosts).toHaveLength(1);
+    // The notice shows on home exactly once…
+    await expect.poll(() => toastText(page)).toContain(notice);
+    expect(await noticeToasts()).toBe(1);
+    // …dismisses on its own and does not come back while staying on home…
+    await expect.poll(() => toastText(page), { timeout: 10_000 }).not.toContain(notice);
+    // …and a reload must not resurrect it: the navigation state was consumed.
+    await page.reload();
+    await expect(page.getByTestId('empty-notebook')).toBeVisible({ timeout: 20_000 });
+    expect(await noticeToasts()).toBe(0);
+    expect(await toastText(page)).not.toContain(notice);
+  } finally { await g.close(); }
+});

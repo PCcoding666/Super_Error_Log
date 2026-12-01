@@ -6,7 +6,7 @@ import { initialUploadDayFilter, intakeListParams, intakeResponseMatches, intake
 import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, IntakeResponse } from '../../../src/web/apiTypes';
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionCountText, selectionTotals } from '../../../src/web/intakeSelection';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
-import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan } from '../lib/intakeFinish';
+import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, orderCandidates, pageNote, processLabel, shouldPreselect } from '../lib/intakeVerdict';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
@@ -82,15 +82,23 @@ export function IntakePage(): ReactNode {
   const hiddenCandidatesRef = useRef(hiddenCandidates);
   const hiddenQuestionsRef = useRef(hiddenQuestions);
   const picksRef = useRef(picked);
+  const dataRef = useRef(data);
   hiddenCandidatesRef.current = hiddenCandidates;
   hiddenQuestionsRef.current = hiddenQuestions;
   picksRef.current = picked;
+  dataRef.current = data;
   const inFlightCandidateIds = useRef(new Set<string>());
   const inFlightQuestionIds = useRef(new Set<string>());
   const deleteQueue = useRef(createDeleteQueue());
   const [toast, setToast] = useState<string | null>(null);
   const [toastMs, setToastMs] = useState(3000);
   const [finishing, setFinishing] = useState(false);
+  const finishingRef = useRef(finishing);
+  finishingRef.current = finishing;
+  // 主按钮提交期间整页上锁：勾选、加入、删除一律不生效。运行中新加的勾选不会被悄悄丢掉，去掉的勾选也不会被多提交。
+  function guard<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
+    return lockedWhileFinishing(() => finishingRef.current, handler);
+  }
   const notify = (message: string, duration = 3000): void => {
     setToastMs(duration);
     setToast(message);
@@ -278,7 +286,7 @@ export function IntakePage(): ReactNode {
     setDeletePending(count => count + 1);
     void deleteQueue.current.enqueue(task).finally(() => setDeletePending(count => Math.max(0, count - 1)));
   };
-  const beginQuestionDelete = (id: string): void => {
+  const beginQuestionDelete = guard((id: string): void => {
     if (!id || inFlightQuestionIds.current.has(id)) return;
     inFlightQuestionIds.current.add(id);
     const next = new Set(hiddenQuestionsRef.current);
@@ -307,8 +315,8 @@ export function IntakePage(): ReactNode {
       }
       await reload();
     });
-  };
-  const beginCandidateDelete = (requested: readonly CandidateDeleteBatch[]): void => {
+  });
+  const beginCandidateDelete = guard((requested: readonly CandidateDeleteBatch[]): void => {
     const batches = requested
       .map(batch => ({ photoId: batch.photoId, ids: batch.ids.filter(id => id && !inFlightCandidateIds.current.has(id)) }))
       .filter(batch => batch.photoId && batch.ids.length);
@@ -362,8 +370,8 @@ export function IntakePage(): ReactNode {
       }
       await reload();
     });
-  };
-  const confirmDelete = (pending: PendingDelete): void => {
+  });
+  const confirmDelete = guard((pending: PendingDelete): void => {
     const count = pending.kind === 'candidates' ? pending.batches.reduce((sum, batch) => sum + batch.ids.length, 0) : 0;
     if (pending.kind === 'candidates' && !count) return;
     const several = count > 1;
@@ -382,8 +390,8 @@ export function IntakePage(): ReactNode {
         { text: '取消', role: 'cancel' },
       ],
     });
-  };
-  const include = async (photo: IntakePhoto): Promise<void> => {
+  });
+  const include = guard(async (photo: IntakePhoto): Promise<void> => {
     const addable = new Set(orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
     const ids = [...(picked[photo.id] ?? [])].filter(id => addable.has(id));
     if (!ids.length) return;
@@ -399,7 +407,7 @@ export function IntakePage(): ReactNode {
     }
     catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
     await reload();
-  };
+  });
   // 主按钮：先把没提交的勾选按照片逐张交给现有的 api.select，全部成功才 finishBatch 回首页。
   // 任何一张失败就留在录入页，保留那一张的勾选并提示原因。pending 照常算成功，提示带到首页显示。
   const finish = async (): Promise<void> => {
@@ -410,10 +418,8 @@ export function IntakePage(): ReactNode {
         plan: intakeFinishPlan(picksRef.current, listReady ? data?.photos ?? [] : []),
         selectLimit,
         select: (photoId, ids) => api.select(photoId, ids),
-        isTerminal: photoId => {
-          const photo = data?.photos.find(item => item.id === photoId);
-          return photo?.progress?.stage === 'done' || photo?.state === 'failed';
-        },
+        // 校验什么时候结束由最新列表说了算：运行中刚校验完的照片要用「暂未收录」的文案，不能用按下按钮那一刻的旧状态。
+        isTerminal: terminalLookup(() => dataRef.current?.photos),
         clearPicks: (photoId, ids) => {
           setPicked(currentPicks => {
             const gone = new Set(ids);
@@ -429,7 +435,7 @@ export function IntakePage(): ReactNode {
       setFinishing(false);
     }
   };
-  const setPick = (photoId: string, id: string, selected: boolean): void => {
+  const setPick = guard((photoId: string, id: string, selected: boolean): void => {
     touched.current.add(intakePickKey(photoId, id));
     const prev = picked[photoId] ?? new Set<string>();
     if (selected && !prev.has(id) && prev.size >= selectLimit) {
@@ -444,15 +450,15 @@ export function IntakePage(): ReactNode {
       if (selected) next.add(id); else next.delete(id);
       return { ...currentPicks, [photoId]: next };
     });
-  };
-  const togglePage = (photo: IntakePhoto): void => {
+  });
+  const togglePage = guard((photo: IntakePhoto): void => {
     const displayed = orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id);
     for (const id of displayed) touched.current.add(intakePickKey(photo.id, id));
     const selected = [...(picked[photo.id] ?? [])];
     const result = selectDisplayedPage(selected, displayed, selectLimit, pagePickState(selected, displayed) === 'all' ? 'none' : 'all');
     if (result.truncated) notify(`一次最多加入 ${selectLimit} 道，多出来的请分批加入。`);
     setPicked(currentPicks => ({ ...currentPicks, [photo.id]: new Set(result.ids) }));
-  };
+  });
   const openDetail = (photo: IntakePhoto, candidate: IntakeCandidate, addable = true): void => {
     if (scrollerRef.current) liveScroll.current = scrollerRef.current.scrollTop;
     savedScroll.current = liveScroll.current;
@@ -582,7 +588,7 @@ export function IntakePage(): ReactNode {
         {photo.failure ? <IonItem lines="none" className="intake-failure">
           <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure.detail}</p></IonLabel>
           {photo.failure.retryable ? <IonButton slot="end" fill="clear" onClick={() => { void api.retry(photo.id).then(reload).catch(caught => notify(caught instanceof Error ? caught.message : '没重试成功')); }}>重试</IonButton> : null}
-          {data?.mode === 'legacy' ? <IonButton slot="end" fill="clear" color="medium" onClick={() => { void api.dismiss(photo.id).then(reload); }}>不要了</IonButton> : null}
+          {data?.mode === 'legacy' ? <IonButton slot="end" fill="clear" color="medium" onClick={guard(() => { void api.dismiss(photo.id).then(reload); })}>不要了</IonButton> : null}
         </IonItem> : null}
       </IonList>
     </section>;
@@ -596,7 +602,7 @@ export function IntakePage(): ReactNode {
     const pickState = pagePickState(selected.map(candidate => candidate.id), displayed);
     const hasFocus = ordered.some(row => row.focus);
     const failedPhotos = failedGroupPhotos(group.photoIds, photos);
-    const toggleGroup = (): void => {
+    const toggleGroup = guard((): void => {
       const clearing = pickState === 'all';
       const byPhoto = new Map<string, string[]>();
       for (const candidate of addable) {
@@ -613,8 +619,8 @@ export function IntakePage(): ReactNode {
         }
         return next;
       });
-    };
-    const includeGroup = async (): Promise<void> => {
+    });
+    const includeGroup = guard(async (): Promise<void> => {
       const byPhoto = new Map<string, string[]>();
       for (const candidate of selected) {
         if (!candidate.photoId) continue;
@@ -640,7 +646,7 @@ export function IntakePage(): ReactNode {
         });
       } catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
       await reload();
-    };
+    });
     return <section key={group.id} className="intake-photo" data-testid="intake-question-card" data-question={group.title}>
       <IonList inset lines="full">
         <IonItem lines="full" className="intake-head" detail={false}>
@@ -771,6 +777,7 @@ export function IntakePage(): ReactNode {
       <div className="bottom-space intake-space" data-testid="intake-scroll-pad" style={dockPad > 0 ? { height: dockPad } : undefined} />
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}
+        {finishing ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-finish-progress"><IonSpinner name="lines-small" /> 正在加入…</p> : null}
         <p className="intake-selected" role="status" data-testid="intake-selected">{selectedText}</p>
         <IonButton expand="block" shape="round" size="large" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done"><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
         <CaptureDock placement="inline" />

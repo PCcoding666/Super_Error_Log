@@ -38,6 +38,7 @@ export function intakeFinishPlan(
     const photo = byId.get(photoId);
     let kept: string[];
     if (!photo) {
+      // Hidden-photo picks are submitted unvalidated on purpose: the server answers skipped/already for stale ones, so the count may overstate what lands.
       kept = [...ids];
     } else {
       const offered = new Map(photo.candidates.map(candidate => [candidate.id, candidate]));
@@ -69,6 +70,40 @@ export function selectNotice(result: IntakeSelectResult, terminal: boolean): str
   }
   if (result.skipped) return `${result.skipped} 道未加入，请查看更新后的题目再试。`;
   return null;
+}
+
+/**
+ * While the main finish run is submitting, the page is locked: a pick added mid-run would never be
+ * submitted (lost on navigation), a pick removed mid-run would still be submitted, and a parallel
+ * select/delete would race the run. Wrap every pick/submit/delete handler so it no-ops until the run
+ * ends; a failed finish unlocks the page again. The flag is read at call time, never at wrap time.
+ */
+export function lockedWhileFinishing<A extends unknown[]>(
+  isFinishing: () => boolean,
+  handler: (...args: A) => void,
+): (...args: A) => void {
+  return (...args: A): void => {
+    if (isFinishing()) return;
+    handler(...args);
+  };
+}
+
+/** The parts of a photo the terminal check needs; always read from the latest list, not a press-time snapshot. */
+export interface IntakeTerminalPhoto {
+  id: string;
+  state?: string;
+  progress?: { stage?: string } | null;
+}
+
+/** A photo missing from the latest list is unknown, not failed: keep the non-terminal copy. */
+export function photoIsTerminal(photos: readonly IntakeTerminalPhoto[] | undefined, photoId: string): boolean {
+  const photo = photos?.find(item => item.id === photoId);
+  return photo?.progress?.stage === 'done' || photo?.state === 'failed';
+}
+
+/** isTerminal for finishIntake: resolves the latest photos on every call, so a photo that finishes verifying mid-run gets the recovery copy. */
+export function terminalLookup(getPhotos: () => readonly IntakeTerminalPhoto[] | undefined): (photoId: string) => boolean {
+  return photoId => photoIsTerminal(getPhotos(), photoId);
 }
 
 export interface FinishIntakeDeps {
