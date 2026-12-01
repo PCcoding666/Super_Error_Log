@@ -6,6 +6,7 @@ import { initialUploadDayFilter, intakeListParams, intakeResponseMatches, intake
 import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, IntakeResponse } from '../../../src/web/apiTypes';
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionCountText, selectionTotals } from '../../../src/web/intakeSelection';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
+import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan } from '../lib/intakeFinish';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, orderCandidates, pageNote, processLabel, shouldPreselect } from '../lib/intakeVerdict';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
@@ -89,6 +90,7 @@ export function IntakePage(): ReactNode {
   const deleteQueue = useRef(createDeleteQueue());
   const [toast, setToast] = useState<string | null>(null);
   const [toastMs, setToastMs] = useState(3000);
+  const [finishing, setFinishing] = useState(false);
   const notify = (message: string, duration = 3000): void => {
     setToastMs(duration);
     setToast(message);
@@ -157,12 +159,11 @@ export function IntakePage(): ReactNode {
   const selectLimit = data?.mode === 'legacy' ? INTAKE_SELECT_LIMIT.legacy : INTAKE_SELECT_LIMIT.materials;
   const renderedPhotos = listReady ? (filter.enabled ? current : [...current, ...earlier]) : [];
   const visibleKeys = new Set(renderedPhotos.flatMap(photo => photo.candidates.map(candidate => intakePickKey(photo.id, candidate.id))));
-  const countedPicks = Object.fromEntries(Object.entries(picked).map(([id, set]) => [id, [...set]]));
-  for (const photo of renderedPhotos) {
-    const blocked = new Set(orderCandidates(photo.candidates).filter(row => !canAddCandidate(row.verdict)).map(row => row.candidate.id));
-    countedPicks[photo.id] = [...new Set([...(countedPicks[photo.id] ?? []), ...photo.candidates.filter(candidate => candidate.submitted).map(candidate => candidate.id)])].filter(id => !blocked.has(id));
-  }
-  const totals = selectionTotals(countedPicks, visibleKeys);
+  // 「已选 N 题」和主按钮数的是同一份未提交勾选：已提交的在卡片上已有状态，不再计入；
+  // 换日期筛选后看不见的照片上的勾选仍在计划里，仍会保留并提交。
+  const finishPlan = intakeFinishPlan(picked, listReady ? data?.photos ?? [] : []);
+  const finishCount = finishPlanCount(finishPlan);
+  const totals = selectionTotals(Object.fromEntries(finishPlan.map(batch => [batch.photoId, batch.ids])), visibleKeys);
   const selectedText = selectionCountText(totals.total, listReady ? totals.hidden : 0);
 
   // 只丢掉这份列表里已经对不上的勾选。换筛选时看不见的照片留着，避免把别的页悄悄取消。
@@ -398,6 +399,35 @@ export function IntakePage(): ReactNode {
     }
     catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
     await reload();
+  };
+  // 主按钮：先把没提交的勾选按照片逐张交给现有的 api.select，全部成功才 finishBatch 回首页。
+  // 任何一张失败就留在录入页，保留那一张的勾选并提示原因。pending 照常算成功，提示带到首页显示。
+  const finish = async (): Promise<void> => {
+    if (finishing) return;
+    setFinishing(true);
+    try {
+      const outcome = await finishIntake({
+        plan: intakeFinishPlan(picksRef.current, listReady ? data?.photos ?? [] : []),
+        selectLimit,
+        select: (photoId, ids) => api.select(photoId, ids),
+        isTerminal: photoId => {
+          const photo = data?.photos.find(item => item.id === photoId);
+          return photo?.progress?.stage === 'done' || photo?.state === 'failed';
+        },
+        clearPicks: (photoId, ids) => {
+          setPicked(currentPicks => {
+            const gone = new Set(ids);
+            return { ...currentPicks, [photoId]: new Set([...(currentPicks[photoId] ?? [])].filter(id => !gone.has(id))) };
+          });
+        },
+        notify,
+        finishBatch: () => uploader.finishBatch(),
+        goHome: notice => navigate('/', { replace: true, state: notice ? { intakeNotice: notice } : null }),
+      });
+      if (!outcome.finished) await reload();
+    } finally {
+      setFinishing(false);
+    }
   };
   const setPick = (photoId: string, id: string, selected: boolean): void => {
     touched.current.add(intakePickKey(photoId, id));
@@ -742,7 +772,7 @@ export function IntakePage(): ReactNode {
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}
         <p className="intake-selected" role="status" data-testid="intake-selected">{selectedText}</p>
-        <IonButton expand="block" shape="round" size="large" onClick={() => { uploader.finishBatch(); navigate('/', { replace: true }); }} data-testid="intake-done"><IonIcon icon={checkmark} slot="start" />完成</IonButton>
+        <IonButton expand="block" shape="round" size="large" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done"><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
         <CaptureDock placement="inline" />
       </div>
       <IonToast isOpen={!!toast} message={toast ?? ''} duration={toastMs} onDidDismiss={() => setToast(null)} />
