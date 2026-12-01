@@ -1,0 +1,142 @@
+/**
+ * #128: the intake bottom bar is a compact, solid one-row bar.
+ * At 320×568 it must stay ≤ ~120px so at least 4 candidate rows are visible, its background must be
+ * opaque and equal to the page background in BOTH light and dark (no transparent gradient, no light
+ * haze), and the capture entry / main button must keep their #109/#111 data-testids and stay clickable.
+ * The combined capture input (#camera-input) keeps its multiple / no-capture attributes (#111).
+ */
+import sharp from 'sharp';
+import { expect, test, type Page } from '@playwright/test';
+import { materialGateway } from '../helpers/materialGateway.js';
+
+const questions = Array.from({ length: 8 }, (_, index) => ({
+  role: 'question' as const,
+  number: String(index + 1),
+  text: `${index + 1}. 计算 ${index + 1}+${index + 1}。`,
+}));
+
+async function jpeg(): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
+  return { name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer: await sharp({ create: { width: 240, height: 320, channels: 3, background: '#d7e4f5' } }).jpeg().toBuffer() };
+}
+
+async function login(page: Page, base: string, code: string): Promise<void> {
+  await page.goto(base + '/s/');
+  await page.getByLabel('12 位邀请码').fill(code);
+  await page.getByRole('button', { name: '进入我的错题本' }).click();
+  await page.getByRole('button', { name: '初中', exact: true }).click();
+  await expect(page.getByTestId('empty-notebook')).toBeVisible();
+}
+
+async function upload(page: Page): Promise<void> {
+  await page.locator('#home-capture-input').setInputFiles(await jpeg());
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+  await expect(page.getByTestId('pick-candidate')).toHaveCount(8, { timeout: 30_000 });
+}
+
+/** Opaque background that matches the page background token, read from the live computed styles. */
+async function barBackground(page: Page): Promise<{ barBg: string; pageBg: string }> {
+  return page.evaluate(() => {
+    const bar = document.querySelector('.intake-bottom') as HTMLElement;
+    const probe = document.createElement('div');
+    probe.style.background = 'var(--ion-background-color)';
+    document.body.appendChild(probe);
+    const pageBg = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return { barBg: getComputedStyle(bar).backgroundColor, pageBg };
+  });
+}
+
+async function visibleRowsAboveBar(page: Page, viewportHeight: number): Promise<number> {
+  const bar = await page.locator('.intake-bottom').boundingBox();
+  if (!bar) return 0;
+  const boxes = await page.getByTestId('pick-candidate').evaluateAll(elements =>
+    elements.map(element => {
+      const rect = element.getBoundingClientRect();
+      return { y: rect.y, height: rect.height };
+    }),
+  );
+  // A row counts as visible when it has started rendering inside the viewport above the bar
+  // (partially visible rows count — the acceptance is "看到 4 行", not "4 whole rows").
+  return boxes.filter(box => box.height > 0 && box.y < bar.y && box.y + box.height > 0 && box.y < viewportHeight).length;
+}
+
+test.describe('320×568 紧凑实底栏', () => {
+  test.use({ viewport: { width: 320, height: 568 }, serviceWorkers: 'block' });
+
+  test('栏高 ≤120px、至少 4 行候选、浅深色都是实底，入口与主按钮可点', async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    const g = await materialGateway({ pages: [{ parts: questions }] });
+    try {
+      await login(page, g.base, g.codes[0]!);
+      await upload(page);
+
+      // Compact: the fixed bar leaves the list room.
+      const bar = await page.locator('.intake-bottom').boundingBox();
+      expect(bar).toBeTruthy();
+      expect(bar!.height).toBeLessThanOrEqual(120);
+      expect(await visibleRowsAboveBar(page, 568)).toBeGreaterThanOrEqual(4);
+
+      // The redundant 已选 line stays in the DOM (status role / testid) but takes no space.
+      await expect(page.getByTestId('intake-selected')).toHaveText('已选 0 题');
+      const selectedBox = await page.getByTestId('intake-selected').boundingBox();
+      expect(selectedBox === null || selectedBox.height <= 1).toBe(true);
+
+      // Opaque, page-coloured background in light AND dark.
+      const light = await barBackground(page);
+      expect(light.barBg).toBe(light.pageBg);
+      expect(light.barBg).toMatch(/^rgb\(/); // no alpha channel → not a transparent gradient
+      await page.screenshot({ path: testInfo.outputPath('intake-bar-320-light.png') });
+
+      await page.emulateMedia({ colorScheme: 'dark' });
+      const dark = await barBackground(page);
+      expect(dark.barBg).toBe(dark.pageBg);
+      expect(dark.barBg).toMatch(/^rgb\(/);
+      expect(dark.barBg).not.toBe(light.barBg); // dark really switched, no light haze
+      await page.screenshot({ path: testInfo.outputPath('intake-bar-320-dark.png') });
+      await page.emulateMedia({ colorScheme: 'light' });
+
+      // #109/#111 compatibility: same testids, same real combined file input, still clickable.
+      await expect(page.getByTestId('intake-done')).toBeVisible();
+      await expect(page.getByTestId('intake-done')).toBeEnabled();
+      await expect(page.locator('[data-testid="capture-add"]:visible')).toBeVisible();
+      const camera = page.locator('#camera-input');
+      await expect(camera).toHaveAttribute('accept', 'image/*');
+      await expect(camera).toHaveAttribute('multiple', '');
+      await expect(camera).not.toHaveAttribute('capture');
+      const cameraBox = await camera.boundingBox();
+      expect(cameraBox?.width ?? 0).toBeGreaterThan(40);
+      expect(cameraBox?.height ?? 0).toBeGreaterThan(40);
+      // A real tap on the icon button opens the system picker (no scripted hidden-input click).
+      const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser'),
+        page.locator('[data-testid="capture-add"]:visible').click(),
+      ]);
+      expect(chooser.isMultiple()).toBe(true);
+      await chooser.setFiles([]).catch(() => {});
+      // The mode link is still present and reachable.
+      await expect(page.locator('.capture-inline [data-testid="capture-mode-control"]')).toBeVisible();
+    } finally { await g.close(); }
+  });
+});
+
+test.describe('390×844 截图对比', () => {
+  test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+
+  test('浅色和深色各一张，栏仍是实底', async ({ page }, testInfo) => {
+    test.setTimeout(120_000);
+    const g = await materialGateway({ pages: [{ parts: questions }] });
+    try {
+      await login(page, g.base, g.codes[0]!);
+      await upload(page);
+      const light = await barBackground(page);
+      expect(light.barBg).toBe(light.pageBg);
+      expect(light.barBg).toMatch(/^rgb\(/);
+      await page.screenshot({ path: testInfo.outputPath('intake-bar-390-light.png') });
+      await page.emulateMedia({ colorScheme: 'dark' });
+      const dark = await barBackground(page);
+      expect(dark.barBg).toBe(dark.pageBg);
+      expect(dark.barBg).toMatch(/^rgb\(/);
+      await page.screenshot({ path: testInfo.outputPath('intake-bar-390-dark.png') });
+    } finally { await g.close(); }
+  });
+});
