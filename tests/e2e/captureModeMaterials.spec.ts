@@ -38,8 +38,11 @@ test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true
 
 const dock = (page: Page) => page.locator('[data-testid="capture-dock"]:visible');
 const shot = (name: string): string => test.info().outputPath(`${name}.png`);
-/** The dock entry: a real file label opened directly in the remembered mode. */
-const entryInput = (page: Page) => page.locator('#camera-input');
+/**
+ * The visible capture entry: the empty-notebook body entry (#home-capture-input) or, once a tray is
+ * open / on the intake page, the dock's #camera-input. Both are the same real file label.
+ */
+const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible');
 /** The sheet's 开始 file label (distinct id so it never collides with the always-present dock entry). */
 const sheetInput = (page: Page) => page.locator('#capture-start-input');
 
@@ -109,7 +112,7 @@ test('材料流程的多页一次提交，两张照片共用一个拍摄批次',
   await page.screenshot({ path: shot('browser-test-idle-home-mobile') });
 
   // A normal tap opens the system picker straight away — the mode sheet does not appear.
-  const direct = await openChooser(page, '#camera-input');
+  const direct = await openChooser(page, '#home-capture-input');
   await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await direct.setFiles([]).catch(() => {});
 
@@ -153,6 +156,7 @@ test('材料流程的多页一次提交，两张照片共用一个拍摄批次',
   await page.getByTestId('capture-set-discard').click();
   await expect(page.getByTestId('capture-tray')).toHaveCount(0);
   await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await expect(entryInput(page)).toBeAttached();
   await expect(page.locator('[data-testid="capture-mode-control"]:visible').last()).toBeEnabled();
   await page.screenshot({ path: shot('browser-test-idle-home-desktop') });
@@ -205,6 +209,7 @@ test('默认单页直接上传，相册同模式；录入页不常驻模式条�
   expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('single');
   const inline = page.locator('.capture-inline');
   await expect(inline).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await expect(inline.getByTestId('capture-mode-bar')).toHaveCount(0);
   await expect(inline.locator('[data-testid="capture-mode-control"]')).toContainText('单页');
 
@@ -226,6 +231,7 @@ test('默认单页直接上传，相册同模式；录入页不常驻模式条�
   await page.getByTestId('capture-set-discard').click();
   await expect(page.getByTestId('capture-tray')).toHaveCount(0);
   await expect(inline).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await expect(inline.getByTestId('capture-mode-bar')).toHaveCount(0);
   expect(uploads).toHaveLength(1);
 });
@@ -245,6 +251,7 @@ test('打开选择器之后材料路由才返回：记住的多页在文件到�
   // Do not wait for the route: that wait hides this race. The entry is a direct label while pending.
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
   await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await expect(entryInput(page)).toBeAttached();
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
@@ -265,6 +272,7 @@ test('文件到达才记住模式，取消系统选择器不改记住的模式',
   test.setTimeout(90_000);
   await enterMaterials(page, gateway);
   await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   // Establish a remembered multi by actually delivering a file in multi mode.
   await openSheet(page);
   await page.getByTestId('capture-mode-multi').click();
@@ -285,6 +293,7 @@ test('文件到达才记住模式，取消系统选择器不改记住的模式',
   expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
   await page.reload();
   await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await expect(page.getByTestId('capture-tray')).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
   // A remembered multi still opens the tray directly on a normal tap after reload.
@@ -305,7 +314,7 @@ test('页面重新可见后，迟到的 change 仍能送出照片，空等超过
   await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
   await enterMaterials(page, gateway);
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
-  const chooser = await openChooser(page, '#camera-input');
+  const chooser = await openChooser(page, '#home-capture-input');
   release();
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
   await expect(entryInput(page)).toBeAttached();
@@ -372,6 +381,7 @@ test('取消选择器后离开再回来，不会自己弹出系统选择器', as
   test.setTimeout(90_000);
   await enterMaterials(page, gateway);
   await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await openSheet(page);
   const chooser = await openChooser(page, '#capture-start-input');
   await page.keyboard.press('Escape');
@@ -401,7 +411,7 @@ test.describe('手机入口不按系统拆开', () => {
         await expect(entryInput(page)).toBeAttached();
         await expect(page.locator('#library-input')).toHaveCount(0);
         // A normal tap opens the picker directly, no sheet.
-        const direct = await openChooser(page, '#camera-input');
+        const direct = await openChooser(page, '#home-capture-input');
         expect(direct.isMultiple()).toBe(true);
         await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
         await direct.setFiles([]).catch(() => {});

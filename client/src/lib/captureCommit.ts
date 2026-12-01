@@ -18,6 +18,9 @@ export interface PickCommitDeps {
  * value. An open materials tray always appends to the same set; it is never discarded or submitted here.
  */
 export async function commitPickedFiles(files: File[], explicit: CaptureMode | undefined, navigate: (path: string) => void, deps: PickCommitDeps = {}): Promise<void> {
+  // A cancelled picker delivers no file. Nothing arrives, nothing is committed, and the remembered
+  // mode is never touched — the same invariant the input's change handler keeps one layer up.
+  if (files.length === 0) return;
   const session = deps.session ?? captureSession;
   const knownRoute = deps.knownRoute ?? (() => uploader.knownRoute()?.kind ?? null);
   const fetchRoute = deps.fetchRoute ?? (() => uploader.route().then(mode => mode.kind));

@@ -38,11 +38,12 @@ async function login(page: Page, gateway: MaterialGateway): Promise<void> {
   await page.getByRole('button', { name: '初中', exact: true }).click();
   await expect(page.getByTestId('empty-notebook')).toBeVisible();
   await expect(page.locator('[data-testid="capture-dock"]:visible')).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
 }
 
 /** 从空错题本传一张合成照片（默认单页），停在录入页。 */
 async function uploadSingle(page: Page): Promise<void> {
-  await page.locator('#camera-input').setInputFiles(await jpeg());
+  await page.locator('#home-capture-input').setInputFiles(await jpeg());
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 }
 

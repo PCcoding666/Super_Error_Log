@@ -20,8 +20,8 @@ async function login(page: Page, base: string, code: string): Promise<void> {
 }
 
 async function uploadOne(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
-  // #111：默认单页，「新增」是真实文件框，直接交给它，不先弹模式层。
-  await page.locator('#camera-input').setInputFiles(file);
+  // #111：默认单页，「新增」是真实文件框，直接交给它，不先弹模式层。空错题本的入口在页身。
+  await page.locator('#home-capture-input').setInputFiles(file);
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 }
 

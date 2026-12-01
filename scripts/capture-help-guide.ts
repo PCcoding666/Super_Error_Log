@@ -128,7 +128,7 @@ async function main(): Promise<void> {
     await save(page, 'notebook-empty');
     if (onlyEmpty) return;
 
-    await page.locator('#camera-input').setInputFiles([
+    await page.locator('#home-capture-input').setInputFiles([
       { name: 'exam.jpg', mimeType: 'image/jpeg', buffer: exam },
       { name: 'factor.jpg', mimeType: 'image/jpeg', buffer: factor },
     ]);

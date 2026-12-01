@@ -21,10 +21,17 @@ describe('capture entry', () => {
     expect(captureEntryAction(null, 0, 'multi')).toBe('direct');
   });
 
-  it('shows the mode control only on materials and locks it while a set is open', () => {
+  it('shows the mode control on materials or an open tray, and locks it while a set is open', () => {
     expect(showCaptureModeControl('materials')).toBe(true);
     expect(showCaptureModeControl('legacy')).toBe(false);
     expect(showCaptureModeControl(null)).toBe(false);
+    expect(showCaptureModeControl('materials', 0)).toBe(true);
+    // A failed route probe maps to 'legacy', but a tray staged by a later successful arrival is
+    // materials by definition: the control stays visible (locked) instead of disappearing.
+    expect(showCaptureModeControl('legacy', 2)).toBe(true);
+    expect(showCaptureModeControl(null, 1)).toBe(true);
+    expect(showCaptureModeControl('legacy', 0)).toBe(false);
+    expect(showCaptureModeControl(null, 0)).toBe(false);
     // Idle: enabled. Open tray: disabled (finish or discard first), never a persistent mode bar.
     expect(captureModeControlLocked(0)).toBe(false);
     expect(captureModeControlLocked(1)).toBe(true);

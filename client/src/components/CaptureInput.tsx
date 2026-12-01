@@ -32,7 +32,7 @@ export function PickLabel(props: {
   kind: 'album' | 'camera';
   className?: string;
   testId?: string;
-  /** 整页只放一个，给还在用 #library-input / #camera-input 的测试。 */
+  /** 同一时刻只放一个可见的：坞用 #camera-input，空错题本页身用 #home-capture-input（HomePage 在 /s/new 下仍挂着）。 */
   inputId?: string;
   /** Spoken name for this file control. Defaults to 拍照 / 从相册选择. */
   inputLabel?: string;

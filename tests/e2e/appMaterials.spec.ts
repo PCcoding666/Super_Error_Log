@@ -54,7 +54,8 @@ test('邀请码登录后先选学段，拍照收录材料里的题，详情显�
   const dock = page.locator('[data-testid="capture-dock"]:visible');
   await expect(dock).toHaveAttribute('data-capture-choice', 'direct');
   await expect(page.getByTestId('capture-mode-bar')).toHaveCount(0);
-  await page.locator('#camera-input').setInputFiles([await jpeg()]);
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await page.locator('#home-capture-input').setInputFiles([await jpeg()]);
   await expect.poll(() => url(page)).toBe('/s/new');
   // 合成提取：一道题「1 + 1 = ?」带作答和参考答案，没有老师批改痕迹 → 等学生勾选。
   const photo = page.locator('section.intake-photo[data-state="needsPick"]');

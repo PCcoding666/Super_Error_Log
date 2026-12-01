@@ -24,6 +24,11 @@ async function pair(page: Page): Promise<void> {
 }
 
 const dock = (page: Page) => page.locator('[data-testid="capture-dock"]:visible');
+/**
+ * The visible capture entry. On an empty notebook it is the page-body entry (#home-capture-input);
+ * otherwise the corner dock's #camera-input. The shared 3196 student may be either, so match both.
+ */
+const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible');
 
 test('旧流程只保留单页，拍一张就上传', async ({ page }) => {
   const posts: string[] = [];
@@ -41,14 +46,14 @@ test('旧流程只保留单页，拍一张就上传', async ({ page }) => {
   await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
   await expect(page.getByTestId('capture-mode-multi')).toHaveCount(0);
   // iPhone：一个输入框，系统菜单里已经有拍照和照片图库。
-  await expect(page.locator('#camera-input')).not.toHaveAttribute('capture');
-  await expect(page.locator('#camera-input')).toHaveAttribute('multiple', '');
+  await expect(entryInput(page)).not.toHaveAttribute('capture');
+  await expect(entryInput(page)).toHaveAttribute('multiple', '');
   await expect(page.locator('#library-input')).toHaveCount(0);
-  const cameraBox = await page.locator('#camera-input').boundingBox();
+  const cameraBox = await entryInput(page).boundingBox();
   expect(cameraBox?.width ?? 0).toBeGreaterThan(40);
   expect(cameraBox?.height ?? 0).toBeGreaterThan(40);
 
-  await page.locator('#camera-input').setInputFiles(await synthetic('#efb7b2'));
+  await entryInput(page).setInputFiles(await synthetic('#efb7b2'));
   await expect.poll(() => posts.length, { timeout: 20_000 }).toBe(1);
   expect(posts[0]).toContain('"captureMode":"single"');
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
@@ -75,11 +80,11 @@ test('旧流程路由返回前打开的选择器按单页上传，不会留下�
   await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
-    page.locator('#camera-input').click(),
+    entryInput(page).click(),
   ]);
   release();
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'legacy');
-  await expect(page.locator('#camera-input')).toBeAttached();
+  await expect(entryInput(page)).toBeAttached();
   // Legacy is single-only and must not overwrite the remembered multi while the picker is open.
   expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
   await chooser.setFiles(await synthetic('#89b7ef'));

@@ -48,11 +48,13 @@ export function persistedModeAfterPick(route: CaptureRouteKind | null, destinati
 
 /**
  * The mode control (chip on the corner dock, text link on the inline dock) is a materials-only
- * affordance. Legacy is single-only and must not offer a mode change. It is shown disabled while
- * a tray is open (see captureModeControlLocked); it never sits over the idle list as a mode bar.
+ * affordance — except while a tray is open: pages > 0 means a materials arrival staged them, even if
+ * this dock's one-shot route probe failed and mapped to 'legacy'. The control must stay visible (and
+ * locked, see captureModeControlLocked) so the open set keeps its 完成 / 放弃这组 context; it never
+ * sits over the idle list as a mode bar. Legacy with no tray must not offer a mode change.
  */
-export function showCaptureModeControl(route: CaptureRouteKind | null): boolean {
-  return route === 'materials';
+export function showCaptureModeControl(route: CaptureRouteKind | null, pageCount = 0): boolean {
+  return route === 'materials' || pageCount > 0;
 }
 
 /** While a set is open the mode control is disabled: finish or discard the set first. */

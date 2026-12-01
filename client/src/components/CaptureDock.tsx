@@ -43,6 +43,10 @@ function CaptureModeControl(props: { placement: 'corner' | 'inline'; pageCount: 
  * 新增. Always a real file label opened by the student's own tap (#111): the remembered mode decides
  * where the file goes, so a routine shot needs no mode-selection tap. Legacy and an open multi-page tray
  * are handled at file-arrival time. Do not script a click on a hidden file input.
+ *
+ * The default input id belongs to the dock. The empty-notebook body entry on HomePage passes its own
+ * (home-capture-input): Ionic keeps HomePage mounted while /s/new is shown, so the two must not share
+ * one id.
  */
 export function CaptureEntry(props: {
   className?: string;
@@ -167,7 +171,7 @@ export function CaptureDock(props: {
     className={props.placement === 'inline' ? 'pick-button pick-text' : 'pick-button pick-solid capture-add-fab'}
     testId="capture-add"
   >新增</CaptureEntry>;
-  const control = showCaptureModeControl(route) ? <CaptureModeControl placement={props.placement} pageCount={pages.length} /> : null;
+  const control = showCaptureModeControl(route, pages.length) ? <CaptureModeControl placement={props.placement} pageCount={pages.length} /> : null;
   const body = <>
     {tray ? <div className="capture-tray" data-testid="capture-tray">
       <div className="capture-tray-head">

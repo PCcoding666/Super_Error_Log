@@ -31,7 +31,8 @@ async function login(page: Page, base: string, code: string): Promise<void> {
 
 async function uploadOne(page: Page, file: { name: string; mimeType: string; buffer: Buffer }, fromIntake: boolean): Promise<void> {
   // #111：「新增」始终是一个真实文件框（默认单页），直接把文件交给它，不先弹模式层。
-  await page.locator('#camera-input:visible').setInputFiles(file);
+  // 空错题本时入口在页身（#home-capture-input），录入页在坞上（#camera-input）。
+  await page.locator('#home-capture-input:visible, #camera-input:visible').setInputFiles(file);
   if (!fromIntake) await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 }
 
