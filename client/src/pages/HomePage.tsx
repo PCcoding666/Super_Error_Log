@@ -50,7 +50,7 @@ export function HomePage(): ReactNode {
   const intakeNotice = (location.state as { intakeNotice?: string } | null)?.intakeNotice ?? null;
   useEffect(() => {
     if (!intakeNotice) return;
-    setToast({ message: intakeNotice });
+    showToast(intakeNotice);
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
   }, [intakeNotice, location.pathname, location.search, navigate]);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
