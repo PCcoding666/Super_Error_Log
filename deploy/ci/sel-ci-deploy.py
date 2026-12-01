@@ -35,7 +35,7 @@ RECEIVE_TIMEOUT_SECONDS = 300
 # Release backups exist only to roll back a bad deploy; real backups are deploy/ops (daily, off-site).
 KEEP_BACKUPS = 3
 KEEP_RELEASES = 3
-SQLITE_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.db-journal', '.sqlite', '.sqlite-wal', '.sqlite-shm')
+SQLITE_SUFFIXES = ('.db', '.db-wal', '.db-shm', '.db-journal', '.sqlite', '.sqlite-wal', '.sqlite-shm', '.sqlite-journal')
 # Never copy secrets into a release backup: env files and TLS private keys stay in their own places.
 SECRET_EXCLUDES = ('env', '*.env', '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', 'tls', 'tls-*', 'certificates')
 UNIT = 'etc/systemd/system/super-error-log.service'
@@ -53,6 +53,7 @@ def write_json(path, value):
 def run(args, timeout=60, cwd=None, log=None, allowed=(0,)):
     # No shell and no inherited SSH/proxy/AI variables.
     env = {'PATH': str(ROOT / 'node-v24/bin') + ':/usr/sbin:/usr/bin:/sbin:/bin',
+           'COPYFILE_DISABLE': '1',  # Keep AppleDouble metadata out of local archive drills.
            'HOME': '/var/cache/sel-build', 'LANG': 'C.UTF-8',
            'NPM_CONFIG_CACHE': '/var/cache/sel-build/npm',
            'NPM_CONFIG_REPLACE_REGISTRY_HOST': 'always'}
@@ -79,11 +80,15 @@ def backup_files_live(backup, log):
     stop-to-start window short. JPEGs do not compress: plain tar, no gzip CPU.
     GNU tar exits 1 when a file changes while being read; that is acceptable here.
     """
-    args = ['/usr/bin/tar', '--warning=no-file-changed', '--ignore-failed-read', '--exclude=*.sock']
+    args = ['/usr/bin/tar', '--exclude=*.sock']
     args += ['--exclude=*' + suffix for suffix in SQLITE_SUFFIXES]
     args += ['--exclude=' + pattern for pattern in SECRET_EXCLUDES]
     args += ['-cf', str(backup / 'files.tar'), '-C', '/', data_relative()]
     run(args, timeout=420, log=log, allowed=(0, 1))
+    # Check for an actual archive before entering the service-stop phase.
+    with tarfile.open(str(backup / 'files.tar'), 'r:') as archive:
+        if archive.next() is None:
+            raise ValueError('Live backup archive has no data directory')
 
 
 def sqlite_file_list():

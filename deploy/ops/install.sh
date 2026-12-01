@@ -45,24 +45,24 @@ run() {
   fi
 }
 
-owner_args=()
-if [[ -z "$prefix" ]]; then owner_args=(-o root -g root); fi
+install_cmd=(install)
+if [[ -z "$prefix" ]]; then install_cmd+=(-o root -g root); fi
 
-run install -d -m 0755 "${owner_args[@]}" "$lib_dir"
+run "${install_cmd[@]}" -d -m 0755 "$lib_dir"
 for file in lib.mjs sel-backup.mjs sel-restore.mjs sel-healthcheck.mjs; do
-  run install -m 0755 "${owner_args[@]}" "$source_dir/$file" "$lib_dir/$file"
+  run "${install_cmd[@]}" -m 0755 "$source_dir/$file" "$lib_dir/$file"
 done
 run install -d -m 0755 "$unit_dir"
 for unit in sel-backup.service sel-backup.timer sel-healthcheck.service sel-healthcheck.timer sel-daily-report.service sel-daily-report.timer; do
-  run install -m 0644 "${owner_args[@]}" "$source_dir/systemd/$unit" "$unit_dir/$unit"
+  run "${install_cmd[@]}" -m 0644 "$source_dir/systemd/$unit" "$unit_dir/$unit"
 done
 
 run install -d -m 0755 "$etc_dir"
 if [[ ! -e "$etc_dir/ops.env" ]]; then
-  run install -m 0644 "${owner_args[@]}" "$source_dir/ops.env.example" "$etc_dir/ops.env"
+  run "${install_cmd[@]}" -m 0644 "$source_dir/ops.env.example" "$etc_dir/ops.env"
 fi
 if [[ ! -e "$etc_dir/alert.env" ]]; then
-  run install -m 0600 "${owner_args[@]}" /dev/null "$etc_dir/alert.env"
+  run "${install_cmd[@]}" -m 0600 /dev/null "$etc_dir/alert.env"
 fi
 
 # 本机备份目录归应用用户（快照以它运行），只有它和 root 能进。

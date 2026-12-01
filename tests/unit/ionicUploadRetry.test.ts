@@ -73,7 +73,7 @@ describe('upload flight guard', () => {
 describe('ionic uploader recovery', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-  function harness(fail: () => UploadFailure | string) {
+  function harness(fail: () => UploadFailure | string | Promise<string>) {
     const sends: string[] = [];
     const scheduled: Array<{ callback: () => void; ms: number }> = [];
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'cap-1' }), { status: 200, headers: { 'content-type': 'application/json' } })));
@@ -124,7 +124,7 @@ describe('ionic uploader recovery', () => {
 
   it('does not open another POST while the first is still uploading', async () => {
     let release: (id: string) => void = () => undefined;
-    const { uploader, sends } = harness(() => new Promise(resolve => { release = resolve; }) as unknown as string);
+    const { uploader, sends } = harness(() => new Promise<string>(resolve => { release = resolve; }));
     uploader.add([new File([Uint8Array.from([1])], 'page.jpg', { type: 'image/jpeg' })]);
     await vi.waitFor(() => expect(uploader.entries[0]!.state).toBe('uploading'));
     expect(sends).toHaveLength(1);
@@ -135,6 +135,49 @@ describe('ionic uploader recovery', () => {
     release('asset-1');
     await vi.waitFor(() => expect(uploader.entries[0]!.state).toBe('succeeded'));
     expect(sends).toHaveLength(1);
+  });
+
+  it('finishes queued pages once when the student closes intake and immediately adds another photo', async () => {
+    let finishFirst!: (id: string) => void;
+    let count = 0;
+    const { uploader, sends } = harness(() => {
+      count += 1;
+      return count === 1 ? new Promise(resolve => { finishFirst = resolve; }) : `asset-${count}`;
+    });
+    const photo = () => new File(['page'], 'page.jpg', { type: 'image/jpeg' });
+    uploader.add([photo(), photo()]);
+    await vi.waitFor(() => expect(sends).toHaveLength(1));
+    const originalKeys = uploader.entries.map(entry => entry.key);
+    const previews = vi.spyOn(URL, 'revokeObjectURL');
+    uploader.finishBatch();
+    uploader.add([photo()]);
+    expect(previews).not.toHaveBeenCalled();
+    expect(uploader.entries.slice(0, 2).map(entry => entry.key)).toEqual(originalKeys);
+    finishFirst('asset-1');
+    await vi.waitFor(() => expect(uploader.batchIds).toEqual(['asset-1', 'asset-2', 'asset-3']));
+    expect(sends).toEqual(uploader.entries.map(entry => entry.key));
+    uploader.finishBatch();
+    expect(previews).toHaveBeenCalledTimes(3);
+  });
+
+  it('completes a multi-page set with its saved page when another page fails after leaving intake', async () => {
+    let failSecond!: (error: UploadFailure) => void;
+    const { uploader, sends } = harness(() => {
+      if (sends.length === 1) return 'saved-first';
+      if (sends.length === 2) return new Promise<string>((_, reject) => { failSecond = reject; });
+      return 'new-photo';
+    });
+    const photo = () => new File(['page'], 'page.jpg', { type: 'image/jpeg' });
+    uploader.add([photo(), photo()], { setId: 'partial-set', hints: { captureMode: 'multi' } });
+    await vi.waitFor(() => expect(sends).toHaveLength(2));
+    uploader.finishBatch();
+    uploader.add([photo()]);
+    failSecond(new UploadFailure('upload_400', 'invalid image', false, null, 'invalid_image', 0, 400));
+    await vi.waitFor(() => expect(sends).toHaveLength(3));
+    const settlement = vi.mocked(fetch).mock.calls.map(([url]) => String(url))
+      .filter(url => url.endsWith('/complete') || url.endsWith('/abandon'));
+    expect(settlement).toEqual(['/s/materials/captures/cap-1/complete']);
+    expect(uploader.batchIds).toContain('saved-first');
   });
 
   it('names service_paused and capacity_full instead of a network failure', async () => {

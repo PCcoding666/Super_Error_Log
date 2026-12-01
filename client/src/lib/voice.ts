@@ -15,6 +15,7 @@ export interface VoiceSession {
 const MAX_MS = 59_000;
 
 export async function startVoice(onLimit: () => void): Promise<VoiceSession> {
+  const context = document.querySelector<HTMLMetaElement>('meta[name="sel-voice-context"]')?.content;
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
   const type = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'].find(candidate => MediaRecorder.isTypeSupported?.(candidate)) ?? '';
   const recorder = type ? new MediaRecorder(stream, { mimeType: type }) : new MediaRecorder(stream);
@@ -35,7 +36,7 @@ export async function startVoice(onLimit: () => void): Promise<VoiceSession> {
       if (!blob.size) throw new Error('没录到声音，再说一次。');
       let response: Response;
       try {
-        response = await fetch('/s/voice', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': mime, accept: 'application/json' }, body: blob });
+        response = await fetch('/s/voice', { method: 'POST', credentials: 'same-origin', cache: 'no-store', headers: { 'content-type': mime, accept: 'application/json', ...(context ? { 'x-sel-voice-context': context } : {}) }, body: blob });
       } catch { throw new Error('暂时连不上，稍后再试，或者直接打字。'); }
       const body = await response.json().catch(() => null) as { text?: unknown; error?: { message?: string } } | null;
       if (!response.ok || typeof body?.text !== 'string') throw new Error(body?.error?.message ?? '这次没转成文字，再说一次，或者直接打字。');

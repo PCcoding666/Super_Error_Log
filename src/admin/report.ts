@@ -87,8 +87,14 @@ function readActivity(dataDir: string, warnings: string[]): { label: string | nu
   try {
     if (!regularPath(filename, 'file')) throw new Error();
     db = new DatabaseSync(filename, { readOnly: true, timeout: 5000 });
+    // Historical student databases may predate material_asset. Backfilled assets
+    // have no upload request and their original intake is already in v2_photo.
+    const hasMaterials = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_asset'").get();
     const queries: Record<keyof AccountActivity, string> = {
-      photos: 'SELECT COUNT(*) AS n FROM v2_photo', items: 'SELECT COUNT(*) AS n FROM error_item',
+      photos: hasMaterials
+        ? 'SELECT (SELECT COUNT(*) FROM v2_photo) + (SELECT COUNT(*) FROM material_asset WHERE upload_request_id IS NOT NULL) AS n'
+        : 'SELECT COUNT(*) AS n FROM v2_photo',
+      items: 'SELECT COUNT(*) AS n FROM error_item',
       packets: 'SELECT COUNT(*) AS n FROM review_packet', printed: "SELECT COUNT(*) AS n FROM v2_print_snapshot WHERE status = 'ready'",
       reflections: 'SELECT COUNT(*) AS n FROM error_diagnosis', returns: 'SELECT COUNT(*) AS n FROM review_attempt',
     };

@@ -145,41 +145,48 @@ export function recordAttempt(
     isConfirmation,
   });
 
-  db.prepare(
-    `INSERT INTO review_attempt
-     (id, packet_id, item_id, completion, correct, stuck_step, submitted_by, performed_at, hint_level, created_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?)`,
-  ).run(
-    newId('att'), packetId, itemId, completion, correct ? 1 : 0,
-    stuckStep ?? null, 'student', performedDay.text, hintLevel, now(),
-  );
-
-  if (transition.to !== item.status) {
-    let nextReviewAt: string | null = null;
-    if (transition.to === 'temporarily_mastered') {
-      nextReviewAt = confirmationDateFor(performedDay.date);
-    }
-    db.prepare('UPDATE error_item SET status = ?, next_review_at = ?, updated_at = ? WHERE id = ?')
-      .run(transition.to, nextReviewAt, now(), itemId);
+  db.exec('SAVEPOINT record_attempt');
+  try {
     db.prepare(
-      'INSERT INTO mastery_event (id, item_id, from_status, to_status, reason, created_at) VALUES (?,?,?,?,?,?)',
-    ).run(newId('mev'), itemId, item.status, transition.to, transition.reason, now());
-    audit('mastery_changed', 'item', itemId);
-  } else {
-    db.prepare('UPDATE error_item SET updated_at = ? WHERE id = ?').run(now(), itemId);
-  }
-  audit('attempt_submitted', 'item', itemId);
+      `INSERT INTO review_attempt
+       (id, packet_id, item_id, completion, correct, stuck_step, submitted_by, performed_at, hint_level, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ).run(
+      newId('att'), packetId, itemId, completion, correct ? 1 : 0,
+      stuckStep ?? null, 'student', performedDay.text, hintLevel, now(),
+    );
 
-  const remaining = db
-    .prepare(
-      `SELECT COUNT(*) AS n FROM review_packet_item rpi
-       LEFT JOIN review_attempt ra ON ra.packet_id = rpi.packet_id AND ra.item_id = rpi.item_id
-       WHERE rpi.packet_id = ? AND ra.id IS NULL`,
-    )
-    .get(packetId) as { n: number };
-  if (remaining.n === 0) {
-    db.prepare("UPDATE review_packet SET status = 'returned' WHERE id = ? AND status = 'generated'").run(packetId);
-    audit('packet_returned', 'packet', packetId);
+    if (transition.to !== item.status) {
+      let nextReviewAt: string | null = null;
+      if (transition.to === 'temporarily_mastered') {
+        nextReviewAt = confirmationDateFor(performedDay.date);
+      }
+      db.prepare('UPDATE error_item SET status = ?, next_review_at = ?, updated_at = ? WHERE id = ?')
+        .run(transition.to, nextReviewAt, now(), itemId);
+      db.prepare(
+        'INSERT INTO mastery_event (id, item_id, from_status, to_status, reason, created_at) VALUES (?,?,?,?,?,?)',
+      ).run(newId('mev'), itemId, item.status, transition.to, transition.reason, now());
+    } else {
+      db.prepare('UPDATE error_item SET updated_at = ? WHERE id = ?').run(now(), itemId);
+    }
+
+    const remaining = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM review_packet_item rpi
+         LEFT JOIN review_attempt ra ON ra.packet_id = rpi.packet_id AND ra.item_id = rpi.item_id
+         WHERE rpi.packet_id = ? AND ra.id IS NULL`,
+      )
+      .get(packetId) as { n: number };
+    if (remaining.n === 0) {
+      db.prepare("UPDATE review_packet SET status = 'returned' WHERE id = ? AND status = 'generated'").run(packetId);
+    }
+    if (transition.to !== item.status) audit('mastery_changed', 'item', itemId);
+    audit('attempt_submitted', 'item', itemId);
+    if (remaining.n === 0) audit('packet_returned', 'packet', packetId);
+    db.exec('RELEASE record_attempt');
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK TO record_attempt; RELEASE record_attempt');
+    throw error;
   }
   return { ok: true, toStatus: transition.to, reason: transition.reason };
 }

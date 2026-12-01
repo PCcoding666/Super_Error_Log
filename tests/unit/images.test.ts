@@ -129,6 +129,15 @@ describe('isHeif', () => {
 });
 
 describe('normalizePhoto', () => {
+  it('bounds the oriented page in one JPEG pass and leaves smaller pages at their original size', async () => {
+    const source = await sharp({ create: { width: 400, height: 200, channels: 3, background: 'white' } })
+      .jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    const bounded = await sharp(await normalizePhoto(source, 100)).metadata();
+    expect(bounded).toMatchObject({ format: 'jpeg', width: 50, height: 100 });
+    expect(bounded.orientation).toBeUndefined();
+    expect(await sharp(await normalizePhoto(source, 4096)).metadata()).toMatchObject({ width: 200, height: 400 });
+  });
+
   it('applies EXIF orientation, emits JPEG, strips metadata, and leaves input unchanged', async () => {
     const source = await sharp({
       create: { width: 3, height: 2, channels: 3, background: '#ff0000' },

@@ -39,12 +39,11 @@ export function requestPayload(request: Record<string, unknown>): Record<string,
 
 /** Mirrors ChatClient: only a stopped choice with JSON content is an answer a validator would see. */
 export function modelContent(responseRaw: string | null): { ok: true; value: unknown } | { ok: false; code: 'no_output' | 'invalid_json' } {
-  if (responseRaw === null || responseRaw === '') return { ok: false, code: 'no_output' };
+  if (responseRaw === null) return { ok: false, code: 'no_output' };
   let body: { choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }> };
   try { body = JSON.parse(responseRaw) as typeof body; } catch { return { ok: false, code: 'invalid_json' }; }
   const choice = body?.choices?.[0];
-  if (!choice) return { ok: false, code: 'no_output' };
-  if (choice.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') return { ok: false, code: 'invalid_json' };
+  if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') return { ok: false, code: 'invalid_json' };
   try { return { ok: true, value: JSON.parse(choice.message.content) as unknown }; } catch { return { ok: false, code: 'invalid_json' }; }
 }
 
@@ -65,6 +64,10 @@ export function replayRecord(record: AiRawRecord): ReplayOutcome {
   const payload = requestPayload(record.request);
   const base = { id: record.id, startedAt: record.startedAt, stage: record.operation, op: typeof payload?.operation === 'string' ? payload.operation : null,
     model: record.model, stored: record.parseStatus, storedCode: record.parseCode };
+  if (record.httpStatus === null || record.httpStatus < 200 || record.httpStatus >= 300)
+    return { ...base, now: 'no_output', code: record.errorCode, site: null };
+  if (record.responseTruncated)
+    return { ...base, now: 'no_output', code: 'response_truncated', site: null };
   const content = modelContent(record.responseRaw);
   if (!content.ok) return { ...base, now: content.code === 'no_output' ? 'no_output' : 'rejected', code: content.code === 'no_output' ? null : content.code, site: null };
   const validate = replayValidator(record.operation, payload);

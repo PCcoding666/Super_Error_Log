@@ -7,7 +7,7 @@ import { AiError } from '../ai/errors.js';
 import { FIELD_CONFIDENCE_THRESHOLD, LOW_CONFIDENCE_THRESHOLD } from '../ai/provider.js';
 import { config, uploadsDir } from '../config.js';
 import { getDb, newId, now } from '../db/connection.js';
-import type { AssetStatus, BatchStatus, Subject } from '../domain/types.js';
+import type { AssetStatus, BatchStatus } from '../domain/types.js';
 import { audit, recordAiRun } from './eventLog.js';
 import { createEvidenceRecord } from './evidenceService.js';
 import type { ExtractedItem } from '../ai/provider.js';

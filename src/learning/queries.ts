@@ -1,4 +1,3 @@
-import { categoryForItem } from '../classification/itemCategories.js';
 import { getDb, newId, now } from '../db/connection.js';
 import { isoWeekKey, plannedDateForPacket, PLAN_MAX, PLAN_MIN, selectWeeklyPlan, type PlanCandidate } from '../domain/scheduling.js';
 import { bridgePending } from '../bridge/recognitionToItems.js';
@@ -10,7 +9,7 @@ import type { PracticeSummary } from '../v2/practiceService.js';
 import type { LearningScope, LearningWeek, LearningPracticeCard, LearningRecommendation, LearningPracticeDetail, LearningCreateResult } from './contracts.js';
 import { getLearningSource, learningEligible, learningIncluded, learningPacketAllowed, learningCard } from './sources.js';
 import { getLegacyWeek } from '../v2/weekService.js';
-import { cooldownUntil, monthDayText, nextRedoDay, todayText } from './redoSchedule.js';
+import { confirmationDue, cooldownUntil, monthDayText, nextRedoDay, todayText } from './redoSchedule.js';
 
 export function getLearningWeek(mobileDataDir: string, scope: LearningScope = 'all', includeHistory = false): LearningWeek {
  const old = getLegacyWeek(mobileDataDir, includeHistory);
@@ -30,23 +29,20 @@ export function getLearningWeek(mobileDataDir: string, scope: LearningScope = 'a
  return result;
 }
 type CandidateRow = {
-  id: string; short_id: string | null; subject: string | null; knowledge_tags: string;
-  text_excerpt: string | null; status: ItemStatus; item_index: number; created_at: string;
-  job_id: string; confidence_badge: string | null; reflected: number;
+  id: string; knowledge_tags: string; status: ItemStatus;
+  item_index: number; created_at: string; reflected: number;
 };
 
 /** 候选：v2 来源、候选状态、未归档、不在"未回传的练习包"里（与 discardV2Item 同一判定）。 */
 function candidateRows(scope: LearningScope): CandidateRow[] {
+  const today = todayText();
   return (getDb().prepare(
-    `SELECT ei.id, ei.short_id, ei.subject, ei.knowledge_tags, ei.text_excerpt, ei.status, ei.item_index, ei.created_at,
-            mil.job_id, er.confidence_badge,
+    `SELECT ei.id, ei.knowledge_tags, ei.status, ei.item_index, ei.created_at, ei.next_review_at,
             EXISTS(SELECT 1 FROM error_diagnosis d WHERE d.item_id = ei.id) AS reflected
      FROM error_item ei
-     LEFT JOIN mobile_item_link mil ON mil.item_id = ei.id
-     LEFT JOIN evidence_record er ON er.item_id = ei.id
      WHERE (
        ei.status IN ('needs_recheck', 'attempted', 'ready_for_reflection', 'eligible_for_review')
-       OR (ei.status = 'temporarily_mastered' AND ei.next_review_at IS NOT NULL AND ei.next_review_at <= ?)
+       OR (ei.status = 'temporarily_mastered' AND ei.next_review_at IS NOT NULL)
      )
      AND NOT EXISTS (
        SELECT 1 FROM review_packet_item rpi
@@ -54,7 +50,11 @@ function candidateRows(scope: LearningScope): CandidateRow[] {
          AND NOT EXISTS (SELECT 1 FROM practice_task pt WHERE pt.packet_id = rpi.packet_id AND pt.lifecycle = 'cancelled')
          AND NOT EXISTS (SELECT 1 FROM review_attempt ra WHERE ra.packet_id = rpi.packet_id AND ra.item_id = rpi.item_id)
      )`,
-  ).all(now()) as CandidateRow[]).filter(row => { const source=getLearningSource(row.id); return source && (scope==='all'||source.kind==='legacy') && learningEligible(row.id); });
+  ).all() as Array<CandidateRow & { next_review_at: string | null }>).filter(row => {
+    if (row.status === 'temporarily_mastered' && !confirmationDue(row.next_review_at, today)) return false;
+    const source = getLearningSource(row.id);
+    return source && (scope === 'all' || source.kind === 'legacy') && learningEligible(row.id);
+  });
 }
 
 /** 复发数：近 28 天内与该题共享任一知识点的 v2 题数（含自身，不含已归档）。 */
@@ -107,15 +107,7 @@ function scoreCandidates(scope:LearningScope): ScoredCandidate[] {
       score,
       coolingUntil,
       card: {
-        id: row.id,
-        shortId: row.short_id,
-        ...categoryForItem(row.id),
-        knowledgeTags: tags,
-        questionExcerpt: row.text_excerpt,
-        badge: learningCard(row.id)!.badge,
-        status: row.status,
-        cropUrl: learningCard(row.id)!.cropUrl,
-        source: getLearningSource(row.id)!,
+        ...learningCard(row.id)!,
         reason: reasonOf(tier, primaryTag, recurrence, coolingUntil),
         tier,
         reflected: row.reflected === 1,
@@ -251,13 +243,10 @@ export function getLearningPractice(packetId: string, scope:LearningScope='all')
 
   type ItemRow = CandidateRow & { position: number; v2_tier: number | null; v2_reason: string | null };
   const rows = db.prepare(
-    `SELECT ei.id, ei.short_id, ei.subject, ei.knowledge_tags, ei.text_excerpt, ei.status, ei.item_index, ei.created_at,
-            mil.job_id, er.confidence_badge, rpi.position, rpi.v2_tier, rpi.v2_reason,
+    `SELECT ei.id, ei.knowledge_tags, ei.status, ei.item_index, ei.created_at, rpi.position, rpi.v2_tier, rpi.v2_reason,
             EXISTS(SELECT 1 FROM error_diagnosis d WHERE d.item_id = ei.id) AS reflected
      FROM review_packet_item rpi
      JOIN error_item ei ON ei.id = rpi.item_id
-     LEFT JOIN mobile_item_link mil ON mil.item_id = ei.id
-     LEFT JOIN evidence_record er ON er.item_id = ei.id
      WHERE rpi.packet_id = ?
      ORDER BY rpi.position`,
   ).all(packetId) as ItemRow[];
@@ -281,15 +270,7 @@ export function getLearningPractice(packetId: string, scope:LearningScope='all')
       const tier = (row.v2_tier as 1 | 2 | 3 | 4 | null) ?? tierLabel[row.status];
       const reason = row.v2_reason ?? reasonOf(tier, tags[0] ?? null, recurrenceCount28d(row,scope));
       return {
-        id: row.id,
-        shortId: row.short_id,
-        ...categoryForItem(row.id),
-        knowledgeTags: tags,
-        questionExcerpt: row.text_excerpt,
-        badge: learningCard(row.id)!.badge,
-        status: row.status,
-        cropUrl: learningCard(row.id)!.cropUrl,
-        source: getLearningSource(row.id)!,
+        ...learningCard(row.id)!,
         reason,
         tier,
         reflected: row.reflected === 1,
