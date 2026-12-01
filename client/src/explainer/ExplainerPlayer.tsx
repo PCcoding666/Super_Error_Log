@@ -8,7 +8,7 @@
  */
 import { IonButton, IonIcon, IonModal, IonSpinner } from '@ionic/react';
 import { closeOutline, pauseOutline, playOutline, refreshOutline } from 'ionicons/icons';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ItemExplainer } from '../../../src/web/apiTypes';
 import { loadClips } from './audio';
 import type { Engine } from './engine';
@@ -122,8 +122,14 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
   const close = (): void => { pause(); props.onClose(); };
 
   // 打开时加载配音、建时间轴和动画；关闭时全部释放。
+  // 详情页刷新数据时会传进来内容相同的新对象：按内容判断，内容没变就不重新加载（否则正在播的讲解会被打断、跳回开头）。
+  const contentKey = useMemo(() => JSON.stringify([script, audio]), [script, audio]);
   useEffect(() => {
     let cancelled = false;
+    tRef.current = 0;
+    playingRef.current = false;
+    setPlaying(false);
+    setPhase('loading');
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) { setPhase('error'); return; }
     const ctx = new AC();
@@ -150,27 +156,33 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
       ctxRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [script, audio]);
+  }, [contentKey]);
 
-  // 舞台按视口缩放（保持 9:16）。
-  useEffect(() => {
-    const viewport = viewportRef.current, scaler = scalerRef.current, stage = stageRef.current;
-    if (!viewport || !scaler || !stage) return;
+  // 舞台按视口缩放（保持 9:16）。IonModal 的内容在挂载后才进 DOM，所以用回调 ref：视口元素出现时再开始量，
+  // 并一直跟着视口尺寸变（弹层动画、横竖屏切换）。视口还没有尺寸时不缩放。
+  const observerRef = useRef<ResizeObserver | null>(null);
+  const viewportCallback = useCallback((viewport: HTMLDivElement | null): void => {
+    viewportRef.current = viewport;
+    observerRef.current?.disconnect();
+    observerRef.current = null;
+    if (!viewport) return;
     const fit = (): void => {
+      const scaler = scalerRef.current, stage = stageRef.current;
+      if (!scaler || !stage || !viewport.clientWidth || !viewport.clientHeight) return;
       const scale = Math.min(viewport.clientWidth / 1080, viewport.clientHeight / 1920);
       scaler.style.width = `${1080 * scale}px`;
       scaler.style.height = `${1920 * scale}px`;
       stage.style.transform = `scale(${scale})`;
     };
     fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(viewport);
-    return () => observer.disconnect();
+    observerRef.current = new ResizeObserver(fit);
+    observerRef.current.observe(viewport);
   }, []);
+  useEffect(() => () => observerRef.current?.disconnect(), []);
 
   return <IonModal isOpen={true} onDidDismiss={props.onClose} className="explainer-modal" data-testid="explainer-player">
     <div className="xp-body">
-      <div className="xp-viewport" ref={viewportRef} onClick={toggle} data-testid="explainer-stage-tap">
+      <div className="xp-viewport" ref={viewportCallback} onClick={toggle} data-testid="explainer-stage-tap">
         <div className="xp-scaler" ref={scalerRef}>
           <div className="xp-stage" ref={stageRef} />
         </div>

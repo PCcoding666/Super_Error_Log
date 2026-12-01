@@ -83,6 +83,14 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   await expect(page.getByTestId('explainer-player')).toBeVisible();
   await expect(page.getByTestId('explainer-toggle')).toBeEnabled({ timeout: 15000 });
 
+  // 1080×1920 的舞台要整体缩进视口（弹层内容晚于挂载进 DOM，曾经没缩放、只露出左上角）。
+  const stageBox = (await page.locator('.xp-stage').boundingBox())!;
+  const viewBox = (await page.getByTestId('explainer-stage-tap').boundingBox())!;
+  expect(stageBox.width).toBeLessThanOrEqual(viewBox.width + 1);
+  expect(stageBox.height).toBeLessThanOrEqual(viewBox.height + 1);
+  expect(Math.max(stageBox.width / viewBox.width, stageBox.height / viewBox.height)).toBeGreaterThan(0.95);
+  expect(Math.abs(stageBox.width / stageBox.height - 1080 / 1920)).toBeLessThan(0.01);
+
   // 字幕窗口很短（mock 配音去静音后每句约 0.03s）：在页面里用 rAF 收集出现过的字幕，而不是轮询文本。
   await page.evaluate(() => {
     const w = window as unknown as { __seenCaps: string[] };
