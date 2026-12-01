@@ -1,4 +1,4 @@
-/** Intake candidates: select a source page, keep hidden picks, and review details without saving. Synthetic pages only. */
+/** Intake candidates: select a source page, keep hidden picks, review details without saving, and the bottom 完成 button saving unsubmitted picks. Synthetic pages only. */
 import { fork, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -324,4 +324,179 @@ test('a legacy candidate opens details from the crop it already has and does not
     await unmarked.getByTestId('pick-page').click();
     for (const box of await unmarked.getByRole('checkbox').all()) await expect(box).not.toBeChecked();
   } finally { await stop(); }
+});
+
+/** Issue #126: the bottom primary button must save unsubmitted picks before finishing the batch. */
+function trackSelects(page: Page): string[] {
+  const posts: string[] = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && /\/intake\/photos\/[^/]+\/select$/.test(new URL(request.url()).pathname)) posts.push(new URL(request.url()).pathname);
+  });
+  return posts;
+}
+
+async function toastText(page: Page): Promise<string> {
+  const toasts = page.locator('ion-toast');
+  const messages: string[] = [];
+  for (let index = 0; index < await toasts.count(); index += 1) messages.push(await toasts.nth(index).evaluate(element => (element as { message?: string }).message ?? ''));
+  return messages.join('\n');
+}
+
+test('the main button saves ticks without the card button: home grows and intake shows them submitted', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [{ parts: [
+    { role: 'question', number: '1', text: '1. FINISH-A 计算 1+1。' },
+    { role: 'question', number: '2', text: '2. FINISH-B 计算 2+2。' },
+  ] }] });
+  const selectPosts = trackSelects(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadOne(page, await jpeg({ r: 200, g: 210, b: 220 }), false);
+    const photo = page.locator('section.intake-photo');
+    await expect(photo.getByTestId('pick-candidate')).toHaveCount(2, { timeout: 30_000 });
+    await expect(page.getByTestId('intake-done')).toHaveText('完成');
+    await photo.getByTestId('pick-page').click();
+    await expect(page.getByTestId('intake-selected')).toHaveText('已选 2 题');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    // No pick-submit press: the main button alone must file both picks.
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
+    await expect(page.getByTestId('item-card')).toHaveCount(2, { timeout: 20_000 });
+    expect(selectPosts).toHaveLength(1);
+    await page.goto(g.base + '/s/new');
+    await expect(page.getByTestId('intake-question')).toHaveCount(2, { timeout: 20_000 });
+    await expect(page.getByTestId('pick-checkbox')).toHaveCount(0);
+    await expect(page.getByTestId('intake-selected')).toHaveText('已选 0 题');
+    await expect(page.getByTestId('intake-done')).toHaveText('完成');
+  } finally { await g.close(); }
+});
+
+test('one press of the main button submits picks on two photos', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [
+    { parts: [{ role: 'question', number: '1', text: '1. TWO-A 计算 3+3。' }] },
+    { parts: [
+      { role: 'question', number: '2', text: '2. TWO-B 计算 4+4。' },
+      { role: 'question', number: '3', text: '3. TWO-C 计算 5+5。' },
+    ] },
+  ] });
+  const selectPosts = trackSelects(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadOne(page, await jpeg({ r: 210, g: 200, b: 190 }), false);
+    await uploadOne(page, await jpeg({ r: 190, g: 210, b: 200 }), true);
+    await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state)))).toBe(true);
+    const photoA = page.locator('section.intake-photo', { hasText: 'TWO-A' });
+    const photoB = page.locator('section.intake-photo', { hasText: 'TWO-B' });
+    await expect(photoA.getByTestId('pick-candidate')).toHaveCount(1, { timeout: 30_000 });
+    await expect(photoB.getByTestId('pick-candidate')).toHaveCount(2);
+    await photoA.getByTestId('pick-page').click();
+    await photoB.getByTestId('pick-page').click();
+    await expect(page.getByTestId('intake-selected')).toHaveText('已选 3 题');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入 3 道并完成');
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
+    await expect(page.getByTestId('item-card')).toHaveCount(3, { timeout: 20_000 });
+    expect(selectPosts).toHaveLength(2);
+    expect(new Set(selectPosts).size).toBe(2);
+    await page.goto(g.base + '/s/new');
+    await expect(page.getByTestId('intake-question')).toHaveCount(3, { timeout: 20_000 });
+    await expect(page.getByTestId('pick-checkbox')).toHaveCount(0);
+  } finally { await g.close(); }
+});
+
+test('a failed select keeps the student on intake with the picks and a reason', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [
+    { parts: [{ role: 'question', number: '1', text: '1. FAIL-A 计算 6+6。' }] },
+    { parts: [{ role: 'question', number: '2', text: '2. FAIL-B 计算 7+7。' }] },
+  ] });
+  let failSecond = true;
+  let selectCount = 0;
+  await page.route(/\/intake\/photos\/[^/]+\/select$/, async route => {
+    selectCount += 1;
+    if (selectCount === 2 && failSecond) {
+      await route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'select_failed', message: '这张照片暂时加不进去，请稍后再试。' } }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadOne(page, await jpeg({ r: 220, g: 200, b: 200 }), false);
+    await uploadOne(page, await jpeg({ r: 200, g: 220, b: 210 }), true);
+    await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state)))).toBe(true);
+    const photoA = page.locator('section.intake-photo', { hasText: 'FAIL-A' });
+    const photoB = page.locator('section.intake-photo', { hasText: 'FAIL-B' });
+    await expect(photoA.getByTestId('pick-candidate')).toHaveCount(1, { timeout: 30_000 });
+    await expect(photoB.getByTestId('pick-candidate')).toHaveCount(1);
+    await photoA.getByTestId('pick-checkbox').click();
+    await photoB.getByTestId('pick-checkbox').click();
+    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    await page.getByTestId('intake-done').click();
+    // The second photo's select fails: stay on intake, show the reason, keep that photo's tick.
+    await expect.poll(() => toastText(page)).toContain('这张照片暂时加不进去，请稍后再试。');
+    expect(new URL(page.url()).pathname).toBe('/s/new');
+    await expect(photoB.getByTestId('pick-checkbox')).toBeChecked();
+    // The first photo already succeeded: its pick is filed and no longer counted.
+    await expect(photoA.getByTestId('intake-question')).toHaveCount(1, { timeout: 20_000 });
+    await expect(photoA.getByTestId('pick-checkbox')).toHaveCount(0);
+    await expect(page.getByTestId('intake-selected')).toHaveText('已选 1 题');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入 1 道并完成');
+    expect(selectCount).toBe(2);
+    // Once the failure clears, pressing the main button again submits the rest and goes home.
+    failSecond = false;
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
+    await expect(page.getByTestId('item-card')).toHaveCount(2, { timeout: 20_000 });
+    expect(selectCount).toBe(3);
+  } finally { await g.close(); }
+});
+
+test('a pending select result carries the notice home once, and a reload does not repeat it', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [{ parts: [
+    { role: 'question', number: '1', text: '1. NOTICE-A 计算 1+1。' },
+    { role: 'question', number: '2', text: '2. NOTICE-B 计算 2+2。' },
+  ] }] });
+  const selectPosts = trackSelects(page);
+  // The server keeps the picks pending verification: select succeeds with a pending count.
+  await page.route(/\/intake\/photos\/[^/]+\/select$/, async route => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, included: 0, pending: 2, skipped: 0 }),
+    });
+  });
+  // Same copy the in-card 加入 shows for a pending result on this photo (no progress stage once the job settles).
+  const notice = '已保存 2 道选择，校验通过后会加入错题本。';
+  const noticeToasts = async (): Promise<number> => page.locator('ion-toast')
+    .evaluateAll((elements, message) => elements.filter(element => (element as { message?: string }).message === message).length, notice);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadOne(page, await jpeg({ r: 205, g: 215, b: 225 }), false);
+    // Let verification finish first, so the photo state (and so the copy) is settled before the press.
+    await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state)))).toBe(true);
+    const photo = page.locator('section.intake-photo');
+    await expect(photo.getByTestId('pick-candidate')).toHaveCount(2, { timeout: 30_000 });
+    await photo.getByTestId('pick-page').click();
+    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
+    expect(selectPosts).toHaveLength(1);
+    // The notice shows on home exactly once…
+    await expect.poll(() => toastText(page)).toContain(notice);
+    expect(await noticeToasts()).toBe(1);
+    // …dismisses on its own and does not come back while staying on home…
+    await expect.poll(() => toastText(page), { timeout: 10_000 }).not.toContain(notice);
+    // …and a reload must not resurrect it: the navigation state was consumed.
+    await page.reload();
+    await expect(page.getByTestId('empty-notebook')).toBeVisible({ timeout: 20_000 });
+    expect(await noticeToasts()).toBe(0);
+    expect(await toastText(page)).not.toContain(notice);
+  } finally { await g.close(); }
 });
