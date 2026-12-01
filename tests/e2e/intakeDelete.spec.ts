@@ -20,8 +20,7 @@ async function login(page: Page, base: string, code: string): Promise<void> {
 }
 
 async function uploadOne(page: Page, file: { name: string; mimeType: string; buffer: Buffer }): Promise<void> {
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  await page.getByTestId('capture-mode-single').click();
+  // #111：默认单页，「新增」是真实文件框，直接交给它，不先弹模式层。
   await page.locator('#camera-input').setInputFiles(file);
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 }
@@ -167,13 +166,13 @@ test('selected candidates can be deleted together, and cancelling the confirm sh
 });
 
 async function uploadPaperAndSheet(page: Page): Promise<void> {
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
+  // #111：多页从显式模式入口进层；第一张交给层里的「开始」，第二张由坞上的真实文件框并进这一组。
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
   await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
   await page.getByTestId('capture-mode-multi').click();
-  const camera = page.locator('#camera-input');
-  await camera.setInputFiles(await jpeg({ r: 200, g: 180, b: 160 }));
+  await page.locator('#capture-start-input').setInputFiles(await jpeg({ r: 200, g: 180, b: 160 }));
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
-  await camera.setInputFiles(await jpeg({ r: 160, g: 190, b: 210 }));
+  await page.locator('#camera-input').setInputFiles(await jpeg({ r: 160, g: 190, b: 210 }));
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
   await page.getByTestId('capture-page').nth(0).getByRole('button', { name: '试卷', exact: true }).click();
   await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡', exact: true }).click();

@@ -27,8 +27,7 @@ async function login(page: Page, base: string, code: string): Promise<void> {
 }
 
 async function upload(page: Page): Promise<void> {
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  await page.getByTestId('capture-mode-single').click();
+  // #111：默认单页，「新增」是真实文件框，直接交给它，不先弹模式层。
   await page.locator('#camera-input').setInputFiles(await jpeg());
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 }
@@ -82,9 +81,10 @@ test('an eight-question page keeps the last row tappable and does not talk about
     await expect.poll(() => page.getByTestId('intake-scroll-pad').evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThan(before + 40);
     await expect.poll(() => lastRowClearsTheBar(page)).toBe(true);
 
-    await page.locator('[data-testid="capture-add"]:visible').last().click();
+    // #111：多页从录入坞的显式模式入口进层，选多页后把文件交给「开始」。
+    await page.locator('.capture-inline [data-testid="capture-mode-control"]').click();
     await page.getByTestId('capture-mode-multi').click();
-    await page.locator('#camera-input').setInputFiles(await jpeg());
+    await page.locator('#capture-start-input').setInputFiles(await jpeg());
     await expect(page.getByTestId('capture-tray')).toBeVisible();
     await expect.poll(() => lastRowClearsTheBar(page)).toBe(true);
     await expect(page.getByRole('checkbox', { name: '选择第 8 题' })).toBeChecked();

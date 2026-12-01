@@ -13,8 +13,6 @@ test('first crops are selectable while enrichment runs; picks and pending filing
     await page.getByRole('button', { name: '初中', exact: true }).click();
     await expect(page.getByTestId('empty-notebook')).toBeVisible();
     const start = Date.now();
-    await page.locator('[data-testid="capture-add"]:visible').last().click();
-    await page.getByTestId('capture-mode-single').click();
     await page.locator('#camera-input').setInputFiles({ name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer: await sharp({ create: { width: 240, height: 320, channels: 3, background: '#fff' } }).jpeg().toBuffer() });
     const candidate = page.getByTestId('pick-candidate');
     await expect(candidate).toHaveCount(1);
@@ -55,8 +53,6 @@ test('terminal uncertain selection explains why it was not filed and how to reco
     await page.getByRole('button', { name: '进入我的错题本' }).click();
     await page.getByRole('button', { name: '初中', exact: true }).click();
     await expect(page.getByTestId('empty-notebook')).toBeVisible();
-    await page.locator('[data-testid="capture-add"]:visible').last().click();
-    await page.getByTestId('capture-mode-single').click();
     await page.locator('#camera-input').setInputFiles({name:'synthetic.jpg',mimeType:'image/jpeg',buffer:await sharp({create:{width:240,height:320,channels:3,background:'#fff'}}).jpeg().toBuffer()});
     const candidate = page.getByTestId('pick-candidate');
     await candidate.getByTestId('pick-checkbox').click();

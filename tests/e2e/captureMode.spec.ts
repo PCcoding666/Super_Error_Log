@@ -71,6 +71,8 @@ test('旧流程路由返回前打开的选择器按单页上传，不会留下�
   });
   await pair(page);
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
+  // #111: the entry is a real file label even while the route is pending, so the picker opens from the tap.
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
     page.locator('#camera-input').click(),
@@ -78,11 +80,14 @@ test('旧流程路由返回前打开的选择器按单页上传，不会留下�
   release();
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'legacy');
   await expect(page.locator('#camera-input')).toBeAttached();
-  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('single');
+  // Legacy is single-only and must not overwrite the remembered multi while the picker is open.
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
   await chooser.setFiles(await synthetic('#89b7ef'));
   await expect.poll(() => posts.length, { timeout: 20_000 }).toBe(1);
   expect(posts[0]).toContain('"captureMode":"single"');
   expect(posts[0]).not.toContain('"captureMode":"multi"');
   await expect(page.getByTestId('capture-tray')).toHaveCount(0);
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+  // The legacy answer uploaded as single but left the remembered multi intact.
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
 });
