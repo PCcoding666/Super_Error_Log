@@ -232,21 +232,21 @@ describe('讲解视频：脚本校验失败重试（需求 6）', () => {
     const item = seed();
     await readyInsight(item);
     const bad = cloneScript(VALID_SCRIPT);
-    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = 'x=中文';
+    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来
     explainerStub.queue = [bad, VALID_SCRIPT];
     requestExplainer(item);
     await drainExplainerQueue();
     expect(explainerState(item).state).toBe('ready');
     expect(explainerStub.calls).toHaveLength(2);
     expect(explainerStub.calls[1]!.fixErrors).toBeDefined();
-    expect(explainerStub.calls[1]!.fixErrors!.join(' ')).toContain('中文');
+    expect(explainerStub.calls[1]!.fixErrors!.join(' ')).toContain('无法用 KaTeX 渲染');
   });
 
   it('两版都非法 → failed，额度不减、不存音频', async () => {
     const item = seed();
     await readyInsight(item);
     const bad = cloneScript(VALID_SCRIPT);
-    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = 'x=中文';
+    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来
     explainerStub.fallback = bad;
     requestExplainer(item);
     await drainExplainerQueue();

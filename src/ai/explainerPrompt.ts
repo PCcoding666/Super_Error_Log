@@ -2,7 +2,7 @@
  * 讲解短视频脚本的模型提示词（explainer 阶段）。verbatim 来自任务说明；改提示词就升 EXPLAINER_PROMPT_VERSION。
  * 系统结尾「3 天后再做一遍」三句由 appendEnding 添加，提示词里明确不让模型写、也不让用 e1/e2/e3。
  */
-export const EXPLAINER_PROMPT_VERSION = 'explainer-v1';
+export const EXPLAINER_PROMPT_VERSION = 'explainer-v2';
 
 export const EXPLAINER_PROMPT = `你是「卡皮扒拉给你讲题」的讲题老师，要给中学生写一条 60–100 秒竖屏讲解短视频的脚本。只输出一个 JSON 对象，不要任何其他文字。
 
@@ -24,7 +24,7 @@ export const EXPLAINER_PROMPT = `你是「卡皮扒拉给你讲题」的讲题�
 4. 所有 say 合计 220–420 字，12–22 句。line id 用"段首字母+序号"：h1 钩子，g1 关键判断，s1 求解，b1 选项，t1 避坑，x1 小挑战。
 5. 画面 scenes 按顺序列出，3–6 个，每个场景从 from 那一句开始，到下一个场景的 from 之前结束：
    - question：第一个场景必须是它，from 是第一句。stem 是题干（公式可写成 $…$），options 是选项数组 [{"label":"A","text":"…"}]（没有就省略），mark 是 stem 里需要荧光笔高亮的一小段原文（可省略）。
-   - steps：推导。title 可选；rows 每行写 tex（KaTeX 公式，里面不能有中文）或 text 二选一，加 at；result 是最终结果 {"text":"n = 13","at":…}（可省略）。
+   - steps：推导。title 可选；rows 每行写 tex（KaTeX 公式，中文要放进 \\text{}）或 text 二选一，加 at；result 是最终结果 {"text":"n = 13","at":…}（可省略）。这个场景里的每一句口播都要有一行 rows 用 at 指向它（推导一步一行，列方程、变形、解出来各一行），不要让画面停着不动；一个场景最多 6 行，超过就拆成两个 steps 场景。
    - options：选择题逐项判断。items 每项 {"label","text"（选项原文缩写到 16 字内）,"ok"（对还是错）,"reason"（24 字内）,"at"}。
    - traps：易错点。items 每项 {"title"（8 字内）,"tex"（可省略）,"why"（30 字内）,"at"}。
    - challenge：最后一个场景必须是它，from 是小挑战的第一句。{"question":"变式题","answer":"答案","work":"一行 KaTeX 算式（可省略）","at":{"line":"揭晓答案那一句的 id"}}。

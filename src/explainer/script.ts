@@ -133,6 +133,21 @@ export function normalizeExplainerScript(raw: unknown): unknown {
     });
   }
 
+  // 公式里裸写的中文（如 v_共、\\frac{路程}{时间}）包进 \\text{}，已在 \\text{} 里的不动。
+  const wrapTex = (tex: unknown): unknown => {
+    if (!isStr(tex)) return tex;
+    const kept: string[] = [];
+    const masked = tex.replace(TEXT_COMMAND, m => { kept.push(m); return `\u0000${kept.length - 1}\u0000`; });
+    const wrapped = masked.replace(new RegExp(`(${CJK.source})+`, 'gu'), run => `\\text{${run}}`);
+    return wrapped.replace(/\u0000(\d+)\u0000/g, (_, i: string) => kept[Number(i)]!);
+  };
+  for (const scene of scenes) {
+    if (!isObj(scene)) continue;
+    if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => (isObj(row) && isStr(row.tex) ? { ...row, tex: wrapTex(row.tex) } : row));
+    if (Array.isArray(scene.items)) scene.items = scene.items.map(item => (isObj(item) && isStr(item.tex) ? { ...item, tex: wrapTex(item.tex) } : item));
+    if (isStr(scene.work)) scene.work = wrapTex(scene.work);
+  }
+
   const ids = lines.map(line => (isObj(line) && isStr(line.id) ? line.id : null));
   const indexOf = (id: unknown): number => (isStr(id) ? ids.indexOf(id) : -1);
   const starts = scenes.map(scene => (isObj(scene) ? indexOf(scene.from) : -1));
@@ -218,7 +233,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     lineIndex.set(id, lines.length);
     const say = rawLine.say, sub = rawLine.sub;
     if (!isStr(say) || cp(say) < 2 || cp(say) > 60) errors.push(`句子「${id}」的 say 必须为 2–60 字`);
-    if (!isStr(sub) || subCodePoints(sub) < 1 || subCodePoints(sub) > 30) errors.push(`句子「${id}」的 sub 必须为 1–30 字（不含 ** 标记）`);
+    if (!isStr(sub) || subCodePoints(sub) < 1 || subCodePoints(sub) > 36) errors.push(`句子「${id}」的 sub 必须为 1–36 字（不含 ** 标记）`);
     if (rawLine.pause !== undefined && rawLine.pause !== 3) errors.push(`句子「${id}」的 pause 只能省略或为 3`);
     lines.push({ id, say: isStr(say) ? say : '', sub: isStr(sub) ? sub : '', ...(rawLine.pause === 3 ? { pause: 3 as const } : {}) });
   });

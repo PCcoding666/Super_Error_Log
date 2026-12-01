@@ -218,10 +218,12 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
         appendRichText(why, item.why);
         trap.appendChild(why);
         s.appendChild(trap);
+        // 卡片在那一句一开口就出现（不等句尾的词，免得卡片空着），划线和理由落在关键词上。
         const t = atTime(tl, item.at);
-        engine.show(trap, t, { y: 24 });
-        if (strikeEl) engine.strike(strikeEl, t + 0.2);
-        engine.show(why, t + 0.3, { y: 10 });
+        const shown = Math.min(t, tl.byId[item.at.line]?.start ?? t);
+        engine.show(trap, shown, { y: 24 });
+        if (strikeEl) engine.strike(strikeEl, Math.max(t, shown + 0.4));
+        engine.show(why, Math.max(t, shown + 0.3), { y: 10 });
       }
     } else if (scene.type === 'challenge') {
       const s = sceneEl(t0, t1, 'mid');
@@ -292,7 +294,24 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
 
   if (script.keyPoint) note(atTime(tl, script.keyPoint.at), script.keyPoint.text);
 
+  fitWidths(root);
   engine.finalize();
   engine.seek(0);
   return engine;
+}
+
+/** 公式行、结论、变式算式放不下一行时整体缩小字号（最多缩到原来的 50%），不溢出卡片，也不折行。 */
+const FIT_SELECTOR = '.solve .r1, .solve .r2, .solve .ans, .trap-eq, .reveal .ans2, .reveal .why';
+export function fitWidths(root: HTMLElement): void {
+  root.querySelectorAll<HTMLElement>(FIT_SELECTOR).forEach(node => {
+    const available = node.parentElement?.clientWidth ?? 0;
+    if (!available) return;
+    const base = parseFloat(getComputedStyle(node).fontSize);
+    if (!base) return;
+    let size = base;
+    while (node.scrollWidth > available && size > base * 0.5) {
+      size -= 2;
+      node.style.fontSize = `${size}px`;
+    }
+  });
 }

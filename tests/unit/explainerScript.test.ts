@@ -62,7 +62,10 @@ describe('validateExplainerScript：规则 1（形状 / version / title / answer
 describe('validateExplainerScript：规则 2（lines）', () => {
   it('模型用了系统结尾 id e1 报错', () => { const s = base(); s.lines[0]!.id = 'e1'; expectInvalid(s, 'e1'); });
   it('say 太短（1 字）报错并点名 id', () => { const s = base(); s.lines[0]!.say = '题'; expectInvalid(s, 'h1'); });
-  it('sub 超过 30 字报错并点名 id', () => { const s = base(); s.lines[0]!.sub = '字'.repeat(31); expectInvalid(s, 'h1'); });
+  it('sub 36 字可以、37 字报错并点名 id', () => {
+    const s = base(); s.lines[0]!.sub = '字'.repeat(36); expect(validateExplainerScript(s).ok).toBe(true);
+    s.lines[0]!.sub = '字'.repeat(37); expectInvalid(s, 'h1');
+  });
   it('id 格式不对（大写）报错', () => { const s = base(); s.lines[0]!.id = 'H1'; expectInvalid(s, 'id'); });
   it('id 重复报错', () => { const s = base(); s.lines[1]!.id = 'h1'; expectInvalid(s, '重复'); });
   it('pause 不是 3 报错', () => { const s = base(); (s.lines[2] as { pause?: number }).pause = 2; expectInvalid(s, 'pause'); });
@@ -268,4 +271,19 @@ describe('hasInsightUncertainty（拿不准字段）', () => {
     ['无。', true],
     ['图中有手写痕迹干扰，需确认题目问的是"不正确的是"', true],
   ])('%j → %s', (value, expected) => { expect(hasInsightUncertainty(value as string | null | undefined)).toBe(expected); });
+});
+
+describe('normalizeExplainerScript：公式里的中文', () => {
+  it('裸写的中文包进 \\text{}，已经包好的不动，修正后通过校验', () => {
+    const s = base() as unknown as { scenes: Array<{ rows?: Array<{ tex?: string }>; work?: string }> };
+    s.scenes[1]!.rows![0]!.tex = 'mv_1 = (M+m)v_共';
+    s.scenes[1]!.rows![1]!.tex = '\\text{第1轮后} = 1 + x';
+    s.scenes[3]!.work = '\\frac{路程}{时间}=2';
+    expect(validateExplainerScript(s).ok).toBe(false);
+    const n = normalizeExplainerScript(s) as typeof s;
+    expect(n.scenes[1]!.rows![0]!.tex).toBe('mv_1 = (M+m)v_\\text{共}');
+    expect(n.scenes[1]!.rows![1]!.tex).toBe('\\text{第1轮后} = 1 + x');
+    expect(n.scenes[3]!.work).toBe('\\frac{\\text{路程}}{\\text{时间}}=2');
+    expect(validateExplainerScript(n).ok).toBe(true);
+  });
 });
