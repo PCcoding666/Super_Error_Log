@@ -1,0 +1,126 @@
+/**
+ * 讲解舞台（1080×1920 逻辑像素，组件布局移植原型 stage.css，去掉品牌栏 / 吉祥物 / 封面）。
+ * 版面：进度条最顶；章节胶囊 y 40–96；白卡片 y 120–1500；字幕 y 1530–1720；便利贴全宽 y 1740–1890。
+ * 配色按 visual-rules：米白底、白面板、墨色字；橙/蓝做高亮组，绿只给「对/答案」，红只给「强调/错误」。
+ * 全部选择器都挂在 .xp-stage 下，不影响应用其它样式。
+ */
+.xp-stage {
+  --xp-bg: rgb(250, 248, 242);
+  --xp-ink: #2f2a24;
+  --xp-muted: #8a8177;
+  --xp-orange: #ff7a1a;
+  --xp-blue: #2f6bea;
+  --xp-green: #14a06a;
+  --xp-red: #e5484d;
+  --xp-hl: #ffe27a;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1080px;
+  height: 1920px;
+  overflow: hidden;
+  color: var(--xp-ink);
+  background: var(--xp-bg);
+  font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transform-origin: 0 0;
+}
+.xp-stage * { box-sizing: border-box; }
+.xp-stage .katex { font-size: 1.08em; }
+.xp-stage .xp-katex { display: inline-block; }
+
+/* ---------- 顶部：进度条 + 章节胶囊 ---------- */
+.xp-stage .progress { position: absolute; left: 0; right: 0; top: 0; height: 10px; background: rgba(47, 42, 36, 0.1); }
+.xp-stage .progress i { display: block; height: 100%; background: var(--xp-orange); transform-origin: 0 50%; }
+.xp-stage .pills { position: absolute; top: 40px; left: 48px; right: 48px; height: 56px; display: flex; align-items: center; gap: 12px; }
+.xp-stage .pill { padding: 8px 22px; border-radius: 999px; font-size: 30px; font-weight: 700; background: rgba(47, 42, 36, 0.08); color: var(--xp-muted); white-space: nowrap; }
+
+/* ---------- 主卡片 ---------- */
+.xp-stage .card { position: absolute; left: 40px; top: 120px; width: 1000px; height: 1380px; background: #fff; border-radius: 48px; box-shadow: 0 26px 70px rgba(47, 42, 36, 0.14), 0 3px 0 rgba(47, 42, 36, 0.05); overflow: hidden; }
+.xp-stage .stage { position: absolute; inset: 0; }
+.xp-stage .scene { position: absolute; left: 56px; right: 56px; top: 50px; bottom: 50px; display: flex; flex-direction: column; gap: 26px; }
+.xp-stage .scene.mid { justify-content: center; gap: 34px; }
+
+/* ---------- 字幕 / 倒计时 / 便利贴 ---------- */
+.xp-stage .captions { position: absolute; left: 36px; right: 36px; top: 1530px; height: 190px; display: grid; place-items: center; }
+.xp-stage .cap { grid-area: 1 / 1; text-align: center; }
+.xp-stage .cap span { display: inline-block; max-width: 980px; padding: 18px 34px 20px; border-radius: 30px; background: rgba(38, 33, 27, 0.93); color: #fff; font-size: 46px; line-height: 1.42; font-weight: 600; box-shadow: 0 10px 24px rgba(38, 33, 27, 0.18); text-wrap: balance; }
+.xp-stage .cap .nw { font-style: normal; white-space: nowrap; }
+.xp-stage .cap b { color: #ffc94a; font-weight: 800; white-space: nowrap; }
+.xp-stage .countdown { grid-area: 1 / 1; position: relative; display: flex; align-items: center; gap: 22px; padding: 14px 40px 14px 16px; background: #fff; border-radius: 999px; box-shadow: 0 12px 30px rgba(47, 42, 36, 0.18); border: 4px solid rgba(255, 122, 26, 0.35); }
+.xp-stage .countdown svg { width: 112px; height: 112px; transform: rotate(-90deg); }
+.xp-stage .countdown .track { fill: none; stroke: #ece7de; stroke-width: 11; }
+.xp-stage .countdown .ring { fill: none; stroke: var(--xp-orange); stroke-width: 11; stroke-linecap: round; }
+.xp-stage .countdown .nums { position: absolute; left: 16px; top: 14px; width: 112px; height: 112px; display: grid; place-items: center; }
+.xp-stage .countdown .nums i { grid-area: 1 / 1; font-style: normal; font-size: 64px; font-weight: 800; color: var(--xp-orange); }
+.xp-stage .countdown .lbl { font-size: 34px; font-weight: 800; color: var(--xp-ink); }
+.xp-stage .note { position: absolute; left: 30px; right: 30px; top: 1740px; height: 150px; display: grid; place-items: center; }
+.xp-stage .sticky { display: flex; align-items: center; gap: 24px; width: 100%; padding: 22px 36px; background: #fffbe6; border: 3px solid #e8d98a; border-radius: 12px; box-shadow: 0 16px 36px rgba(47, 42, 36, 0.18); }
+.xp-stage .sticky em { flex: none; font-style: normal; font-size: 30px; font-weight: 800; color: #8a6d1a; background: var(--xp-hl); padding: 8px 16px; border-radius: 8px; }
+.xp-stage .sticky span { font-size: 40px; font-weight: 700; color: var(--xp-ink); line-height: 1.3; }
+
+/* ---------- 原题卡 ---------- */
+.xp-stage .qcard { background: #fff; border: 3px solid #e7e1d5; border-radius: 32px; padding: 38px 42px 34px; box-shadow: 0 12px 30px rgba(47, 42, 36, 0.08); }
+.xp-stage .tag { display: inline-block; padding: 7px 20px; border-radius: 999px; background: var(--xp-ink); color: #fff; font-size: 30px; font-weight: 700; margin-bottom: 20px; }
+.xp-stage .qcard p { margin: 0; font-size: 44px; line-height: 1.5; font-weight: 500; }
+.xp-stage .num { color: #d9480f; font-weight: 800; }
+.xp-stage .opts { list-style: none; margin: 26px 0 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 18px 26px; }
+.xp-stage .opts li { font-size: 40px; font-weight: 600; background: #f6f3ec; border-radius: 20px; padding: 16px 24px; }
+.xp-stage .opts li b { color: #d9480f; margin-right: 12px; }
+.xp-stage .mk { background-image: linear-gradient(transparent 8%, var(--xp-hl) 8%, var(--xp-hl) 92%, transparent 92%); background-repeat: no-repeat; background-size: 0% 100%; padding: 0 4px; border-radius: 6px; font-weight: 700; }
+
+/* ---------- 列式求解 ---------- */
+.xp-stage .solve { display: flex; flex-direction: column; align-items: center; gap: 40px; }
+.xp-stage .solve .r1 { font-size: 76px; font-weight: 700; text-align: center; line-height: 1.35; }
+.xp-stage .solve .r2 { font-size: 56px; font-weight: 600; text-align: center; line-height: 1.4; }
+.xp-stage .solve .ans { font-size: 96px; font-weight: 800; color: #fff; background: var(--xp-orange); padding: 14px 52px; border-radius: 30px; box-shadow: 0 16px 36px rgba(255, 122, 26, 0.35); }
+.xp-stage .answer { align-self: center; }
+.xp-stage .g-title { align-self: center; font-size: 44px; font-weight: 800; color: var(--xp-ink); background: #fff; border: 3px solid #e7e1d5; border-radius: 999px; padding: 10px 34px; }
+
+/* ---------- 选项判定 ---------- */
+.xp-stage .optblock { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.xp-stage .optchip { display: flex; align-items: center; gap: 24px; background: #fff; border: 3px solid #e7e1d5; border-radius: 26px; padding: 22px 32px; font-size: 40px; font-weight: 600; box-shadow: 0 10px 24px rgba(47, 42, 36, 0.08); }
+.xp-stage .optchip b { flex: none; width: 66px; height: 66px; border-radius: 50%; display: grid; place-items: center; background: #fdeee0; color: #d9480f; font-size: 42px; font-weight: 800; }
+.xp-stage .verdict { font-size: 44px; font-weight: 900; padding: 8px 28px; border-radius: 18px; border: 5px solid currentColor; background: #fff; }
+.xp-stage .verdict.good { color: #0b7a50; }
+.xp-stage .verdict.bad { color: #c0392b; }
+.xp-stage .optreason { margin: 0; font-size: 36px; line-height: 1.4; color: var(--xp-muted); text-align: center; }
+
+/* ---------- 避坑 ---------- */
+.xp-stage .trap { background: #fdf1f0; border: 3px solid #f3cdc9; border-radius: 28px; padding: 28px 34px; }
+.xp-stage .trap-h { font-size: 46px; font-weight: 800; color: #c0392b; display: flex; align-items: center; gap: 18px; }
+.xp-stage .trap-eq { margin-top: 18px; font-size: 52px; }
+.xp-stage .trap p { margin: 16px 0 0; font-size: 40px; line-height: 1.45; color: var(--xp-ink); }
+.xp-stage .strike-wrap { position: relative; display: inline-block; }
+.xp-stage .strike { position: absolute; left: -3%; right: -3%; top: 52%; height: 9px; border-radius: 6px; background: var(--xp-red); transform: rotate(-4deg); transform-origin: 0 50%; }
+
+/* ---------- 小挑战 ---------- */
+.xp-stage .challenge { background: #eef3fe; border: 3px solid #c9d8f8; border-radius: 30px; padding: 36px 40px; }
+.xp-stage .challenge .tag.big { background: var(--xp-blue); font-size: 32px; }
+.xp-stage .challenge p { margin: 0; font-size: 46px; line-height: 1.5; font-weight: 600; }
+.xp-stage .reveal { display: flex; flex-direction: column; align-items: center; gap: 28px; background: #edf9f3; border: 3px solid #bfe6d2; border-radius: 30px; padding: 36px; }
+.xp-stage .reveal .ans2 { font-size: 96px; font-weight: 900; color: #0b7a50; }
+.xp-stage .reveal .why { display: flex; align-items: center; gap: 20px; font-size: 48px; color: var(--xp-ink); }
+.xp-stage .okmark { color: var(--xp-green); font-weight: 900; }
+
+/* ---------- 3 天后（固定结尾） ---------- */
+.xp-stage .cal-row { display: flex; align-items: center; justify-content: center; gap: 30px; margin-top: 20px; }
+.xp-stage .today { background: #fff; border: 3px solid #e7e1d5; border-radius: 26px; padding: 24px 32px; text-align: center; box-shadow: 0 10px 26px rgba(47, 42, 36, 0.1); }
+.xp-stage .today b { display: block; font-size: 48px; font-weight: 800; }
+.xp-stage .today span { font-size: 32px; color: var(--xp-muted); font-weight: 600; }
+.xp-stage .dash { position: relative; width: 220px; text-align: center; }
+.xp-stage .dash span { font-size: 36px; font-weight: 800; color: #d9480f; }
+.xp-stage .dash svg { display: block; width: 220px; height: 60px; }
+.xp-stage .dash path { fill: none; stroke: #d9480f; stroke-width: 7; stroke-linecap: round; }
+.xp-stage .cal { width: 300px; border-radius: 26px; overflow: hidden; background: #fff; border: 3px solid #e7e1d5; box-shadow: 0 16px 36px rgba(47, 42, 36, 0.16); text-align: center; }
+.xp-stage .cal-top { background: #fdeee0; color: #d9480f; font-size: 34px; font-weight: 800; padding: 12px; }
+.xp-stage .cal-body { font-size: 42px; font-weight: 800; padding: 26px 16px 30px; line-height: 1.3; white-space: pre-line; }
+.xp-stage .rules { display: flex; justify-content: center; gap: 22px; }
+.xp-stage .rule { background: #fff; border: 3px solid #e2dccf; border-radius: 999px; padding: 16px 28px; font-size: 40px; font-weight: 800; color: #5f574d; box-shadow: 0 8px 20px rgba(47, 42, 36, 0.08); }
+.xp-stage .write { background: #fff; border: 3px solid #e2dccf; border-radius: 30px; padding: 32px 40px; box-shadow: 0 14px 34px rgba(47, 42, 36, 0.1); }
+.xp-stage .write-h { font-size: 36px; font-weight: 800; color: var(--xp-muted); }
+.xp-stage .write-q { margin-top: 12px; font-size: 44px; font-weight: 700; }
+.xp-stage .write-lines { margin-top: 22px; height: 74px; border-bottom: 4px solid #c9bda9; position: relative; }
+.xp-stage .caret { position: absolute; left: 4px; bottom: 8px; width: 6px; height: 52px; background: var(--xp-orange); border-radius: 3px; }
+.xp-stage .write-foot { margin-top: 14px; font-size: 32px; color: var(--xp-muted); font-weight: 600; }
+.xp-stage .xp-outro { align-self: center; font-size: 40px; font-weight: 800; color: var(--xp-muted); }

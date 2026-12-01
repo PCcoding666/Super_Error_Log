@@ -276,6 +276,10 @@ ion-fab-button.corner-search { width: 56px; height: 56px; --color: var(--ion-tex
 .answer-photo-body p { margin: 0 0 4px; }
 .figure-frame { display: block; width: 100%; border: 0; border-radius: 12px; background: var(--ion-item-background); }
 .insight-failed p { margin: 0 0 8px; }
+.explainer-progress { display: flex; align-items: center; gap: 8px; margin: 0; }
+.explainer-progress ion-spinner { width: 20px; height: 20px; }
+.item-section .item-hint { margin: 8px 0 0; }
+.item-section ion-label > ion-button { margin: 0 0 6px; }
 .text-edit { padding: 16px 20px; }
 .text-edit ion-textarea { --background: var(--ion-item-background); --padding-start: 12px; --padding-end: 12px; --padding-top: 10px; --padding-bottom: 10px; border-radius: 12px; font-size: 17px; }
 .item-remove { margin: 24px 20px; }
