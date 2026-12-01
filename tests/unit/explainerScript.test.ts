@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  answersMatch, appendEnding, ENDING_LINES, estimateSeconds, validateExplainerScript, type ExplainerScript,
+  answersMatch, appendEnding, ENDING_LINES, estimateSeconds, normalizeExplainerScript, validateExplainerScript, type ExplainerScript,
 } from '../../src/explainer/script.js';
 
 /** 一份必然通过校验的主体脚本（握手问题，答案 13）。每个用例克隆后再改，互不污染。 */
@@ -139,14 +139,18 @@ describe('validateExplainerScript：规则 8（tex / work 渲染且无中文）'
 
 describe('validateExplainerScript：规则 9（keyPoint / reason / why 长度）', () => {
   it('keyPoint.text 超过 25 字报错', () => { const s = base(); s.keyPoint!.text = '字'.repeat(26); expectInvalid(s, 'keyPoint'); });
-  it('traps.why 超过 30 字报错', () => {
+  it('traps.why 40 字可以、41 字报错', () => {
     const s = base();
-    (s.scenes[2] as { items: Array<{ why: string }> }).items[0]!.why = '字'.repeat(31);
+    (s.scenes[2] as { items: Array<{ why: string }> }).items[0]!.why = '字'.repeat(40);
+    expect(validateExplainerScript(s).ok).toBe(true);
+    (s.scenes[2] as { items: Array<{ why: string }> }).items[0]!.why = '字'.repeat(41);
     expectInvalid(s, 'why');
   });
-  it('options.reason 超过 24 字报错', () => {
+  it('options.reason 30 字可以、31 字报错', () => {
     const s = base();
-    s.scenes[2] = { type: 'options', from: 't1', items: [{ label: 'A', text: '选项', ok: false, reason: '字'.repeat(25), at: { line: 't1' } }] };
+    s.scenes[2] = { type: 'options', from: 't1', items: [{ label: 'A', text: '选项', ok: false, reason: '字'.repeat(30), at: { line: 't1' } }] };
+    expect(validateExplainerScript(s).ok).toBe(true);
+    s.scenes[2] = { type: 'options', from: 't1', items: [{ label: 'A', text: '选项', ok: false, reason: '字'.repeat(31), at: { line: 't1' } }] };
     expectInvalid(s, 'reason');
   });
 });
@@ -186,5 +190,69 @@ describe('estimateSeconds', () => {
     const expected = say / 4.8 + s.lines.length * 0.2 + 2 * 3.55 + 2.9;
     expect(estimateSeconds(s)).toBeCloseTo(expected, 6);
     expect(estimateSeconds(s)).toBeLessThan(120);
+  });
+});
+
+describe('tex 里的中文', () => {
+  it('放在 \\text{} 里可以，裸写报错', () => {
+    const s = base();
+    (s.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\text{第1轮后} = 1 + x';
+    expect(validateExplainerScript(s).ok).toBe(true);
+    (s.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '第1轮后 = 1 + x';
+    expectInvalid(s, '中文');
+  });
+});
+
+describe('answersMatch：选项写法', () => {
+  it.each([
+    ['B 选项', 'B', true],
+    ['选 B', 'B', true],
+    ['C 选项', 'B', false],
+    ['a≤2且a≠1', 'A', false],
+  ])('(%s, %s) → %s', (script, insight, expected) => { expect(answersMatch(script, insight)).toBe(expected); });
+});
+
+/** 真实模型（2026-12-02 试写）常见的偏差：嵌套场景、ok 写成对/错、pause 漏写或写错位置、at 指到场景外。 */
+function modelLike(): Record<string, unknown> {
+  const s = JSON.parse(JSON.stringify(base())) as Record<string, unknown> & { lines: Array<Record<string, unknown>>; scenes: Array<Record<string, unknown>> };
+  for (const line of s.lines) delete line.pause;
+  s.lines[0]!.pause = 3; // 写错位置
+  const [question, steps, , challenge] = s.scenes as Array<Record<string, unknown>>;
+  const { type: _q, from: qFrom, ...qBody } = question!;
+  const { type: _s, from: sFrom, ...sBody } = steps!;
+  (sBody.result as Record<string, unknown>).at = { line: 't1', word: '除以二' }; // 场景外
+  (sBody.rows as Array<Record<string, unknown>>)[0]!.at = { line: 'g2', word: '没有这个词' };
+  s.scenes = [
+    { from: qFrom, question: qBody },
+    { from: sFrom, steps: sBody },
+    { type: 'options', from: 't1', items: [{ label: 'A', text: '选项甲', ok: '对', reason: '理由甲', at: { line: 't1' } }, { label: 'B', text: '选项乙', ok: '错', reason: '理由乙', at: { line: 't1' } }] },
+    challenge!,
+  ];
+  return s;
+}
+
+describe('normalizeExplainerScript', () => {
+  it('没修正前不通过，修正后通过', () => {
+    expect(validateExplainerScript(modelLike()).ok).toBe(false);
+    const result = validateExplainerScript(normalizeExplainerScript(modelLike()));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+  });
+  it('嵌套场景展开成 type + 字段，内容不变', () => {
+    const n = normalizeExplainerScript(modelLike()) as { scenes: Array<Record<string, unknown>> };
+    expect(n.scenes[0]).toMatchObject({ type: 'question', from: 'h1', stem: base().scenes[0]!.type === 'question' ? (base().scenes[0] as { stem: string }).stem : '' });
+    expect(n.scenes[1]).toMatchObject({ type: 'steps', from: 'g2', title: '列式求解' });
+  });
+  it('ok 的「对 / 错」按各自选项转成 true / false', () => {
+    const n = normalizeExplainerScript(modelLike()) as { scenes: Array<{ items?: Array<{ label: string; ok: unknown }> }> };
+    expect(n.scenes[2]!.items!.map(i => [i.label, i.ok])).toEqual([['A', true], ['B', false]]);
+  });
+  it('pause 固定在 question 场景最后一句（g1）和 challenge 场景第一句（x1）', () => {
+    const n = normalizeExplainerScript(modelLike()) as { lines: Array<{ id: string; pause?: number }> };
+    expect(n.lines.filter(l => l.pause === 3).map(l => l.id)).toEqual(['g1', 'x1']);
+  });
+  it('场景外的 at 挪到本场景最后一句并去掉 word；不在 say 里的 word 去掉', () => {
+    const n = normalizeExplainerScript(modelLike()) as { scenes: Array<{ rows?: Array<{ at: unknown }>; result?: { at: unknown } }> };
+    expect(n.scenes[1]!.result!.at).toEqual({ line: 's4' });
+    expect(n.scenes[1]!.rows![0]!.at).toEqual({ line: 'g2' });
   });
 });

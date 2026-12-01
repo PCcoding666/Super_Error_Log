@@ -17,7 +17,7 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
-import { appendEnding, answersMatch, estimateSeconds, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
+import { appendEnding, answersMatch, estimateSeconds, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
@@ -25,7 +25,7 @@ const BASIS_VERSION = 'explainer-v1';
 /** 后台自动尝试次数（每个内容版本）；用完了等学生点重试。 */
 const AUTO_ATTEMPTS = 2;
 const TTS_RETRIES = 2;
-const TTS_CONCURRENCY = 2;
+const TTS_CONCURRENCY = 4;
 const MAX_SECONDS = 120;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
@@ -155,17 +155,17 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
     if (!basis || basis.hash !== row.basis_hash) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
 
     let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
-    let validated = validateExplainerScript(result.value);
+    let validated = validateExplainerScript(normalizeExplainerScript(result.value));
     if (!validated.ok) {
       result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true });
-      validated = validateExplainerScript(result.value);
+      validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) { failRow(row, 'invalid_script'); return; }
     }
     let script = validated.script;
     if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
     if (estimateSeconds(script) > MAX_SECONDS) {
       result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 120 秒，请精简到 120 秒以内后重新输出完整 JSON。'], background: true });
-      validated = validateExplainerScript(result.value);
+      validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) { failRow(row, 'invalid_script'); return; }
       script = validated.script;
       if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }

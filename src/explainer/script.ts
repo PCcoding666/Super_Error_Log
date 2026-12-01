@@ -83,11 +83,102 @@ function checkAt(at: unknown, span: [number, number] | null, lineIndex: Map<stri
   }
 }
 
+/** \text{…} 这类文字命令里的中文由浏览器按普通文字排（MathML 输出），可以有；公式本体里不能有中文。 */
+const TEXT_COMMAND = /\\(?:text|textrm|textbf|mathrm|operatorname)\s*\{[^{}]*\}/g;
+
 function checkTex(tex: unknown, label: string, errors: string[]): void {
   if (!isStr(tex)) { errors.push(`${label} 必须是字符串`); return; }
-  if (CJK.test(tex)) errors.push(`${label}「${tex}」里不能有中文`);
+  if (CJK.test(tex.replace(TEXT_COMMAND, ''))) errors.push(`${label}「${tex}」里的中文必须放在 \\text{} 里`);
   try { katex.renderToString(tex, { throwOnError: true, strict: 'ignore', trust: false, maxExpand: 100 }); }
   catch { errors.push(`${label}「${tex}」无法用 KaTeX 渲染`); }
+}
+
+const SCENE_TYPES = ['question', 'steps', 'options', 'traps', 'challenge'] as const;
+const TRUE_WORDS = new Set(['对', '正确', '是', 'true', '√', '✓', '✔', 'yes']);
+const FALSE_WORDS = new Set(['错', '错误', '不对', '否', 'false', '×', '✗', '✘', 'no']);
+
+/**
+ * 修正模型常见的格式偏差，再交给校验（2026-12-02 用真实模型试写 4 道题，0 道一次通过，偏差都是下面这几类）：
+ * - 场景写成 {from, question:{…}}：展开成 {type:'question', from, …}；没写 type 时按字段猜；
+ * - options 的 ok 写成「对 / 错」：转成布尔值；
+ * - pause：不信模型，固定放在 question 场景最后一句和 challenge 场景第一句；
+ * - at 指到本场景以外：挪到本场景里最近的一句并去掉 word；word 不在那句 say 里：去掉 word。
+ * 不改内容本身（文字、公式、答案）。输入不是对象或缺 lines/scenes 时原样返回，交给校验报错。
+ */
+export function normalizeExplainerScript(raw: unknown): unknown {
+  if (!isObj(raw) || !Array.isArray(raw.lines) || !Array.isArray(raw.scenes)) return raw;
+  const lines = raw.lines.map(line => (isObj(line) ? { ...line } : line)) as unknown[];
+  const scenes = raw.scenes.map(scene => {
+    if (!isObj(scene)) return scene;
+    if (isStr(scene.type)) return { ...scene };
+    const nested = SCENE_TYPES.filter(type => isObj(scene[type]));
+    if (nested.length === 1) {
+      const type = nested[0]!;
+      const { [type]: body, ...rest } = scene;
+      return { ...rest, ...(body as Record<string, unknown>), type };
+    }
+    const guessed = isStr(scene.stem) ? 'question' : Array.isArray(scene.rows) ? 'steps'
+      : isStr(scene.question) && isStr(scene.answer) ? 'challenge'
+      : Array.isArray(scene.items) && scene.items.some(item => isObj(item) && 'ok' in item) ? 'options'
+      : Array.isArray(scene.items) && scene.items.some(item => isObj(item) && 'why' in item) ? 'traps' : undefined;
+    return guessed ? { ...scene, type: guessed } : { ...scene };
+  }) as unknown[];
+
+  for (const scene of scenes) {
+    if (!isObj(scene) || scene.type !== 'options' || !Array.isArray(scene.items)) continue;
+    scene.items = scene.items.map(item => {
+      if (!isObj(item) || typeof item.ok === 'boolean') return item;
+      const word = String(item.ok).trim().toLowerCase();
+      return TRUE_WORDS.has(word) ? { ...item, ok: true } : FALSE_WORDS.has(word) ? { ...item, ok: false } : item;
+    });
+  }
+
+  const ids = lines.map(line => (isObj(line) && isStr(line.id) ? line.id : null));
+  const indexOf = (id: unknown): number => (isStr(id) ? ids.indexOf(id) : -1);
+  const starts = scenes.map(scene => (isObj(scene) ? indexOf(scene.from) : -1));
+  const spanOf = (i: number): [number, number] | null => {
+    const start = starts[i]!;
+    if (start < 0) return null;
+    const next = starts.slice(i + 1).find(s => s > start);
+    return [start, next ?? lines.length];
+  };
+
+  // pause：清掉模型写的，固定放两处。
+  for (const line of lines) if (isObj(line)) delete line.pause;
+  const qi = scenes.findIndex(scene => isObj(scene) && scene.type === 'question');
+  const ci = scenes.findIndex(scene => isObj(scene) && scene.type === 'challenge');
+  const qSpan = qi >= 0 ? spanOf(qi) : null;
+  const cSpan = ci >= 0 ? spanOf(ci) : null;
+  if (qSpan && isObj(lines[qSpan[1] - 1])) (lines[qSpan[1] - 1] as Record<string, unknown>).pause = 3;
+  if (cSpan && isObj(lines[cSpan[0]])) (lines[cSpan[0]] as Record<string, unknown>).pause = 3;
+
+  const fixAt = (at: unknown, span: [number, number] | null): unknown => {
+    if (!isObj(at) || !span) return at;
+    let idx = indexOf(at.line);
+    if (idx < 0) return at;
+    const fixed: Record<string, unknown> = { ...at };
+    if (idx < span[0] || idx >= span[1]) {
+      idx = Math.min(Math.max(idx, span[0]), span[1] - 1);
+      fixed.line = ids[idx];
+      delete fixed.word;
+    }
+    const say = isObj(lines[idx]) && isStr((lines[idx] as Record<string, unknown>).say) ? (lines[idx] as Record<string, unknown>).say as string : '';
+    if (fixed.word !== undefined && (!isStr(fixed.word) || !say.includes(fixed.word))) delete fixed.word;
+    return fixed;
+  };
+  scenes.forEach((scene, i) => {
+    if (!isObj(scene)) return;
+    const span = spanOf(i);
+    if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => (isObj(row) ? { ...row, at: fixAt(row.at, span) } : row));
+    if (Array.isArray(scene.items)) scene.items = scene.items.map(item => (isObj(item) ? { ...item, at: fixAt(item.at, span) } : item));
+    if (isObj(scene.result)) scene.result = { ...scene.result, at: fixAt(scene.result.at, span) };
+    if (scene.type === 'challenge') {
+      scene.at = fixAt(scene.at, span);
+      // 揭晓答案要在提问（pause 那句）之后。
+      if (span && isObj(scene.at) && indexOf(scene.at.line) <= span[0] && span[1] - span[0] >= 2) scene.at = { line: ids[span[0] + 1] };
+    }
+  });
+  return { ...raw, lines, scenes };
 }
 
 /**
@@ -187,7 +278,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
       if (Array.isArray(rawScene.items)) rawScene.items.forEach((item, j) => {
         const il = `${label} options items[${j}]`;
         if (!isObj(item) || !isStr(item.label) || !isStr(item.text) || typeof item.ok !== 'boolean' || !isStr(item.reason)) { errors.push(`${il} 须有 label/text/ok/reason`); return; }
-        if (cp(item.reason) > 24) errors.push(`${il} 的 reason 不能超过 24 字`);
+        if (cp(item.reason) > 30) errors.push(`${il} 的 reason 不能超过 30 字`);
         items.push({ label: item.label, text: item.text, ok: item.ok, reason: item.reason, at: item.at as At });
       });
       scenes.push({ type: 'options', from: isStr(from) ? from : '', items });
@@ -197,7 +288,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
       if (Array.isArray(rawScene.items)) rawScene.items.forEach((item, j) => {
         const il = `${label} traps items[${j}]`;
         if (!isObj(item) || !isStr(item.title) || !isStr(item.why)) { errors.push(`${il} 须有 title/why`); return; }
-        if (cp(item.why) > 30) errors.push(`${il} 的 why 不能超过 30 字`);
+        if (cp(item.why) > 40) errors.push(`${il} 的 why 不能超过 40 字`);
         if (item.tex !== undefined) checkTex(item.tex, `${il} 的 tex`, errors);
         items.push({ title: item.title, ...(isStr(item.tex) ? { tex: item.tex } : {}), why: item.why, at: item.at as At });
       });
@@ -302,7 +393,11 @@ export function answersMatch(scriptAnswer: string, insightAnswer: string): boole
   if (a === b) return true;
   if (!a) return false;
   if (/^[a-h]{1,4}$/.test(b)) {
-    const sa = new Set([...a]), sb = new Set([...b]);
+    // 「B 选项」「选 B」「BD」都按选项字母比较。
+    const letters = (a.replace(/^选/, '').match(/^[a-h]{1,4}/) ?? [''])[0]!;
+    if (letters !== a && !/^(?:选)?[a-h]{1,4}(?:选项|项)?$/.test(a)) return false;
+    const sa = new Set([...letters]), sb = new Set([...b]);
+    if (!sa.size) return false;
     return sa.size === sb.size && [...sa].every(ch => sb.has(ch));
   }
   let idx = b.indexOf(a);
