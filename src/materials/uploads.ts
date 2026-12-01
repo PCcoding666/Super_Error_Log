@@ -79,6 +79,9 @@ export class MaterialUploads {
     if (duplicate) return duplicate;
     this.validateSet(input);
     if (input.hints.captureMode === 'multi' && this.jobs.capturePhase(input.captureId) === 'abandoned') throw new MobileRequestError(409, 'set_conflict', '这组多页已经放弃，不能再加入。');
+    // Before decode. A bounded phone JPEG (about 12MP) is enough to push a student worker over its RSS
+    // share; rejecting that same upload afterwards makes every retry decode it again and pause again.
+    this.jobs.assertAcceptingNewWork();
     const owned = !reservation; const reserve = reservation ?? { slot: false, capacity: false, handoff: false };
     let staging: string | undefined; let committedDirectory: string | undefined;
     try {
@@ -116,7 +119,7 @@ export class MaterialUploads {
       // Once the lead has finished, the page is read on its own. An abandoned set is rejected above.
       const join = phase === 'released' && this.jobs.leadPending(input.captureId);
       const defer = phase === 'waiting' && holdsExtract(input.hints);
-      const job = this.jobs.enqueue('extract', assetId, input.uploadId, hash, { reservation: reserve, input: join ? { setRole: 'follow' } : defer ? { deferred: true } : undefined, persist: () => {
+      const job = this.jobs.enqueue('extract', assetId, input.uploadId, hash, { reservation: reserve, admitted: true, input: join ? { setRole: 'follow' } : defer ? { deferred: true } : undefined, persist: () => {
         const capture = this.store.db.prepare('SELECT source_batch_id FROM material_capture WHERE owner_id=? AND id=?').get(this.store.studentId, input.captureId) as { source_batch_id: string | null };
         const batchId = capture.source_batch_id ?? newId('bat');
         if (!capture.source_batch_id) {

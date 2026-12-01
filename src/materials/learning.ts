@@ -6,6 +6,8 @@ import { MobileRequestError } from '../mobile/service.js';
 import type { MaterialStore } from './store.js';
 import { questionExcerpt } from '../text/stemBlocks.js';
 import { unsupportedSubject } from './subjects.js';
+import { fullMarksOf, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
+export { canonicalMarkText, fullMarksOf, markDecidesOutcome, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
 import { diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId } from './queries.js';
 
 /** Intent is retained on original identities. Association combines choices with exclusion priority.
@@ -39,44 +41,6 @@ export function materialPracticeEligible(store:MaterialStore, questionId:string)
  // Preserve the v2 low-confidence path. Failed/unchecked or uncertain associations cannot enter.
  return effectiveQuestionStem(store,q.id).every(f=>(f.check==='passed'||f.check==='low')&&!f.uncertainties.includes('missing_diagram'));
 }
-/** Full marks printed with the stem, e.g. 「（6分）」「(本题 12 分)」「（满分10分）」. */
-export function fullMarksOf(stem:string):number|null {
- const m=/[（(]\s*(?:本小?题)?\s*(?:满分)?\s*(?:共)?\s*(\d+(?:\.\d+)?)\s*分\s*[)）]/u.exec(stem);
- const n=m?Number(m[1]):NaN;return Number.isFinite(n)&&n>0?n:null;
-}
-/** Visible teacher marks that mean "not full marks". Whole-mark patterns only, so「没有错误」「不错」never count.
- * Includes ×, half ticks, circles, 「-6」 without 分, 「扣2」, a fraction below full marks,
- * and a bare score below the stem's printed full marks. */
-export function teacherMarkMeansWrong(raw:string,fullMarks:number|null=null):boolean {
- const text=raw.trim().replace(/[。.!！,，;；]+$/u,'').replace(/\s+/gu,' ');
- if(!text||text.length>60)return false;
- // A cross followed by the teacher's comment, e.g.「× 漏了 x≤5」. The cross itself is the verdict.
- if(/^[×✗✘╳✕❌]\s*\S/u.test(text))return true;
- // A transcribed Latin X: alone, or followed by a comment (not an expression such as「x = 5」).
- if(/^[Xx](?:\s+(?![=<>≤≥+\-−])\S.*)?$/u.test(text)&&!/(?<!不)正确|很好|不错|真棒|满分/u.test(text))return true;
- if(text.length>24)return false;
- if(/^(?:错|错误|答错|做错|不对|不正确|答案错误|错了|半对|对一半|部分正确|不完整|未答|没做|空)$/u.test(text))return true;
- if(/^[^\p{L}\p{N}]*[×✗✘╳✕❌][^\p{L}\p{N}]*$/u.test(text))return true;
- // Half ticks: a tick with a slash through or beside it, or the word on its own.
- if(/^(?:[√✓✔]\s*[\/／\\丿]|[\/／\\]\s*[√✓✔]|半\s*[√✓✔])$/u.test(text))return true;
- // A circle around/next to the answer is a common error mark.
- if(/^[○◯〇⭕◎]$/u.test(text))return true;
- if(/^(?:[-−－–]\s*\d+(?:\.\d+)?\s*分?|扣\s*\d+(?:\.\d+)?\s*分?)(?:\s+.*)?$/u.test(text))return true;
- if(/^(?:[×✗✘╳✕]\s*)?[-−－–]\s*\d+(?:\.\d+)?\s*分?$/u.test(text))return true;
- const fraction=/^(?:得\s*)?(\d+(?:\.\d+)?)\s*分?\s*[\/／]\s*(\d+(?:\.\d+)?)\s*分?$/u.exec(text);
- if(fraction){const earned=Number(fraction[1]),total=Number(fraction[2]);return total>0&&earned<total;}
- const bare=/^(?:得\s*)?[+＋]?\s*(\d+(?:\.\d+)?)\s*分?$/u.exec(text);
- if(bare&&fullMarks!==null)return Number(bare[1])<fullMarks;
- return false;
-}
-/** Crosses and the word for wrong are wrong. Half marks, deductions, and partial credit are partial. */
-export function markOutcome(raw: string, fullMarks: number | null = null): 'wrong' | 'partial' | 'right' | null {
-  if (teacherMarkMeansRight(raw, fullMarks)) return 'right';
-  if (!teacherMarkMeansWrong(raw, fullMarks)) return null;
-  const text = raw.trim().replace(/[。.!！,，;；]+$/u, '').replace(/\s+/gu, ' ');
-  if (/^[×✗✘╳✕❌]/u.test(text) || /^[Xx](?:\s|$)/u.test(text) || /^(?:错|错误|答错|做错|不对|不正确|答案错误|错了|未答|没做|空)$/u.test(text)) return 'wrong';
-  return 'partial';
-}
 /** What intake should do with this question. A blank with no stem in the upload stays confirm. */
 export function questionIntakeVerdict(store: MaterialStore, q: import('./contracts.js').QuestionBundle): { verdict: 'wrong' | 'partial' | 'right' | 'confirm'; preselected: boolean } {
   const stem = q.stem.filter(f => f.role === 'question' && f.text.trim());
@@ -89,14 +53,6 @@ export function questionIntakeVerdict(store: MaterialStore, q: import('./contrac
   if (outcomes.includes('partial')) return { verdict: 'partial', preselected: true };
   if (outcomes.length > 0 && outcomes.every(outcome => outcome === 'right')) return { verdict: 'right', preselected: false };
   return { verdict: 'confirm', preselected: false };
-}
-/** A tick on its own (optionally with full marks), or the plain word for "right". Never a half tick. */
-export function teacherMarkMeansRight(raw:string,fullMarks:number|null=null):boolean {
- const text=raw.trim().replace(/[。.!！,，;；]+$/u,'').replace(/\s+/gu,' ');
- if(!text||text.length>24||teacherMarkMeansWrong(text,fullMarks))return false;
- if(/^(?:对|正确|全对|满分|[√✓✔☑]+)$/u.test(text))return true;
- const scored=/^[√✓✔☑]\s*(?:得\s*)?[+＋]?\s*(\d+(?:\.\d+)?)\s*分?$/u.exec(text);
- return !!scored&&fullMarks!==null&&Number(scored[1])>=fullMarks;
 }
 /** A high-confidence teacher mark on this question. Intake grades are ignored so a later model result cannot override the mark. */
 export function decisiveTeacherMark(q:import('./contracts.js').QuestionBundle):'wrong'|'right'|null {
