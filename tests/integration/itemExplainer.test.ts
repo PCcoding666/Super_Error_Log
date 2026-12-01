@@ -296,6 +296,50 @@ describe('讲解视频：指纹变化（需求 8）', () => {
   });
 });
 
+describe('讲解视频：独立审查发现的问题（#206）', () => {
+  it('当天额度把「失败后等自动再试」的那条也算上，不会超过 5 条', async () => {
+    const items = seedMany(6);
+    await drainInsightQueue();
+    const insert = getDb().prepare('INSERT INTO item_explainer (id, item_id, basis_hash, status, attempts, ready_day, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)');
+    items.slice(0, 4).forEach((item, i) => insert.run(`exp_ready_${i}`, item, `h${i}`, 'ready', 0, beijingToday(), now(), now()));
+    insert.run('exp_retry_4', items[4]!, 'h4', 'failed', 1, null, now(), now());
+    const blocked = requestExplainer(items[5]!) as { state: string; remainingToday: number };
+    expect(blocked.state).toBe('limit');
+    expect(blocked.remainingToday).toBe(0);
+    expect(countRows('item_explainer', items[5]!)).toBe(0);
+  });
+
+  it('题目改过后重新生成：配音地址带新版本号，旧版本的配音删掉，旧条目留作额度计数', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const first = explainerState(item);
+    expect(first.state).toBe('ready');
+    if (first.state !== 'ready') return;
+    const firstRow = (getDb().prepare("SELECT id FROM item_explainer WHERE item_id = ? AND status = 'ready'").get(item) as { id: string }).id;
+    expect(first.audio[0]!.url).toContain(`?v=${firstRow}`);
+    expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
+
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...INSIGHT, solution: '1. 换一种列式\n2. 求解' }), item);
+    expect(requestExplainer(item).state).toBe('queued');
+    await drainExplainerQueue();
+    const second = explainerState(item);
+    expect(second.state).toBe('ready');
+    if (second.state !== 'ready') return;
+    const secondRow = (getDb().prepare("SELECT id FROM item_explainer WHERE item_id = ? AND status = 'ready'").get(item) as { id: string }).id;
+    expect(secondRow).not.toBe(firstRow);
+    // 同一句的地址变了，浏览器不会拿缓存里的旧配音来播。
+    expect(second.audio[0]!.lineId).toBe(first.audio[0]!.lineId);
+    expect(second.audio[0]!.url).not.toBe(first.audio[0]!.url);
+    expect(second.audio[0]!.url).toContain(`?v=${secondRow}`);
+    // 旧版本的配音删掉，旧条目标成 superseded，仍算今天的额度（两条都算）。
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM item_explainer_audio WHERE explainer_id = ?').get(firstRow) as { n: number }).n).toBe(0);
+    expect((getDb().prepare('SELECT status FROM item_explainer WHERE id = ?').get(firstRow) as { status: string }).status).toBe('superseded');
+    expect(second.remainingToday).toBe(3);
+  });
+});
+
 describe('讲解视频：HTTP 接口', () => {
   it('POST 生成、GET 状态、音频路由返回正确字节与 content-type', async () => {
     const item = seed();

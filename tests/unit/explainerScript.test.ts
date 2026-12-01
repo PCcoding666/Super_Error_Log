@@ -218,6 +218,11 @@ describe('answersMatch：数值符号（独立补测试发现）', () => {
     ['A', 'A．果糖可能转化为葡萄糖', true],
     ['B', 'A．果糖可能转化为葡萄糖', false],
     ['−12', '-12', true],
+    ['-3', 'x=-3', true],
+    ['3', 'x=-3', false],
+    ['a<2', 'a≤2', false],
+    ['a≤2', 'a≤2', true],
+    ['1/2', '12', false],
   ])('(%s, %s) → %s', (script, insight, expected) => { expect(answersMatch(script, insight)).toBe(expected); });
 });
 

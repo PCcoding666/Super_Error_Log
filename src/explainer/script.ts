@@ -403,10 +403,10 @@ export function hasInsightUncertainty(uncertain: string | null | undefined): boo
 
 /**
  * 答案归一化：NFKC、小写，各种减号统一成「-」，再去掉空白和其他标点/符号。
- * 负号、小数点、±、根号、分数线会改变数值，必须保留（独立补测试发现旧版把 -1 和 1、1.5 和 15 判成一致）。
+ * 负号、小数点、±、根号、分数线、等号和不等号会改变意思，必须保留（独立补测试、独立审查发现旧版把 -1 和 1、1.5 和 15、a<2 和 a≤2 判成一致）。
  */
 function normalizeAnswer(s: string): string {
-  return s.normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/[^\p{L}\p{N}\-±√/.]/gu, '');
+  return s.normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/[^\p{L}\p{N}\-±√/.=<>≤≥≠]/gu, '');
 }
 /** 「完整词」的边界：前后紧挨着这些字符就不算完整词（12 不算 120 的一部分，1 不算 -1 的一部分）。 */
 const TOKEN_BOUNDARY = /[0-9a-z.\-±√/]/;

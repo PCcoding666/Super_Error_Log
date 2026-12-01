@@ -313,8 +313,9 @@ CREATE TABLE IF NOT EXISTS item_explainer (
   id TEXT PRIMARY KEY,
   item_id TEXT NOT NULL REFERENCES error_item(id) ON DELETE CASCADE,
   basis_hash TEXT NOT NULL,
-  status TEXT NOT NULL CHECK (status IN ('queued','generating','ready','failed')),
+  status TEXT NOT NULL CHECK (status IN ('queued','generating','ready','failed','superseded')),
   stage TEXT,                 -- 'script' | 'voice' while generating, else NULL
+  -- superseded：同一道题后来又生成了新的讲解，这条的配音已删掉，只留脚本给当天额度计数。
   script_json TEXT,
   error TEXT,
   attempts INTEGER NOT NULL DEFAULT 0,

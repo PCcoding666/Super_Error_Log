@@ -52,7 +52,7 @@ export interface ExplainerQueueOptions {
   tts?: (text: string) => Promise<SynthesizedAudio>;
 }
 
-interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
+interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed' | 'superseded'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
 interface Basis { hash: string; answer: string; solution: string; mistake: string | null; uncertain: boolean; context: LearningContext }
 
 let queue: { options: ExplainerQueueOptions; timer: NodeJS.Timeout | null } | null = null;
@@ -100,8 +100,10 @@ function latestRow(itemId: string, hash: string): Row | null {
 function remainingToday(): number {
   const studentId = ensureStudentProfile().id;
   const db = getDb();
-  const ready = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND e.status = 'ready' AND e.ready_day = ?").get(studentId, beijingDay()) as { n: number }).n;
-  const active = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND e.status IN ('queued','generating')").get(studentId) as { n: number }).n;
+  // 今天生成好的（后来被新版本替换掉的也算，花费已经发生）。
+  const ready = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND e.status IN ('ready','superseded') AND e.ready_day = ?").get(studentId, beijingDay()) as { n: number }).n;
+  // 还在路上的：排队、生成中，以及失败后等自动再试的（学生端也显示成「排着」）。漏算后者会让当天超过上限（独立审查发现）。
+  const active = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND (e.status IN ('queued','generating') OR (e.status = 'failed' AND e.attempts < ?))").get(studentId, AUTO_ATTEMPTS) as { n: number }).n;
   return Math.max(0, config.explainerDailyLimit - ready - active);
 }
 
@@ -129,7 +131,7 @@ export function explainerState(itemId: string): ItemExplainer {
   if (row?.status === 'ready' && row.script_json) {
     const script = JSON.parse(row.script_json) as ExplainerScript;
     const warnings = learningCard(itemId)?.badge === 'low' ? [LOW_BADGE_WARNING] : [];
-    return { state: 'ready', script, audio: script.lines.map(line => ({ lineId: line.id, url: `/s/api/items/${itemId}/explainer/audio/${line.id}` })), remainingToday: remaining, warnings };
+    return { state: 'ready', script, audio: script.lines.map(line => ({ lineId: line.id, url: `/s/api/items/${itemId}/explainer/audio/${line.id}?v=${row.id}` })), remainingToday: remaining, warnings };
   }
   if (row?.status === 'queued' || row?.status === 'generating') return { state: row.status, stage: (row.stage as 'script' | 'voice' | null) ?? null, remainingToday: remaining };
   // 失败但自动次数没用完：还在后台自动再试，按「排着」显示。
@@ -264,6 +266,10 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       const insert = db.prepare('INSERT INTO item_explainer_audio (explainer_id, line_id, mime, audio) VALUES (?,?,?,?)');
       for (const clip of audio) insert.run(row.id, clip.lineId, clip.mime, clip.audio);
       const changed = db.prepare("UPDATE item_explainer SET status = 'ready', stage = NULL, script_json = ?, error = NULL, ready_day = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(script), day, now(), row.id).changes;
+      // 同一道题以前的讲解：配音删掉（不再有地方播放，免得库越来越大），就绪过的留脚本标成 superseded 给额度计数，其余的删掉。
+      db.prepare('DELETE FROM item_explainer_audio WHERE explainer_id IN (SELECT id FROM item_explainer WHERE item_id = ? AND id <> ?)').run(itemId, row.id);
+      db.prepare("UPDATE item_explainer SET status = 'superseded', updated_at = ? WHERE item_id = ? AND id <> ? AND status = 'ready'").run(now(), itemId, row.id);
+      db.prepare("DELETE FROM item_explainer WHERE item_id = ? AND id <> ? AND status IN ('queued','failed')").run(itemId, row.id);
       db.exec('COMMIT');
       if (changed) audit('item_explainer_ready', 'item', itemId);
     } catch (error) {

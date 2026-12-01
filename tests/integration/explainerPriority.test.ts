@@ -101,47 +101,33 @@ afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('讲解视频优先于后台解答回填', () => {
-  it('讲解排队 / 正在跑时 drainInsightQueue 不做解答；讲解就绪后才回填', async () => {
+describe('讲解视频优先于后台解答回填，但不挡学生正在看的题', () => {
+  it('讲解排队 / 正在跑时，学生打开的另一道题照常出解答（cloudAssembly 只把讲解接到 deferBackfill）', async () => {
     const a = seed();
     const b = seed();
-    // 先把 A 的解答做好（此时没有讲解，回填不受阻）。backfillDays=0 → 只做主动请求的 A。
     requestInsight(a);
     await drainInsightQueue();
     expect(insightState(a).state).toBe('ready');
-    expect(stub.explains.length).toBe(1);
-    expect(insightState(b).state).not.toBe('ready');
+    const before = stub.explains.length;
 
-    // B 也请求了解答（排着，还没做）；A 请求讲解 → 排队（无定时器，不自动跑）。
-    requestInsight(b);
-    expect(insightState(b).state).toBe('queued');
+    // A 的讲解排着、并且正在跑（脚本调用被闸住）。
     expect(requestExplainer(a).state).toBe('queued');
     expect(explainerQueueBusy()).toBe(true);
-
-    // 讲解排着：解答队列让路，排着的 B 一道都不做。
-    await drainInsightQueue();
-    expect(stub.explains.length).toBe(1);
-    expect(insightState(b).state).not.toBe('ready');
-
-    // 讲解正在跑（脚本调用被闸住）：解答队列仍然让路。
     let release!: () => void;
     stub.gate = new Promise<void>(resolve => { release = resolve; });
     const running = drainExplainerQueue();
     await waitFor(() => stub.scripts.length >= 1);
     expect(explainerState(a).state).toBe('generating');
-    await drainInsightQueue();
-    expect(stub.explains.length).toBe(1);
-    expect(insightState(b).state).not.toBe('ready');
 
-    // 放行 → 讲解就绪。
+    // 学生打开 B：B 的解答不用等讲解做完。
+    requestInsight(b);
+    await drainInsightQueue();
+    expect(stub.explains.length).toBe(before + 1);
+    expect(insightState(b).state).toBe('ready');
+
     release();
     await running;
     expect(explainerState(a).state).toBe('ready');
     expect(explainerQueueBusy()).toBe(false);
-
-    // 现在没有讲解在跑/排着：解答回填恢复，排着的 B 被处理。
-    await drainInsightQueue();
-    expect(stub.explains.length).toBe(2);
-    expect(insightState(b).state).toBe('ready');
   });
 });

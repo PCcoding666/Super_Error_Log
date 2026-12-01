@@ -97,8 +97,9 @@ export async function assembleCloudService(configuration: MobileConfiguration, o
   const recognition = app.locals.mobileRecognitionService as MobileRecognitionService;
   const materialJobs = (app.locals.materials as { jobs?: MaterialJobs } | undefined)?.jobs;
   const stopInsights = studentHost ? null : startInsightQueue({
-    // 学生主动要的讲解视频排在后台解答回填之前：有讲解在跑或排着时，解答队列让路。
-    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending() || explainerQueueBusy(),
+    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending(),
+    // 学生主动要的讲解视频排在后台解答回填之前：有讲解在跑或排着时只停回填；学生正打开的题照常解（独立审查发现原先连它也挡）。
+    deferBackfill: explainerQueueBusy,
     intervalMs: config.insightQueueIntervalMs, backfillDays: config.insightBackfillDays,
   });
   // 讲解视频脚本/配音也在后台排队：同一个「不忙」条件，网关进程不开。
