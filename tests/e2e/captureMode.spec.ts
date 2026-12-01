@@ -28,7 +28,7 @@ const dock = (page: Page) => page.locator('[data-testid="capture-dock"]:visible'
  * The visible capture entry. On an empty notebook it is the page-body entry (#home-capture-input);
  * otherwise the corner dock's #camera-input. The shared 3196 student may be either, so match both.
  */
-const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible');
+const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible').last();
 
 test('旧流程只保留单页，拍一张就上传', async ({ page }) => {
   const posts: string[] = [];

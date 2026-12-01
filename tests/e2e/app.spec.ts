@@ -47,7 +47,7 @@ test('配对后看到错题本，拍照进入录入态，自动收录的题左�
   await expect(page.getByTestId('capture-album')).toHaveCount(0);
   await expect(page.getByTestId('next-step-primary')).toHaveCount(0);
   // 空错题本时入口在页身（#home-capture-input），有题后在角标坞（#camera-input）；共享学生两种都可能。
-  const camera = page.locator('#home-capture-input:visible, #camera-input:visible');
+  const camera = page.locator('#home-capture-input:visible, #camera-input:visible').last();
   await expect(camera).toHaveAttribute('accept', 'image/*');
   await expect(camera).toHaveAttribute('multiple', '');
   await expect(camera).not.toHaveAttribute('capture');
@@ -380,7 +380,7 @@ test.describe('安卓桌面图标壳', () => {
   test('点相册两秒内页面没被盖住也没选到文件，就提示换手机浏览器打开；manifest 给安卓的是 browser', async ({ page }) => {
     await pair(page);
     // Playwright 拦下文件选择器、页面不会被盖住——正好就是小米「添加到桌面」壳的样子。
-    await page.locator('#home-capture-input:visible, #camera-input:visible').click();
+    await page.locator('#home-capture-input:visible, #camera-input:visible').last().click();
     const hint = page.locator('ion-toast.chooser-blocked');
     await expect(hint).toBeVisible({ timeout: 5000 });
     await expect(hint).toContainText('打不开相册');

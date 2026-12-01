@@ -40,9 +40,10 @@ const dock = (page: Page) => page.locator('[data-testid="capture-dock"]:visible'
 const shot = (name: string): string => test.info().outputPath(`${name}.png`);
 /**
  * The visible capture entry: the empty-notebook body entry (#home-capture-input) or, once a tray is
- * open / on the intake page, the dock's #camera-input. Both are the same real file label.
+ * open / on the intake page, the dock's #camera-input. Both are the same real file label. Ionic keeps
+ * HomePage mounted behind /s/new, so both can count as visible; the active one comes last in the DOM.
  */
-const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible');
+const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible').last();
 /** The sheet's 开始 file label (distinct id so it never collides with the always-present dock entry). */
 const sheetInput = (page: Page) => page.locator('#capture-start-input');
 
@@ -166,6 +167,8 @@ test('材料流程的多页一次提交，两张照片共用一个拍摄批次',
   await openSheet(page);
   await page.getByTestId('capture-mode-multi').click();
   await sheetInput(page).setInputFiles(await jpeg());
+  // Let the tray render before the next pick, as a real second tap would.
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
   await entryInput(page).setInputFiles(await jpeg());
   await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡' }).click();
   expect(uploads).toEqual([]);
