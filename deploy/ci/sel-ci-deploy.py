@@ -30,6 +30,8 @@ PUBLIC = 'https://study.pccoding666.com'
 RUN = r'[0-9]{1,16}-[0-9]{1,4}'
 MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
+# Large archives over slow cross-border links need more than the old 90 s to arrive.
+RECEIVE_TIMEOUT_SECONDS = 300
 # Release backups exist only to roll back a bad deploy; real backups are deploy/ops (daily, off-site).
 KEEP_BACKUPS = 3
 KEEP_RELEASES = 3
@@ -256,7 +258,7 @@ def check_migrations(release, previous):
             raise ValueError('Database migration code changed; manual release required')
 
 
-def healthy(deadline=None):
+def healthy(deadline=None, expected=None):
     try:
         if deadline is None:
             deadline = time.monotonic() + 20
@@ -282,17 +284,28 @@ def healthy(deadline=None):
             code = subprocess.check_output(cmd + ['--output', '/dev/null', '--write-out', '%{http_code}', PUBLIC + route], timeout=remaining())
             if code != b'401':
                 return False
+        if expected is not None:
+            # The switched release must report its own commit/run; 404, nulls and bad JSON are unhealthy.
+            body = subprocess.check_output(cmd + ['--fail', PUBLIC + '/s/version'], timeout=remaining())
+            try:
+                version = json.loads(body)
+            except ValueError:
+                return False
+            if not isinstance(version, dict):
+                return False
+            if version.get('commit') != expected['commit'] or version.get('run') != expected['run']:
+                return False
         return True
     except (subprocess.SubprocessError, OSError):
         return False
 
 
-def wait_healthy():
+def wait_healthy(expected=None):
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
-        if healthy(deadline):
+        if healthy(deadline, expected):
             time.sleep(min(2, max(0, deadline - time.monotonic())))
-            if healthy(deadline):
+            if healthy(deadline, expected):
                 return
         time.sleep(3)
     raise RuntimeError('Health checks failed')
@@ -368,7 +381,11 @@ def deploy(job):
         state(job, 'starting', backup=str(backup))
         point_to(release)
         run(['/usr/bin/systemctl', 'start', SERVICE], timeout=45)
-        wait_healthy()
+        # Only releases that ship the version endpoint can be checked; older ones keep the old checks.
+        expected = None
+        if (release / 'dist/studentHost/releaseManifest.js').is_file():
+            expected = {'commit': status['commit'], 'run': status['run']}
+        wait_healthy(expected)
         state(job, 'succeeded')
     except BaseException as error:
         rollback = 'not_needed'
@@ -450,7 +467,7 @@ def main():
         raise SystemExit('Run already submitted; query status or use a new attempt')
     job.mkdir(mode=0o700)
     signal.signal(signal.SIGALRM, interrupted)
-    signal.alarm(90)
+    signal.alarm(RECEIVE_TIMEOUT_SECONDS)
     digest, size = hashlib.sha256(), 0
     with (job / 'release.tar.gz').open('xb') as output:
         while True:
