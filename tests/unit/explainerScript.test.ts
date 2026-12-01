@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  answersMatch, appendEnding, ENDING_LINES, estimateSeconds, normalizeExplainerScript, validateExplainerScript, type ExplainerScript,
+  answersMatch, appendEnding, ENDING_LINES, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerScript,
 } from '../../src/explainer/script.js';
 
 /** 一份必然通过校验的主体脚本（握手问题，答案 13）。每个用例克隆后再改，互不污染。 */
@@ -255,4 +255,17 @@ describe('normalizeExplainerScript', () => {
     expect(n.scenes[1]!.result!.at).toEqual({ line: 's4' });
     expect(n.scenes[1]!.rows![0]!.at).toEqual({ line: 'g2' });
   });
+});
+
+describe('hasInsightUncertainty（拿不准字段）', () => {
+  it.each([
+    [null, false],
+    [undefined, false],
+    ['', false],
+    ['   ', false],
+    ['无', false],
+    ['  无\n', false],
+    ['无。', true],
+    ['图中有手写痕迹干扰，需确认题目问的是"不正确的是"', true],
+  ])('%j → %s', (value, expected) => { expect(hasInsightUncertainty(value as string | null | undefined)).toBe(expected); });
 });

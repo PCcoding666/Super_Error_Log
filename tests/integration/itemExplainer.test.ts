@@ -150,6 +150,32 @@ describe('讲解视频：前置条件与去重', () => {
   });
 });
 
+describe('讲解视频：AI 解答的「拿不准」字段', () => {
+  it('写的是「无」：照常排队、生成、提供音频', async () => {
+    insightStub.insight = { ...INSIGHT, uncertain: '无' };
+    const item = seed();
+    await readyInsight(item);
+    expect(requestExplainer(item).state).toBe('queued');
+    await drainExplainerQueue();
+    expect(explainerState(item).state).toBe('ready');
+    expect(explainerAudio(item, 'e1')).not.toBeNull();
+    expect(explainerStub.calls).toHaveLength(1);
+  });
+
+  it('写了具体的拿不准内容：不可生成、不落行、不调模型', async () => {
+    insightStub.insight = { ...INSIGHT, uncertain: '若标准答案为 A，则题目应为「有实数根」；按当前题干 C 才严谨。' };
+    const item = seed();
+    await readyInsight(item);
+    const state = requestExplainer(item) as { state: string; message?: string };
+    expect(state.state).toBe('unavailable');
+    expect(state.message).toContain('拿不准');
+    expect(explainerState(item)).toMatchObject({ state: 'unavailable' });
+    await drainExplainerQueue();
+    expect(countRows('item_explainer', item)).toBe(0);
+    expect(explainerStub.calls).toHaveLength(0);
+  });
+});
+
 describe('讲解视频：北京自然日限额（需求 4）', () => {
   it('now=2026-12-01T16:30Z（北京已是 12-02）：昨天的 5 条不挡今天，今天的 5 条挡住', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });

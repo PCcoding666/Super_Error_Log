@@ -376,6 +376,16 @@ export function appendEnding(script: ExplainerScript): ExplainerScript {
   return { ...script, lines: [...script.lines, ...ENDING_LINES], scenes: [...script.scenes, ENDING_SCENE] };
 }
 
+/**
+ * AI 解答的「拿不准」字段算不算有内容（2026-12-02 维护者决定）：去掉首尾空白后为空、或者正好是「无」，
+ * 视为没有不确定项，照常生成讲解；其他非空内容一律不生成（例如解答自己说答案可能是另一个选项）。
+ */
+export function hasInsightUncertainty(uncertain: string | null | undefined): boolean {
+  if (typeof uncertain !== 'string') return false;
+  const value = uncertain.trim();
+  return value !== '' && value !== '无';
+}
+
 /** 答案归一化：NFKC、小写、去空白与标点（含全角）/符号。 */
 function normalizeAnswer(s: string): string {
   return s.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');

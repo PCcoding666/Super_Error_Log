@@ -17,7 +17,7 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
-import { appendEnding, answersMatch, estimateSeconds, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
+import { appendEnding, answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
@@ -29,6 +29,7 @@ const TTS_CONCURRENCY = 4;
 const MAX_SECONDS = 120;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
+const UNCERTAIN_MESSAGE = 'AI 解答里有拿不准的地方，先不做讲解视频。';
 
 export interface ExplainerQueueOptions {
   /** 这个学生正忙（上传、识别、整理材料、准备打印）：先不做。 */
@@ -40,7 +41,7 @@ export interface ExplainerQueueOptions {
 }
 
 interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
-interface Basis { hash: string; answer: string; solution: string; mistake: string | null; context: LearningContext }
+interface Basis { hash: string; answer: string; solution: string; mistake: string | null; uncertain: boolean; context: LearningContext }
 
 let queue: { options: ExplainerQueueOptions; timer: NodeJS.Timeout | null } | null = null;
 let draining: Promise<void> | null = null;
@@ -57,8 +58,9 @@ function basisOf(itemId: string): Basis | null {
   const current = getLearningContext(itemId);
   if (!current?.context.questionText.trim()) return null;
   const { answer, solution, mistake } = insight.insight;
+  const uncertain = hasInsightUncertainty(insight.insight.uncertain);
   const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, mistake, current.context.questionText])).digest('hex');
-  return { hash, answer, solution, mistake, context: current.context };
+  return { hash, answer, solution, mistake, uncertain, context: current.context };
 }
 
 function latestRow(itemId: string, hash: string): Row | null {
@@ -89,6 +91,7 @@ export function explainerState(itemId: string): ItemExplainer {
   if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
   const basis = basisOf(itemId);
   if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
+  if (basis.uncertain) return { state: 'unavailable', message: UNCERTAIN_MESSAGE };
   const row = latestRow(itemId, basis.hash);
   const remaining = remainingToday();
   if (row?.status === 'ready' && row.script_json) {
@@ -108,6 +111,7 @@ export function requestExplainer(itemId: string, options: { retry?: boolean } = 
   if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
   const basis = basisOf(itemId);
   if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
+  if (basis.uncertain) return { state: 'unavailable', message: UNCERTAIN_MESSAGE };
   const current = explainerState(itemId);
   if (current.state === 'ready' || current.state === 'queued' || current.state === 'generating' || current.state === 'limit') return current;
   if (current.state === 'failed' && options.retry !== true) return current;
@@ -152,7 +156,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
   try {
     const basis = basisOf(itemId);
     // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
-    if (!basis || basis.hash !== row.basis_hash) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
+    if (!basis || basis.hash !== row.basis_hash || basis.uncertain) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
 
     let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
     let validated = validateExplainerScript(normalizeExplainerScript(result.value));
@@ -254,7 +258,7 @@ export function explainerWorkPending(): boolean {
 /** 当前就绪讲解的某句配音；没有（未就绪 / 指纹变了 / 没这句）返回 null。 */
 export function explainerAudio(itemId: string, lineId: string): SynthesizedAudio | null {
   const basis = basisOf(itemId);
-  if (!basis) return null;
+  if (!basis || basis.uncertain) return null;
   const row = latestRow(itemId, basis.hash);
   if (!row || row.status !== 'ready') return null;
   const clip = getDb().prepare('SELECT mime, audio FROM item_explainer_audio WHERE explainer_id = ? AND line_id = ?').get(row.id, lineId) as { mime: string; audio: Uint8Array } | undefined;
