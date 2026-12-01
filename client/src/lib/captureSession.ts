@@ -50,9 +50,10 @@ export class CaptureSession {
   }
   private emit(): void { for (const listener of this.listeners) listener(); }
   setMode(mode: CaptureMode): void {
+    // Always write: a first single upload must store 'single' even though the in-memory default already is (#111).
+    try { globalThis.localStorage?.setItem(MODE_KEY, mode); } catch { /* private mode */ }
     if (this.mode === mode) return;
     this.mode = mode;
-    try { globalThis.localStorage?.setItem(MODE_KEY, mode); } catch { /* private mode */ }
     this.emit();
   }
   /** Returns how many files did not fit. */

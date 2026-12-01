@@ -49,15 +49,14 @@ test('邀请码登录后先选学段，拍照收录材料里的题，详情显�
   await page.getByRole('button', { name: '初中', exact: true }).click();
   await expect(page.getByTestId('empty-notebook')).toBeVisible();
   // 首次从首页选照片：上传队列先问 /s/api/upload，材料空间不接受旧的 /s/capture。
-  // 先打开模式层，选单页，再把文件交给「开始」。
+  // #111：默认单页，「新增」是真实文件框，直接把文件交给它，不先弹模式层。
   const legacyUploads: string[] = [];
   page.on('request', request => { if (request.method() === 'POST' && /\/s\/capture$/.test(request.url())) legacyUploads.push(request.url()); });
   const dock = page.locator('[data-testid="capture-dock"]:visible');
-  await expect(dock).toHaveAttribute('data-capture-choice', 'sheet');
+  await expect(dock).toHaveAttribute('data-capture-choice', 'direct');
   await expect(page.getByTestId('capture-mode-bar')).toHaveCount(0);
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  await page.getByTestId('capture-mode-single').click();
-  await page.locator('#camera-input').setInputFiles([await jpeg()]);
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await page.locator('#home-capture-input').setInputFiles([await jpeg()]);
   await expect.poll(() => url(page)).toBe('/s/new');
   // 合成提取：一道题「1 + 1 = ?」带作答和参考答案，没有老师批改痕迹 → 等学生勾选。
   const photo = page.locator('section.intake-photo[data-state="needsPick"]');

@@ -1,6 +1,10 @@
 /**
  * 生产学生空间走材料上传（/s/materials/uploads），多页在这里合成一次提交。
  * 邀请码网关每个用例单独起，不碰 3196 那台共用的旧流程服务器。
+ *
+ * #111：空闲材料页的「新增」是一个真实文件框，按记住的模式直接打开系统相机/相册，不再先弹单页/多页层。
+ * 单页/多页层只从显式模式入口（角标坞的 chip、录入坞的文字链接）打开；层里的「开始」仍是真实文件框。
+ * 模式只在文件真正到达时写入；取消选择器不改记住的模式。托盘开着时模式入口禁用，先完成或放弃这组。
  */
 import { fork } from 'node:child_process';
 import path from 'node:path';
@@ -34,236 +38,20 @@ test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true
 
 const dock = (page: Page) => page.locator('[data-testid="capture-dock"]:visible');
 const shot = (name: string): string => test.info().outputPath(`${name}.png`);
-
-async function chooseMode(page: Page, mode: 'single' | 'multi'): Promise<void> {
-  if (await page.locator('[data-testid="capture-mode-bar"]:visible').count() === 0) {
-    await page.locator('[data-testid="capture-add"]:visible').last().click();
-    await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
-  }
-  let opened = false;
-  const mark = () => { opened = true; };
-  page.on('filechooser', mark);
-  await page.locator(`[data-testid="capture-mode-${mode}"]:visible`).click();
-  await page.waitForTimeout(80);
-  page.off('filechooser', mark);
-  expect(opened, '拍摄模式不是文件框，不该打开系统选择器').toBe(false);
-}
-
-function entryInput(page: Page) {
-  return page.locator('#camera-input');
-}
+/**
+ * The visible capture entry: the empty-notebook body entry (#home-capture-input) or, once a tray is
+ * open / on the intake page, the dock's #camera-input. Both are the same real file label. Ionic keeps
+ * HomePage mounted behind /s/new, so both can count as visible; the active one comes last in the DOM.
+ */
+const entryInput = (page: Page) => page.locator('#home-capture-input:visible, #camera-input:visible').last();
+/** The sheet's 开始 file label (distinct id so it never collides with the always-present dock entry). */
+const sheetInput = (page: Page) => page.locator('#capture-start-input');
 
 let shade = 0;
 async function jpeg(): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
   shade += 1;
   return { name: `page-${shade}.jpg`, mimeType: 'image/jpeg', buffer: await sharp({ create: { width: 240, height: 320, channels: 3, background: { r: 40 + shade * 30, g: 80, b: 140 } } }).jpeg().toBuffer() };
 }
-
-test('材料流程的多页一次提交，两张照片共用一个拍摄批次', async ({ page, gateway }) => {
-  test.setTimeout(120_000);
-  const uploads: string[] = [];
-  const legacy: string[] = [];
-  await page.route('**/s/materials/uploads', async route => {
-    uploads.push(route.request().postDataBuffer()?.toString('latin1') ?? '');
-    await route.continue();
-  });
-  page.on('request', request => { if (request.method() === 'POST' && /\/s\/capture$/.test(request.url())) legacy.push(request.url()); });
-  await page.goto(gateway.base + '/s/');
-  await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
-  await page.getByRole('button', { name: '进入我的错题本' }).click();
-  await page.getByRole('button', { name: '初中', exact: true }).click();
-  await expect(page.getByTestId('empty-notebook')).toBeVisible();
-  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await expect(page.getByTestId('capture-mode-bar')).toHaveCount(0);
-  await expect(page.locator('#camera-input')).toHaveCount(0);
-  await expect(page.locator('#library-input')).toHaveCount(0);
-  await expect(page.locator('[data-testid="capture-add"]:visible').last()).toHaveText('新增');
-  // Browser-test captures from Playwright Chromium, not a real Android or iOS picker.
-  await page.screenshot({ path: shot('browser-test-idle-home-mobile') });
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
-  await expect(page.getByTestId('capture-mode-note')).toHaveText('一张纸拍完就用单页');
-  await page.getByTestId('capture-mode-multi').click();
-  await expect(page.getByTestId('capture-mode-note')).toHaveText('适用于答题卡与试卷不在一页上的情况');
-  await page.getByTestId('capture-mode-single').click();
-  await expect(page.getByTestId('capture-mode-note')).toHaveText('一张纸拍完就用单页');
-  await page.getByTestId('capture-mode-cancel').click();
-  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
-  await chooseMode(page, 'multi');
-  await expect(page.getByTestId('capture-mode-note')).toHaveText('适用于答题卡与试卷不在一页上的情况');
-  const multi = entryInput(page);
-  await expect(multi).not.toHaveAttribute('capture');
-  await expect(multi).toHaveAttribute('multiple', '');
-  const multiBox = await multi.boundingBox();
-  expect(multiBox?.width ?? 0).toBeGreaterThan(40);
-  expect(multiBox?.height ?? 0).toBeGreaterThan(40);
-  await page.screenshot({ path: shot('browser-test-mode-chooser-mobile') });
-  await multi.setInputFiles(await jpeg());
-  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
-  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
-  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
-  const camera = page.locator('#camera-input');
-  await expect(camera).not.toHaveAttribute('capture');
-  await expect(camera).toHaveAttribute('multiple', '');
-  await camera.setInputFiles(await jpeg());
-  await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
-  await expect(dock(page).getByTestId('capture-mode-bar')).toBeVisible();
-  await page.screenshot({ path: shot('browser-test-multipage-tray-mobile') });
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.screenshot({ path: shot('browser-test-multipage-tray-desktop') });
-  await page.getByTestId('capture-page').nth(0).getByRole('button', { name: '试卷' }).click();
-  await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡' }).click();
-  await page.getByTestId('capture-page-delete').first().click();
-  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
-  await page.getByTestId('capture-set-discard').click();
-  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await expect(page.locator('#camera-input')).toHaveCount(0);
-  await page.screenshot({ path: shot('browser-test-idle-home-desktop') });
-  await chooseMode(page, 'single');
-  await page.screenshot({ path: shot('browser-test-mode-chooser-desktop') });
-  await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await chooseMode(page, 'multi');
-  await entryInput(page).setInputFiles(await jpeg());
-  await page.locator('#camera-input').setInputFiles(await jpeg());
-  await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡' }).click();
-  expect(uploads).toEqual([]);
-  await page.getByTestId('capture-set-done').click();
-  await expect.poll(() => uploads.length, { timeout: 20_000 }).toBe(2);
-  expect(legacy).toEqual([]);
-  expect(uploads.every(body => body.includes('"captureMode":"multi"'))).toBe(true);
-  expect(uploads.some(body => body.includes('"pageIndex":1'))).toBe(true);
-  expect(uploads.some(body => body.includes('"pageIndex":2'))).toBe(true);
-  expect(uploads.some(body => body.includes('"pageKind":"answer_sheet"'))).toBe(true);
-  const captureIds = uploads.map(body => body.match(/cap_[0-9a-f]{16}/)?.[0]);
-  expect(captureIds[0]).toBeTruthy();
-  expect(captureIds[1]).toBe(captureIds[0]);
-  await expect(page.locator('section.intake-question, section.intake-photo').first()).toBeVisible({ timeout: 30_000 });
-});
-
-test('单页和相册都先选模式，录入页同样不常驻模式条，托盘改回单页时不另开一次上传', async ({ page, gateway }) => {
-  test.setTimeout(90_000);
-  const uploads: string[] = [];
-  await page.route('**/s/materials/uploads', async route => {
-    uploads.push(route.request().postDataBuffer()?.toString('latin1') ?? '');
-    await route.continue();
-  });
-  await page.goto(gateway.base + '/s/');
-  await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
-  await page.getByRole('button', { name: '进入我的错题本' }).click();
-  await page.getByRole('button', { name: '初中', exact: true }).click();
-  await expect(page.getByTestId('empty-notebook')).toBeVisible();
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await chooseMode(page, 'single');
-  const albumSingle = entryInput(page);
-  await expect(albumSingle).toHaveAttribute('multiple', '');
-  await expect(albumSingle).not.toHaveAttribute('capture');
-  const albumBox = await albumSingle.boundingBox();
-  expect(albumBox?.width ?? 0).toBeGreaterThan(40);
-  expect(albumBox?.height ?? 0).toBeGreaterThan(40);
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    albumSingle.click(),
-  ]);
-  expect(chooser.isMultiple()).toBe(true);
-  await chooser.setFiles(await jpeg());
-  await expect.poll(() => uploads.length, { timeout: 20_000 }).toBe(1);
-  expect(uploads[0]).toContain('"captureMode":"single"');
-  expect(uploads[0]).not.toContain('"pageIndex"');
-  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
-  const inline = page.locator('.capture-inline');
-  await expect(inline).toHaveAttribute('data-capture-choice', 'sheet');
-  await expect(inline.getByTestId('capture-mode-bar')).toHaveCount(0);
-  await chooseMode(page, 'multi');
-  await page.locator('#camera-input').setInputFiles(await jpeg());
-  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
-  await expect(inline.getByTestId('capture-mode-bar')).toBeVisible();
-  await expect(uploads).toHaveLength(1);
-  await inline.getByTestId('capture-mode-single').click();
-  await expect(page.locator('[data-testid="capture-mode-note"]:visible')).toHaveText('一张纸拍完就用单页');
-  await expect(page.getByTestId('capture-mode-hold')).toBeVisible();
-  const add = page.locator('[data-testid="capture-add"]:visible').last();
-  await expect(add).toHaveAttribute('aria-disabled', 'true');
-  await expect(add.locator('input')).toHaveCount(0);
-  await expect(page.locator('#camera-input')).toHaveCount(0);
-  await add.click({ force: true });
-  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
-  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
-  await inline.getByTestId('capture-mode-multi').click();
-  await expect(page.getByTestId('capture-mode-hold')).toHaveCount(0);
-  await expect(page.locator('[data-testid="capture-mode-note"]:visible')).toHaveText('适用于答题卡与试卷不在一页上的情况');
-  await page.locator('#camera-input').setInputFiles(await jpeg());
-  await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
-  await page.getByTestId('capture-set-discard').click();
-  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
-  await expect(inline).toHaveAttribute('data-capture-choice', 'sheet');
-  await expect(inline.getByTestId('capture-mode-bar')).toHaveCount(0);
-  expect(uploads).toHaveLength(1);
-});
-
-test('打开选择器之后材料路由才返回：文件不丢，存储的多页也不会先塞进托盘', async ({ page, gateway }) => {
-  test.setTimeout(90_000);
-  const uploads: string[] = [];
-  await page.addInitScript(() => localStorage.setItem('sel-capture-mode', 'multi'));
-  let release = (): void => {};
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
-  await page.route('**/s/materials/uploads', async route => {
-    uploads.push(route.request().postDataBuffer()?.toString('latin1') ?? '');
-    await route.continue();
-  });
-  await page.goto(gateway.base + '/s/');
-  await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
-  await page.getByRole('button', { name: '进入我的错题本' }).click();
-  await page.getByRole('button', { name: '初中', exact: true }).click();
-  await expect(page.getByTestId('empty-notebook')).toBeVisible();
-  // Do not wait for data-capture-choice=choice. That wait hides this race.
-  await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
-  await expect(page.locator('#camera-input')).toBeAttached();
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    page.locator('#camera-input').click(),
-  ]);
-  release();
-  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await expect(page.locator('#camera-input')).toBeAttached();
-  await chooser.setFiles(await jpeg());
-  await expect.poll(() => uploads.length, { timeout: 20_000 }).toBe(1);
-  expect(uploads[0]).toContain('"captureMode":"single"');
-  expect(uploads[0]).not.toContain('"pageIndex"');
-  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
-  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
-  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('single');
-});
-
-test('点「多页」会记住模式，取消系统选择器不会开出托盘', async ({ page, gateway }) => {
-  test.setTimeout(90_000);
-  await page.goto(gateway.base + '/s/');
-  await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
-  await page.getByRole('button', { name: '进入我的错题本' }).click();
-  await page.getByRole('button', { name: '初中', exact: true }).click();
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  await page.getByTestId('capture-mode-multi').click();
-  const chooser = await openChooser(page, '#camera-input');
-  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
-  await page.keyboard.press('Escape');
-  await chooser.setFiles([]).catch(() => {});
-  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
-  await page.reload();
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
-  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
-});
-
-const ANDROID_SHELL = 'Mozilla/5.0 (Linux; U; Android 14; zh-cn; 23013RK75C Build/UKQ1.230804.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/118.0.0.0 Mobile Safari/537.36 XiaoMi/MiuiBrowser/18.4.30';
-/** Matches client/src/lib/chooserWatch.ts. Android with no cover ends the lease after this. */
-const NO_COVER_MS = 2000;
-/** Matches PICKER_RETURN_GRACE_MS. A late change inside this window must beat focus/visibility. */
-const RETURN_GRACE_MS = 1000;
 
 async function enterMaterials(page: Page, gateway: { base: string; codes: string[] }): Promise<void> {
   await page.goto(gateway.base + '/s/');
@@ -273,7 +61,14 @@ async function enterMaterials(page: Page, gateway: { base: string; codes: string
   await expect(page.getByTestId('empty-notebook')).toBeVisible();
 }
 
-/** Real tap on the file input. Playwright holds the dialog open until setFiles or Escape. */
+/** Open the single/multi sheet from the explicit mode control (never from a normal 新增 tap). */
+async function openSheet(page: Page): Promise<void> {
+  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
+  await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
+}
+
+/** Real tap on a file input. Playwright holds the dialog open until setFiles or Escape. */
 async function openChooser(page: Page, selector: string) {
   const [chooser] = await Promise.all([
     page.waitForEvent('filechooser'),
@@ -293,6 +88,228 @@ async function setCovered(page: Page, hidden: boolean): Promise<void> {
   }, hidden);
 }
 
+test('材料流程的多页一次提交，两张照片共用一个拍摄批次', async ({ page, gateway }) => {
+  test.setTimeout(120_000);
+  const uploads: string[] = [];
+  const legacy: string[] = [];
+  await page.route('**/s/materials/uploads', async route => {
+    uploads.push(route.request().postDataBuffer()?.toString('latin1') ?? '');
+    await route.continue();
+  });
+  page.on('request', request => { if (request.method() === 'POST' && /\/s\/capture$/.test(request.url())) legacy.push(request.url()); });
+  await enterMaterials(page, gateway);
+  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
+  // #111: a normal tap is a direct file label, not a chooser sheet; no persistent mode bar over the idle list.
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-bar')).toHaveCount(0);
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(entryInput(page)).toBeAttached();
+  await expect(entryInput(page)).not.toHaveAttribute('capture');
+  await expect(entryInput(page)).toHaveAttribute('multiple', '');
+  const entryBox = await entryInput(page).boundingBox();
+  expect(entryBox?.width ?? 0).toBeGreaterThan(40);
+  expect(entryBox?.height ?? 0).toBeGreaterThan(40);
+  await expect(page.locator('[data-testid="capture-mode-control"]:visible').last()).toContainText('单页');
+  await page.screenshot({ path: shot('browser-test-idle-home-mobile') });
+
+  // A normal tap opens the system picker straight away — the mode sheet does not appear.
+  const direct = await openChooser(page, '#home-capture-input');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await direct.setFiles([]).catch(() => {});
+
+  // The sheet is reached only from the explicit control; its 单页/多页 options are not file inputs.
+  await openSheet(page);
+  await expect(page.getByTestId('capture-mode-note')).toHaveText('一张纸拍完就用单页');
+  let opened = false;
+  const mark = () => { opened = true; };
+  page.on('filechooser', mark);
+  await page.getByTestId('capture-mode-multi').click();
+  await expect(page.getByTestId('capture-mode-note')).toHaveText('适用于答题卡与试卷不在一页上的情况');
+  await page.getByTestId('capture-mode-single').click();
+  await expect(page.getByTestId('capture-mode-note')).toHaveText('一张纸拍完就用单页');
+  await page.waitForTimeout(80);
+  page.off('filechooser', mark);
+  expect(opened, '拍摄模式不是文件框，不该打开系统选择器').toBe(false);
+  await page.getByTestId('capture-mode-cancel').click();
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+
+  // Choose 多页 and hand a file to 开始 (a real file label): it stages a tray, it does not upload yet.
+  await openSheet(page);
+  await page.getByTestId('capture-mode-multi').click();
+  await page.screenshot({ path: shot('browser-test-mode-chooser-mobile') });
+  await sheetInput(page).setInputFiles(await jpeg());
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  expect(uploads).toEqual([]);
+  // While the set is open the mode control is disabled with a hint; it never discards or submits the set.
+  await expect(page.locator('[data-testid="capture-mode-control"]:visible').last()).toBeDisabled();
+  await expect(page.getByTestId('capture-mode-hold')).toHaveText('先完成或放弃这组');
+  // Camera and album append to the open set through the dock entry.
+  await entryInput(page).setInputFiles(await jpeg());
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
+  await page.screenshot({ path: shot('browser-test-multipage-tray-mobile') });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.screenshot({ path: shot('browser-test-multipage-tray-desktop') });
+  await page.getByTestId('capture-page').nth(0).getByRole('button', { name: '试卷' }).click();
+  await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡' }).click();
+  await page.getByTestId('capture-page-delete').first().click();
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  await page.getByTestId('capture-set-discard').click();
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(entryInput(page)).toBeAttached();
+  await expect(page.locator('[data-testid="capture-mode-control"]:visible').last()).toBeEnabled();
+  await page.screenshot({ path: shot('browser-test-idle-home-desktop') });
+
+  // Stage a fresh two-page set and finish it: one submission, shared capture id, numbered multi hints.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openSheet(page);
+  await page.getByTestId('capture-mode-multi').click();
+  await sheetInput(page).setInputFiles(await jpeg());
+  // Let the tray render before the next pick, as a real second tap would.
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  await entryInput(page).setInputFiles(await jpeg());
+  await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡' }).click();
+  expect(uploads).toEqual([]);
+  await page.getByTestId('capture-set-done').click();
+  await expect.poll(() => uploads.length, { timeout: 20_000 }).toBe(2);
+  expect(legacy).toEqual([]);
+  expect(uploads.every(body => body.includes('"captureMode":"multi"'))).toBe(true);
+  expect(uploads.some(body => body.includes('"pageIndex":1'))).toBe(true);
+  expect(uploads.some(body => body.includes('"pageIndex":2'))).toBe(true);
+  expect(uploads.some(body => body.includes('"pageKind":"answer_sheet"'))).toBe(true);
+  const captureIds = uploads.map(body => body.match(/cap_[0-9a-f]{16}/)?.[0]);
+  expect(captureIds[0]).toBeTruthy();
+  expect(captureIds[1]).toBe(captureIds[0]);
+  await expect(page.locator('section.intake-question, section.intake-photo').first()).toBeVisible({ timeout: 30_000 });
+});
+
+test('默认单页直接上传，相册同模式；录入页不常驻模式条，托盘开着时模式入口禁用', async ({ page, gateway }) => {
+  test.setTimeout(90_000);
+  const uploads: string[] = [];
+  await page.route('**/s/materials/uploads', async route => {
+    uploads.push(route.request().postDataBuffer()?.toString('latin1') ?? '');
+    await route.continue();
+  });
+  await enterMaterials(page, gateway);
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  // First use defaults to single: a direct album-style pick uploads as separate single pages, no sheet.
+  const albumSingle = entryInput(page);
+  await expect(albumSingle).toHaveAttribute('multiple', '');
+  await expect(albumSingle).not.toHaveAttribute('capture');
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    albumSingle.click(),
+  ]);
+  expect(chooser.isMultiple()).toBe(true);
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await chooser.setFiles(await jpeg());
+  await expect.poll(() => uploads.length, { timeout: 20_000 }).toBe(1);
+  expect(uploads[0]).toContain('"captureMode":"single"');
+  expect(uploads[0]).not.toContain('"pageIndex"');
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('single');
+  const inline = page.locator('.capture-inline');
+  await expect(inline).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(inline.getByTestId('capture-mode-bar')).toHaveCount(0);
+  await expect(inline.locator('[data-testid="capture-mode-control"]')).toContainText('单页');
+
+  // Switch to multi through the inline control, stage a page, and confirm the control locks on the open tray.
+  await inline.locator('[data-testid="capture-mode-control"]').click();
+  await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
+  await page.getByTestId('capture-mode-multi').click();
+  await sheetInput(page).setInputFiles(await jpeg());
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  await expect(uploads).toHaveLength(1);
+  await expect(inline.locator('[data-testid="capture-mode-control"]')).toBeDisabled();
+  await expect(page.getByTestId('capture-mode-hold')).toHaveText('先完成或放弃这组');
+  // A disabled control cannot open the sheet or change the set; appending still works.
+  await inline.locator('[data-testid="capture-mode-control"]').click({ force: true });
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  await entryInput(page).setInputFiles(await jpeg());
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
+  await page.getByTestId('capture-set-discard').click();
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+  await expect(inline).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(inline.getByTestId('capture-mode-bar')).toHaveCount(0);
+  expect(uploads).toHaveLength(1);
+});
+
+test('打开选择器之后材料路由才返回：记住的多页在文件到达时进托盘', async ({ page, gateway }) => {
+  test.setTimeout(90_000);
+  const uploads: string[] = [];
+  await page.addInitScript(() => localStorage.setItem('sel-capture-mode', 'multi'));
+  let release = (): void => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
+  await page.route('**/s/materials/uploads', async route => {
+    uploads.push(route.request().postDataBuffer()?.toString('latin1') ?? '');
+    await route.continue();
+  });
+  await enterMaterials(page, gateway);
+  // Do not wait for the route: that wait hides this race. The entry is a direct label while pending.
+  await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(entryInput(page)).toBeAttached();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    entryInput(page).click(),
+  ]);
+  release();
+  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
+  await expect(entryInput(page)).toBeAttached();
+  await chooser.setFiles(await jpeg());
+  // #111: the route resolved to materials, so the remembered multi stages a tray instead of a single upload.
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  expect(uploads).toEqual([]);
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
+  await expect.poll(() => new URL(page.url()).pathname).not.toBe('/s/new');
+});
+
+test('文件到达才记住模式，取消系统选择器不改记住的模式', async ({ page, gateway }) => {
+  test.setTimeout(90_000);
+  await enterMaterials(page, gateway);
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  // Establish a remembered multi by actually delivering a file in multi mode.
+  await openSheet(page);
+  await page.getByTestId('capture-mode-multi').click();
+  await sheetInput(page).setInputFiles(await jpeg());
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
+  await page.getByTestId('capture-set-discard').click();
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+
+  // Open a single-mode picker from the sheet and cancel it: the remembered multi must survive.
+  await openSheet(page);
+  await page.getByTestId('capture-mode-single').click();
+  const chooser = await openChooser(page, '#capture-start-input');
+  await page.keyboard.press('Escape');
+  await chooser.setFiles([]).catch(() => {});
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
+  await page.reload();
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('sel-capture-mode'))).toBe('multi');
+  // A remembered multi still opens the tray directly on a normal tap after reload.
+  await entryInput(page).setInputFiles(await jpeg());
+  await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+});
+
+const ANDROID_SHELL = 'Mozilla/5.0 (Linux; U; Android 14; zh-cn; 23013RK75C Build/UKQ1.230804.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/118.0.0.0 Mobile Safari/537.36 XiaoMi/MiuiBrowser/18.4.30';
+/** Matches client/src/lib/chooserWatch.ts. Android with no cover ends the lease after this. */
+const NO_COVER_MS = 2000;
+/** Matches PICKER_RETURN_GRACE_MS. A late change inside this window must beat focus/visibility. */
+const RETURN_GRACE_MS = 1000;
+
 test('页面重新可见后，迟到的 change 仍能送出照片，空等超过宽限才算取消', async ({ page, gateway }) => {
   test.setTimeout(90_000);
   let release = (): void => {};
@@ -300,50 +317,48 @@ test('页面重新可见后，迟到的 change 仍能送出照片，空等超过
   await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
   await enterMaterials(page, gateway);
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
-  const chooser = await openChooser(page, '#camera-input');
+  const chooser = await openChooser(page, '#home-capture-input');
   release();
   await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
-  await expect(page.locator('#camera-input')).toBeAttached();
+  await expect(entryInput(page)).toBeAttached();
   await setCovered(page, true);
   await setCovered(page, false);
   await page.waitForTimeout(250);
-  await expect(page.locator('#camera-input')).toBeAttached();
+  await expect(entryInput(page)).toBeAttached();
   await chooser.setFiles(await jpeg());
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 });
 
-test('选择器盖住页面后又露出、且没有文件，宽限结束后才松开输入框', async ({ page, gateway }) => {
+test('选择器盖住页面后又露出、且没有文件，宽限结束后才算取消并收起模式层', async ({ page, gateway }) => {
   test.setTimeout(90_000);
-  let release = (): void => {};
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
   await enterMaterials(page, gateway);
-  const chooser = await openChooser(page, '#camera-input');
-  release();
-  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
+  await openSheet(page);
+  await page.getByTestId('capture-mode-multi').click();
+  const chooser = await openChooser(page, '#capture-start-input');
   await setCovered(page, true);
   await setCovered(page, false);
   await page.waitForTimeout(250);
-  await expect(page.locator('#camera-input')).toBeAttached();
+  // The parked sheet keeps the tapped 开始 input alive while the picker may still return a file.
+  await expect(sheetInput(page)).toBeAttached();
   await page.waitForTimeout(RETURN_GRACE_MS + 400);
-  await expect(page.locator('#camera-input')).toHaveCount(0);
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await expect(sheetInput(page)).toHaveCount(0);
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
   await expect.poll(() => new URL(page.url()).pathname).not.toBe('/s/new');
   await chooser.setFiles([]).catch(() => {});
 });
 
-test('非安卓页面一直可见时，两秒内不会放开租约；cancel 事件会放开', async ({ page, gateway }) => {
+test('非安卓页面一直可见时，两秒内不放开租约；cancel 事件会放开', async ({ page, gateway }) => {
   test.setTimeout(90_000);
-  let release = (): void => {};
-  const gate = new Promise<void>(resolve => { release = resolve; });
-  await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
   await enterMaterials(page, gateway);
-  const chooser = await openChooser(page, '#camera-input');
-  release();
-  await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
+  await openSheet(page);
+  await page.getByTestId('capture-mode-multi').click();
+  const chooser = await openChooser(page, '#capture-start-input');
   await page.waitForTimeout(NO_COVER_MS + 400);
-  await expect(page.locator('#camera-input')).toBeAttached();
-  await page.locator('#camera-input').evaluate((input: HTMLInputElement) => input.dispatchEvent(new Event('cancel', { bubbles: true })));
-  await expect(page.locator('#camera-input')).toHaveCount(0);
+  await expect(sheetInput(page)).toBeAttached();
+  await sheetInput(page).evaluate((input: HTMLInputElement) => input.dispatchEvent(new Event('cancel', { bubbles: true })));
+  await expect(sheetInput(page)).toHaveCount(0);
+  await expect(page.getByTestId('capture-tray')).toHaveCount(0);
   await expect.poll(() => new URL(page.url()).pathname).not.toBe('/s/new');
   await chooser.setFiles([]).catch(() => {});
 });
@@ -352,17 +367,14 @@ test.describe('安卓壳没有盖住页面', () => {
   test.use({ userAgent: ANDROID_SHELL });
   test('点了输入框但页面从未被盖住，宽限后放开租约，不把没打开的选择器一直占着', async ({ page, gateway }) => {
     test.setTimeout(90_000);
-    let release = (): void => {};
-    const gate = new Promise<void>(resolve => { release = resolve; });
-    await page.route('**/s/api/upload', async route => { await gate; await route.continue(); });
     await enterMaterials(page, gateway);
-    await expect(dock(page)).toHaveAttribute('data-capture-route', 'pending');
-    const chooser = await openChooser(page, '#camera-input');
-    release();
-    await expect(dock(page)).toHaveAttribute('data-capture-route', 'materials');
-    await expect(page.locator('#camera-input')).toBeAttached();
+    await openSheet(page);
+    await page.getByTestId('capture-mode-multi').click();
+    const chooser = await openChooser(page, '#capture-start-input');
+    await expect(sheetInput(page)).toBeAttached();
     await page.waitForTimeout(NO_COVER_MS + 400);
-    await expect(page.locator('#camera-input')).toHaveCount(0);
+    await expect(sheetInput(page)).toHaveCount(0);
+    await expect(page.getByTestId('capture-tray')).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).pathname).not.toBe('/s/new');
     await chooser.setFiles([]).catch(() => {});
   });
@@ -371,9 +383,10 @@ test.describe('安卓壳没有盖住页面', () => {
 test('取消选择器后离开再回来，不会自己弹出系统选择器', async ({ page, gateway }) => {
   test.setTimeout(90_000);
   await enterMaterials(page, gateway);
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  const chooser = await openChooser(page, '#camera-input');
+  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+  await openSheet(page);
+  const chooser = await openChooser(page, '#capture-start-input');
   await page.keyboard.press('Escape');
   await chooser.setFiles([]).catch(() => {});
   await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
@@ -393,27 +406,27 @@ test.describe('手机入口不按系统拆开', () => {
   ] as const) {
     test.describe(name, () => {
       test.use({ userAgent: ua });
-      test('只有一个「新增」，选完模式再打开选择器', async ({ page, gateway }) => {
+      test('只有一个「新增」，直接拍；模式入口选多页后再拍', async ({ page, gateway }) => {
         test.setTimeout(90_000);
         await enterMaterials(page, gateway);
-        await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
+        await expect(dock(page)).toHaveAttribute('data-capture-choice', 'direct');
         await expect(page.locator('[data-testid="capture-add"]:visible').last()).toHaveText('新增');
-        await expect(page.locator('#camera-input')).toHaveCount(0);
+        await expect(entryInput(page)).toBeAttached();
         await expect(page.locator('#library-input')).toHaveCount(0);
-        await page.locator('[data-testid="capture-add"]:visible').last().click();
-        await expect(page.getByTestId('capture-mode-sheet')).toBeVisible();
+        // A normal tap opens the picker directly, no sheet.
+        const direct = await openChooser(page, '#home-capture-input');
+        expect(direct.isMultiple()).toBe(true);
+        await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
+        await direct.setFiles([]).catch(() => {});
+        // The mode control opens the sheet; choosing 多页 and handing a file to 开始 stages a tray.
+        await openSheet(page);
         let opened = false;
         page.on('filechooser', () => { opened = true; });
         await page.getByTestId('capture-mode-multi').click();
         await page.waitForTimeout(150);
         expect(opened).toBe(false);
-        const input = page.locator('#camera-input');
-        await expect(input).not.toHaveAttribute('capture');
-        await expect(input).toHaveAttribute('multiple', '');
-        const chooser = await openChooser(page, '#camera-input');
-        expect(chooser.isMultiple()).toBe(true);
+        await sheetInput(page).setInputFiles(await jpeg());
         await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
-        await chooser.setFiles(await jpeg());
         await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
         await page.screenshot({ path: shot(`${name}-mode-then-tray`) });
       });
@@ -421,16 +434,16 @@ test.describe('手机入口不按系统拆开', () => {
   }
 });
 
-test('托盘改成单页时，已经点开的输入框要留到这次选择结束', async ({ page, gateway }) => {
+test('托盘开着时点开的输入框，迟到的文件仍并进这一组', async ({ page, gateway }) => {
   test.setTimeout(90_000);
   await enterMaterials(page, gateway);
-  await expect(dock(page)).toHaveAttribute('data-capture-choice', 'sheet');
-  await chooseMode(page, 'multi');
-  await entryInput(page).setInputFiles(await jpeg());
+  await openSheet(page);
+  await page.getByTestId('capture-mode-multi').click();
+  await sheetInput(page).setInputFiles(await jpeg());
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+  // The dock entry stays a real label on an open tray; a file picked from it appends to the same set.
   const chooser = await openChooser(page, '#camera-input');
-  await dock(page).getByTestId('capture-mode-single').click();
-  await expect(page.locator('#camera-input')).toBeAttached();
+  await expect(entryInput(page)).toBeAttached();
   await chooser.setFiles(await jpeg());
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
   await expect.poll(() => new URL(page.url()).pathname).not.toBe('/s/new');

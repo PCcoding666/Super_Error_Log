@@ -235,7 +235,7 @@ export function HomePage(): ReactNode {
         <b>{data.total ? '没有符合筛选的题' : '拍一张你的错题照片'}</b>
         <p>{data.total ? '换个章节或状态试试。' : 'AI 会找出错题，放进这里。'}</p>
         {data.total ? <IonButton fill="clear" onClick={() => patch({ chapter: '', tag: '', q: '' })}>清除筛选</IonButton> : capture.pages.length ? null : <div className="empty-actions">
-          <CaptureEntry className="pick-button pick-solid" testId="capture-add">新增</CaptureEntry>
+          <CaptureEntry className="pick-button pick-solid" testId="capture-add" inputId="home-capture-input">新增</CaptureEntry>
         </div>}
       </div> : null}
       {data?.groups.map(group => <section key={group.key} className="group">
@@ -247,7 +247,7 @@ export function HomePage(): ReactNode {
       <div className={capture.pages.length ? 'bottom-space tall' : 'bottom-space'} />
       {!selecting ? <>
         <IonFab vertical="bottom" horizontal="start" slot="fixed"><IonFabButton color="light" size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={() => setSearchOpen(open => !open)}><IonIcon icon={searchOutline} /></IonFabButton></IonFab>
-        <CaptureDock placement="corner" showAdd={!(data && !items.length && !data.total && capture.pages.length === 0)} showMode={!(data && !items.length && !data.total && capture.pages.length === 0)} />
+        <CaptureDock placement="corner" showAdd={!(data && !items.length && !data.total && capture.pages.length === 0)} />
       </> : <IonFab vertical="bottom" horizontal="end" slot="fixed"><IonFabButton color="danger" className="corner" aria-label="移除所选" data-testid="discard-selected" disabled={!selected.size} onClick={() => setConfirming(true)}><IonIcon icon={trashOutline} /></IonFabButton></IonFab>}
       <IonActionSheet isOpen={confirming} onDidDismiss={() => setConfirming(false)} header={`把这 ${selected.size} 道移出错题本？`} subHeader="原图保留，移出后可以撤销。"
         buttons={[{ text: '移除', role: 'destructive', handler: () => { void discard([...selected]); } }, { text: '取消', role: 'cancel' }]} />

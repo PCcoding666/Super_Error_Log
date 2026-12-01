@@ -20,6 +20,8 @@ import { AdmissionController } from '../../src/mobile/admission.js';
 import { createMaterialsRouter } from '../../src/web/materialsRouter.js';
 import type { CaptureHints, Extraction, Fragment } from '../../src/materials/contracts.js';
 import { MaterialProviderError, PartialMaterialExtractionError, type ExtractedMaterial, type MaterialPageImage } from '../../src/materials/provider.js';
+import { CaptureSession, hintsForPages } from '../../client/src/lib/captureSession.js';
+import { commitPickedFiles } from '../../client/src/lib/captureCommit.js';
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -455,5 +457,44 @@ describe('multi-page capture', () => {
     expect(plainRefused).toMatchObject({ status: 409, code: 'set_conflict' });
     expect(f.jobs.get(album.job.id)?.state).toBe('queued');
     expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: 2 });
+  });
+
+  it('files a client-staged remembered multi set as one submission, and a discarded tray uploads nothing', async () => {
+    const f = await fixture();
+    // A remembered 多页 (fresh session reading the stored key) stages arrivals into one tray, no upload yet.
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: (key: string) => key === 'sel-capture-mode' ? 'multi' : null, setItem: () => {}, removeItem: () => {} } });
+    try {
+      const session = new CaptureSession();
+      expect(session.mode).toBe('multi');
+      const uploaded: File[] = [];
+      const noopNav = (): void => {};
+      const stage = (name: string): Promise<void> => commitPickedFiles([new File([name], name, { type: 'image/jpeg' })], undefined, noopNav, {
+        session, knownRoute: () => 'materials', addUpload: files => uploaded.push(...files),
+      });
+      await stage('CLIENT-SET-1.jpg');
+      await stage('CLIENT-SET-2.jpg');
+      expect(uploaded).toEqual([]);
+      expect(session.pages.map(page => page.name)).toEqual(['CLIENT-SET-1.jpg', 'CLIENT-SET-2.jpg']);
+      // 完成 hands the tray to the uploader as one numbered set; the server must accept it as a single submission.
+      const taken = session.take();
+      const hints = hintsForPages(taken);
+      const captureId = f.store.createCapture(randomUUID()).id;
+      const first = await f.uploads.save({ captureId, uploadId: randomUUID(), filename: taken[0]!.name, bytes: await f.jpeg('#fff'), hints: hints[0]! });
+      const second = await f.uploads.save({ captureId, uploadId: randomUUID(), filename: taken[1]!.name, bytes: await f.jpeg('#111'), hints: hints[1]! });
+      expect(jobInput(f.db, first.job.id)).toMatchObject({ setRole: 'lead' });
+      expect(jobInput(f.db, second.job.id)).toMatchObject({ setRole: 'follow' });
+      expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: 2 });
+      // 放弃这组 drops a freshly staged tray without producing any upload.
+      await stage('CLIENT-DISCARD.jpg');
+      expect(session.pages).toHaveLength(1);
+      session.discard();
+      expect(session.pages).toEqual([]);
+      expect(uploaded).toEqual([]);
+      expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: 2 });
+    } finally {
+      if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+      else Reflect.deleteProperty(globalThis, 'localStorage');
+    }
   });
 });
