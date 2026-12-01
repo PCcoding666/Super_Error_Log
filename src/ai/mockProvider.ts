@@ -16,6 +16,7 @@ import type {
   AnswerPhotoRequest,
   ExplainerProvider,
   ExplainerRequest,
+  ChallengeCheckRequest,
   MatchInput,
   MatchResult,
   SuggestInput,
@@ -299,6 +300,11 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
       ],
     };
     return { value: script, run: { stage: 'explainer', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
+  }
+
+  /** 确定性验算：mock 不真算，直接认可给出的答案（solved 原样返回）。 */
+  async checkChallenge(request: ChallengeCheckRequest): Promise<StageResult<unknown>> {
+    return { value: { solved: request.challenge.answer, correct: true, reason: 'mock' }, run: { stage: 'explainer_check', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
 
   async proposeCorrection(evidence: LearningContext, instruction: string): Promise<CorrectionProposalResult> {

@@ -8,7 +8,7 @@ import { withProcessImage } from '../mobile/admission.js';
 import { PreemptedError, withParentPermit } from '../studentHost/parentPermit.js';
 import { FALLBACK_BLOCKED_MESSAGE, withFallbackBudget } from './fallbackBudget.js';
 
-export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read' | 'explainer';
+export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read' | 'explainer' | 'explainer_check';
 export interface StageRun { stage: ModelStage; model: string; durationMs: number; promptTokens: number | null; completionTokens: number | null; maxTokens: number; thinking: false; promptVersion: string }
 /** usageId: the ai-usage / ai-raw row of the HTTP attempt that produced this value (absent for stubs and replays). */
 export interface StageResult<T> { value: T; run: StageRun; usageId?: string }

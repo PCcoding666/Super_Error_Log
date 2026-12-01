@@ -8,7 +8,7 @@ import path from 'node:path';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
-import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
+import type { AnswerPhotoRequest, ChallengeCheckRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
@@ -69,6 +69,10 @@ class StubExplainer implements ExplainerProvider {
     this.calls.push(request);
     const value = this.queue.length ? this.queue.shift() : this.fallback;
     return { value, run: { stage: 'explainer' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
+  }
+  /** 验算桩：默认认可给出的答案（本文件不考验算分支，见 itemExplainerChallenge.test.ts）。 */
+  async checkChallenge(request: ChallengeCheckRequest) {
+    return { value: { solved: request.challenge.answer, correct: true, reason: 'stub' }, run: { stage: 'explainer_check' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
   }
 }
 

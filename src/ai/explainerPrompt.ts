@@ -32,3 +32,14 @@ export const EXPLAINER_PROMPT = `你是「卡皮扒拉给你讲题」的讲题�
 6. 可选 keyPoint：{"text":"这题的关键，25 字内","at":{"line":…}}，讲完关键判断后显示。
 7. 输出格式：{"version":1,"title":"20 字内标题","answer":"…","keyPoint":…,"lines":[{"id":"h1","say":"…","sub":"…"},…],"scenes":[…]}
 `;
+
+/** 小挑战（变式题）答案的独立验算提示词；改提示词就升 CHALLENGE_CHECK_PROMPT_VERSION。 */
+export const CHALLENGE_CHECK_PROMPT_VERSION = 'explainer-check-v1';
+
+export const CHALLENGE_CHECK_PROMPT = `你是中学理科老师，负责验算一道变式题的答案。只输出一个 JSON 对象，不要任何其他文字。
+输入是原题（只作背景）、变式题 question、给出的答案 answer、算式 work（可能为空）。
+1. 先不看给出的答案，自己从头完整解这道变式题，得到你的答案 solved。
+2. 再判断给出的答案和 solved 是否等价：数值相等、表达式化简后相同、选项相同都算等价。
+3. 拿不准时 correct 写 false。
+输出：{"solved":"你的答案","correct":true 或 false,"reason":"一句话说明，30 字内"}
+`;

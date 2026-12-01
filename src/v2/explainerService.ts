@@ -1,6 +1,6 @@
 /**
  * 学生端详情页：讲解短视频（浏览器里播放）。服务器只产「脚本 JSON + 每句一条配音」，不产视频文件、不跑 ffmpeg/无头浏览器。
- * 全部在后台排队做，一次一条；只在 AI 解答（item_insight）就绪后生成，脚本答案必须和解答一致。
+ * 全部在后台排队做，一次一条；只在 AI 解答（item_insight）就绪后生成，脚本答案必须和解答一致，小挑战答案还要过独立验算。
  * 按「解答答案/过程/错因 + 题干」指纹缓存：解答改了旧讲解自然失效。每个学生每个北京自然日最多 5 条（失败不计）。
  * 失败自动再试一次（共 2 次），还不行等学生点重试。脚本、音频只给学生本人看：audit 只记 ID。
  */
@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { getExplainerProvider } from '../ai/index.js';
 import { AiError } from '../ai/errors.js';
-import type { ExplainerProvider } from '../ai/provider.js';
+import type { ChallengeCheckRequest, ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
 import type { LearningContext } from '../learning/contracts.js';
@@ -17,7 +17,7 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
-import { appendEnding, answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
+import { appendEnding, answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScene, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
@@ -108,6 +108,7 @@ function remainingToday(): number {
 function failureMessage(error: string | null): string {
   switch (error) {
     case 'answer_mismatch': return '讲解的答案和 AI 解答对不上，没有生成。';
+    case 'challenge_wrong': return '小挑战的答案没通过验算，没有生成。';
     case 'invalid_script': return 'AI 写的脚本没通过校验，没有生成。';
     case 'too_long': return '脚本太长了，没有生成。';
     case 'rate_limited': return '生成讲解视频太频繁了，过一会儿再试。';
@@ -186,6 +187,16 @@ async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Prom
   return results;
 }
 
+/** 小挑战独立验算的结果形状；其他形状一律算验算失败（invalid_json），不能当成「通过」。 */
+interface ChallengeCheck { solved: string; correct: boolean; reason: string }
+function parseChallengeCheck(value: unknown): ChallengeCheck {
+  const v = value as Partial<ChallengeCheck> | null;
+  if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.solved !== 'string' || typeof v.correct !== 'boolean' || typeof v.reason !== 'string') {
+    throw new AiError('invalid_json', '小挑战验算结果形状不合法');
+  }
+  return { solved: v.solved, correct: v.correct, reason: v.reason };
+}
+
 async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: string) => Promise<SynthesizedAudio>): Promise<void> {
   const itemId = row.item_id;
   const db = getDb();
@@ -219,8 +230,34 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
     }
     script = appendEnding(script);
 
+    // 验算和配音并行开始：验算不通过就丢掉这批配音，不额外拖慢生成。
+    const checkAndVoice = async (s: ExplainerScript): Promise<{ check: ChallengeCheck; audio: Array<{ lineId: string; mime: string; audio: Buffer }> }> => {
+      const challenge = s.scenes.find((scene): scene is Extract<ExplainerScene, { type: 'challenge' }> => scene.type === 'challenge')!;
+      const request: ChallengeCheckRequest = { subject: basis.context.subject, questionText: basis.context.questionText, challenge: { question: challenge.question, answer: challenge.answer, work: challenge.work }, background: true };
+      const checkTask = provider.checkChallenge(request);
+      const audioTask = synthesizeAll(s.lines, tts);
+      // 一路先拒绝时，另一路的迟到拒绝不能变成 unhandledRejection。
+      checkTask.catch(() => undefined);
+      audioTask.catch(() => undefined);
+      const [raw, audio] = await Promise.all([checkTask, audioTask]);
+      return { check: parseChallengeCheck(raw.value), audio };
+    };
+
     db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
-    const audio = await synthesizeAll(script.lines, tts);
+    let outcome = await checkAndVoice(script);
+    if (!outcome.check.correct) {
+      // 小挑战答案不对：丢掉这批配音，只要一道「解法相同、只改数字」的新变式题（仅此一次），重新走校验和验算。
+      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: [`小挑战的答案经独立验算不对（验算得到：${outcome.check.solved}）。请换一道和原题解法完全相同、只改数字的变式题，并重新算对答案。`], background: true });
+      validated = validateExplainerScript(normalizeExplainerScript(result.value));
+      if (!validated.ok) { failRow(row, 'invalid_script'); return; }
+      script = validated.script;
+      if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
+      if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
+      script = appendEnding(script);
+      outcome = await checkAndVoice(script);
+      if (!outcome.check.correct) { failRow(row, 'challenge_wrong'); return; }
+    }
+    const audio = outcome.audio;
     const day = beijingDay();
     db.exec('BEGIN');
     try {

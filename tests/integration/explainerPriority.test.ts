@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
-import type { AiProvider, AnswerPhotoRequest, ExplainerRequest, InsightRequest } from '../../src/ai/provider.js';
+import type { AiProvider, AnswerPhotoRequest, ChallengeCheckRequest, ExplainerRequest, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { MockTranscriber } from '../../src/ai/asr.js';
 import { setAiProviderForTest } from '../../src/ai/index.js';
@@ -43,6 +43,10 @@ class StubAll {
     this.scripts.push(request);
     if (this.gate) await this.gate;
     return { value: (await new MockAiProvider().writeExplainerScript(request)).value, run: { stage: 'explainer' as const, ...RUN } };
+  }
+  /** 验算桩：默认认可给出的答案（本文件只考排队优先级）。 */
+  async checkChallenge(request: ChallengeCheckRequest) {
+    return { value: { solved: request.challenge.answer, correct: true, reason: 'stub' }, run: { stage: 'explainer_check' as const, ...RUN } };
   }
 }
 

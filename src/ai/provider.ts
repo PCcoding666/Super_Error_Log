@@ -126,12 +126,21 @@ export interface AnswerPhotoRequest { context: LearningContext; photo: Buffer; b
 // ---------- 学生端详情页：讲解短视频脚本 ----------
 
 /**
- * 讲解短视频的脚本生成（explainer 阶段）。StagedProvider 与 MockAiProvider 实现。
+ * 讲解短视频的脚本生成（explainer 阶段）与小挑战答案的独立验算（explainer_check 阶段）。StagedProvider 与 MockAiProvider 实现。
  * 只读题目识别文字和已就绪的 AI 解答（insight），不看图、不改证据；返回原始解析 JSON，
  * 校验在 explainerService 里做，好把错误清单（fixErrors）回传给模型重试。答案必须与 insight.answer 一致。
  */
 export interface ExplainerProvider {
   writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>>;
+  checkChallenge(request: ChallengeCheckRequest): Promise<StageResult<unknown>>;
+}
+
+/** 小挑战（变式题）答案的独立验算：原题只作背景，模型先自己解再比对给出的答案。返回原始 JSON，形状校验在 explainerService 里做。 */
+export interface ChallengeCheckRequest {
+  subject: string;
+  questionText: string;
+  challenge: { question: string; answer: string; work?: string };
+  background: boolean;
 }
 
 /** insight：这道题已就绪的 AI 解答（答案/过程/错因）；fixErrors：上一版脚本的校验错误，要求全部改掉后重输出；background：后台任务。 */
