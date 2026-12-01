@@ -255,6 +255,8 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
         engine.show(why, atTime(tl, scene.at) + 0.2, { y: 16 });
       }
       s.appendChild(reveal);
+      // 揭晓前整块（含绿色底框）都不出现，免得倒计时时先露出一个空框。
+      engine.show(reveal, atTime(tl, scene.at) - 0.05, { y: 0, dur: 0.2 });
       engine.stamp(ans2, atTime(tl, scene.at), { rot: -4 });
     } else if (scene.type === 'ending') {
       const s = sceneEl(t0, t1);
