@@ -93,7 +93,7 @@ struct ItemView: View {
       }
     }
     Section {
-      ForEach(detail.notes) { note in
+      ForEach(detail.displayNotes) { note in
         Button { openNote = note } label: {
           HStack { Text(note.title).foregroundStyle(.primary); Spacer(); Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
         }

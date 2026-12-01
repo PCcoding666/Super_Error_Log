@@ -34,7 +34,7 @@ final class UploadQueue {
 
   private var api: (any WebAPI)?
   private var batchClosed = false
-  private var running = false
+  @ObservationIgnored private var uploadTask: Task<Void, Never>?
   private var mode: UploadMode?
   private var materialsCaptureID: String?
   private var materialsRequestID = UUID().uuidString
@@ -45,6 +45,8 @@ final class UploadQueue {
 
   /// 登录 / 退出时换接口；换账号后不能把上一个账号的批次带过来。
   func bind(api: (any WebAPI)?) {
+    uploadTask?.cancel()
+    uploadTask = nil
     self.api = api
     entries = []
     batchIDs = []
@@ -71,10 +73,10 @@ final class UploadQueue {
     if batchClosed {
       batchClosed = false
       batchIDs = []
-      entries.removeAll { !($0.state == .failed && $0.retryable) }
+      entries.removeAll { $0.state == .succeeded || ($0.state == .failed && !$0.retryable) }
     }
-    for (offset, data) in photos.enumerated() {
-      var entry = UploadEntry(id: UUID().uuidString, name: "照片 \(entries.count + offset + 1)")
+    for data in photos {
+      var entry = UploadEntry(id: UUID().uuidString, name: "照片 \(entries.count + 1)")
       entry.original = data
       entries.append(entry)
     }
@@ -106,13 +108,12 @@ final class UploadQueue {
   }
 
   private func pump() {
-    guard !running, entries.contains(where: { $0.state == .queued }) else { return }
-    running = true
-    Task { [weak self] in
-      while let self, let next = self.entries.first(where: { $0.state == .queued }) {
+    guard uploadTask == nil, entries.contains(where: { $0.state == .queued }) else { return }
+    uploadTask = Task { [weak self] in
+      while !Task.isCancelled, let self, let next = self.entries.first(where: { $0.state == .queued }) {
         await self.process(next.id)
       }
-      self?.running = false
+      if !Task.isCancelled { self?.uploadTask = nil }
     }
   }
 
@@ -125,10 +126,12 @@ final class UploadQueue {
       else {
         guard let original = entry.original else { throw UploadFailure.generic }
         prepared = try await Self.prepare(original)
+        try Task.checkCancellation()
         update(id) { $0.prepared = prepared }
       }
       update(id) { $0.state = .uploading; $0.progress = 0; $0.message = "正在上传…" }
       let photoID = try await send(id: id, jpeg: prepared)
+      try Task.checkCancellation()
       update(id) {
         $0.photoID = photoID; $0.state = .succeeded; $0.progress = 1
         $0.message = "已上传 · AI 正在找题"; $0.prepared = nil; $0.original = nil
@@ -181,12 +184,15 @@ final class UploadQueue {
       }
     }
     let resolved = try await resolveMode(api: api)
+    try Task.checkCancellation()
     switch resolved {
     case .legacy:
       return try await api.uploadLegacy(key: id, jpeg: jpeg, progress: progress)
     case .materials(let namespace):
       if materialsCaptureID == nil {
-        materialsCaptureID = try await api.createMaterialsCapture(namespace: namespace, requestID: materialsRequestID)
+        let captureID = try await api.createMaterialsCapture(namespace: namespace, requestID: materialsRequestID)
+        try Task.checkCancellation()
+        materialsCaptureID = captureID
       }
       return try await api.uploadMaterials(namespace: namespace, captureID: materialsCaptureID!, uploadID: id, jpeg: jpeg, progress: progress)
     }
@@ -197,6 +203,7 @@ final class UploadQueue {
     if let mode { return mode }
     do {
       let resolved = try await api.uploadMode().uploadMode
+      try Task.checkCancellation()
       setMode(resolved)
       return resolved
     } catch let error as WebAPIError {

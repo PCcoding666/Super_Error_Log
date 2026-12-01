@@ -74,6 +74,16 @@ struct ItemNote: Codable, Equatable, Sendable, Identifiable {
   var id: String { kind }
 }
 
+struct ItemTrace: Codable, Equatable, Sendable {
+  let id: String
+  let label: String?
+  let text: String
+
+  func note(kind: String, title: String) -> ItemNote {
+    ItemNote(kind: "\(kind):\(id)", title: label ?? title, text: text)
+  }
+}
+
 struct ChapterOptions: Codable, Equatable, Sendable {
   let grade: String
   let subject: String
@@ -101,7 +111,17 @@ struct ItemDetailResponse: Codable, Equatable, Sendable {
   let badge: String
   let revision: Int?
   let images: [ItemImage]
-  let notes: [ItemNote]
+  var notes: [ItemNote]?
+  var work: [ItemTrace]?
+  var marking: [ItemTrace]?
+  var sourceAnswers: [ItemTrace]?
+
+  var displayNotes: [ItemNote] {
+    if let notes { return notes }
+    return (work ?? []).map { $0.note(kind: "work", title: "你写的") }
+      + (marking ?? []).map { $0.note(kind: "marking", title: "批改痕迹") }
+      + (sourceAnswers ?? []).map { $0.note(kind: "source", title: "参考答案") }
+  }
   let canDiscard: Bool
   let category: ItemCategory
   /// 材料流程的题：网页版有「查看材料来源」旧页面；原生不放这个入口。

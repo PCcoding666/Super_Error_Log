@@ -14,6 +14,7 @@ final class FakeWebAPI: WebAPI, @unchecked Sendable {
   var notebookResult: @Sendable (NotebookQuery) async throws -> NotebookResponse = { _ in FakeWebAPI.notebook() }
   var discardResult: DiscardResponse = DiscardResponse(removed: [], failed: [])
   var modeResult: Result<UploadModeResponse, WebAPIError> = .success(UploadModeResponse(mode: "legacy", draftNamespace: nil))
+  var captureResult: @Sendable () async -> String = { "cap-1" }
   var uploadFailures: [UploadFailure] = []
   var intakeResult: IntakeResponse = IntakeResponse(mode: "legacy", draftNamespace: nil, photos: [], busy: false)
   private var uploadCounter = 0
@@ -58,7 +59,7 @@ final class FakeWebAPI: WebAPI, @unchecked Sendable {
   }
   func createMaterialsCapture(namespace: String, requestID: String) async throws -> String {
     record("capture \(namespace)")
-    return "cap-1"
+    return await captureResult()
   }
   func uploadMaterials(namespace: String, captureID: String, uploadID: String, jpeg: Data, progress: @escaping @Sendable (Double) -> Void) async throws -> String {
     record("materials \(captureID)")
@@ -171,6 +172,41 @@ final class UploadQueueTests: XCTestCase {
     queue.add([photo])
     await waitIdle(queue)
     XCTAssertEqual(queue.batchIDs, ["job-2"], "新批次不带上一批")
+  }
+
+  func testRebindingWhileCreatingACaptureDiscardsOldWork() async {
+    let queue = UploadQueue(), previous = FakeWebAPI(), current = FakeWebAPI()
+    let gate = AsyncStream<Void>.makeStream()
+    previous.modeResult = .success(UploadModeResponse(mode: "materials", draftNamespace: "old"))
+    previous.captureResult = {
+      for await _ in gate.stream { break }
+      return "old-capture"
+    }
+    queue.bind(api: previous)
+    queue.add([photo])
+    let deadline = Date().addingTimeInterval(5)
+    while !previous.calls.contains("capture old") && Date() < deadline { await Task.yield() }
+    XCTAssertTrue(previous.calls.contains("capture old"))
+    queue.bind(api: current)
+    queue.add([photo])
+    gate.continuation.finish()
+    await waitIdle(queue)
+    XCTAssertFalse(previous.calls.contains("materials old-capture"))
+    XCTAssertEqual(queue.batchIDs, ["job-1"])
+    XCTAssertEqual(queue.entries.map(\.state), [.succeeded])
+  }
+
+  func testStartingANewBatchPreservesPendingAlbumPages() async {
+    let api = FakeWebAPI(), queue = UploadQueue()
+    queue.bind(api: api)
+    queue.add([photo, photo])
+    let firstKeys = queue.entries.map(\.id)
+    queue.finishBatch()
+    queue.add([photo])
+    await waitIdle(queue)
+    XCTAssertEqual(Array(queue.entries.prefix(2).map(\.id)), firstKeys)
+    XCTAssertEqual(queue.batchIDs, ["job-1", "job-2", "job-3"])
+    XCTAssertEqual(queue.entries.map(\.name), ["照片 1", "照片 2", "照片 3"])
   }
 
   func testBindingToANewAccountDropsTheOldBatch() async {
@@ -486,6 +522,50 @@ final class AccountSessionTests: XCTestCase {
     XCTAssertFalse(account.isLoggedIn)
     XCTAssertNil(credentials.current)
     XCTAssertEqual(account.notice, "登录已失效，请重新输入邀请码。")
+  }
+
+  func testPhotoPickerCompletionBelongsToTheSessionThatOpenedIt() async throws {
+    InvitationSyntheticProtocol.reset()
+    let previous = try PairingConfiguration.invitation(baseURL: Self.entry, serviceId: Self.serviceId,
+      token: "previous-session-token-32-bytes-test!", expiresAt: nil)
+    let oldAPI = FakeWebAPI(), newAPI = FakeWebAPI()
+    let account = AccountSession(credentials: MemoryCredentials(previous),
+      makeAPI: { $0.token == previous.token ? oldAPI : newAPI }, makeAuthClient: Self.authClient)
+    // Model the closure held by the picker while iCloud is loading the selected photos.
+    let oldQueue = account.uploads
+    let completeOldPicker = { (photos: [Data]) in account.acceptPicked(photos, from: oldQueue) }
+    let photo = ImagePreparerTests.makeImage(width: 32, height: 32)
+    await account.logout()
+    XCTAssertFalse(completeOldPicker([photo]))
+    XCTAssertTrue(oldQueue.entries.isEmpty)
+    let loggedIn = await account.login(code: "ABCDEFGHJK12")
+    XCTAssertTrue(loggedIn)
+    XCTAssertFalse(completeOldPicker([photo]))
+    XCTAssertTrue(oldQueue.entries.isEmpty)
+    XCTAssertTrue(account.uploads.entries.isEmpty)
+    XCTAssertTrue(oldAPI.calls.isEmpty && newAPI.calls.isEmpty)
+    XCTAssertTrue(account.acceptPicked([photo], from: account.uploads))
+    let deadline = Date().addingTimeInterval(5)
+    while account.uploads.busy && Date() < deadline { await Task.yield() }
+    XCTAssertEqual(account.uploads.batchIDs, ["job-1"])
+    XCTAssertTrue(oldAPI.calls.isEmpty)
+  }
+
+  func testUnauthorizedFromPreviousLoginLeavesCurrentSessionAndQueueAlone() async throws {
+    InvitationSyntheticProtocol.reset()
+    let previous = try PairingConfiguration.invitation(baseURL: Self.entry, serviceId: Self.serviceId,
+      token: "previous-session-token-32-bytes-test!", expiresAt: nil)
+    let api = FakeWebAPI(), account = session(MemoryCredentials(previous), api: api)
+    let oldAPI = try XCTUnwrap(account.api)
+    let oldQueue = account.uploads
+    account.expire()
+    let loggedIn = await account.login(code: "ABCDEFGHJK12")
+    XCTAssertTrue(loggedIn)
+    XCTAssertFalse(oldQueue === account.uploads)
+    api.notebookResult = { _ in throw WebAPIError(status: 401, code: "unauthorized", message: "expired") }
+    _ = try? await oldAPI.notebook(NotebookQuery())
+    await Task.yield()
+    XCTAssertTrue(account.isLoggedIn)
   }
 
   func testLogoutRevokesTheTokenAndClearsEverything() async throws {
