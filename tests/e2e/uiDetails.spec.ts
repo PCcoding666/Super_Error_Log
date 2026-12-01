@@ -325,7 +325,11 @@ test('用指针点拍摄模式不会打开系统选择器；选完照片后入�
   await expectNoRing(page.locator('[data-testid="capture-add"]:visible').last(), '预览条上的「新增」，指针选完照片后');
   await page.getByTestId('capture-set-discard').click();
 
-  await uploadSingle(page);
+  // #111 remembers the 多页 chosen above, so switch back to 单页 explicitly to reach intake with one photo.
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
+  await page.getByTestId('capture-mode-single').click();
+  await pickWithPointer(page, page.getByTestId('capture-start'));
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
   await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
   await page.getByTestId('capture-mode-multi').click();
   const intakeStart = page.getByTestId('capture-start');
