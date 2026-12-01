@@ -7,6 +7,7 @@ import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, 
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionCountText, selectionTotals } from '../../../src/web/intakeSelection';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, orderCandidates, pageNote, processLabel, shouldPreselect } from '../lib/intakeVerdict';
+import { intakeActionableCounts, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
@@ -144,15 +145,28 @@ export function IntakePage(): ReactNode {
       return candidates.length === photo.candidates.length && questions.length === photo.questions.length ? photo : { ...photo, candidates, questions };
     })
     : sourcePhotos;
-  // 本批上传的照片在前，其余（历史）折在后面。
-  // 本批按拍摄先后排（和学生选照片的顺序一致）；没有本批时只展开最近一张。
-  // 按日筛选时服务器已经排好、并且只返回那一天的这一页，不再拆成「本批 / 更早」。
-  const current = filter.enabled
-    ? photos
-    : (batchSize ? photos.filter(photo => uploadedIds.has(photo.id)) : photos.slice(0, 1)).slice().sort((a, b) => Date.parse(a.takenAt) - Date.parse(b.takenAt) || a.number - b.number);
-  const earlier = filter.enabled ? [] : photos.filter(photo => !current.includes(photo));
+  // The session batch comes first; failed and still-finding photos stay expanded even when the
+  // batch is gone (reopen in another browser). Only the remaining history folds away.
+  // The batch keeps capture order; without one the newest photo expands, extras newest-first.
+  // A multi-page group expands whole when any member is actionable. With the day filter the
+  // server already sorted and paged that day's photos, so there is no batch/earlier split.
+  const partition = filter.enabled
+    ? { current: photos, earlier: [] as IntakePhoto[], batchCount: 0, extraIds: new Set<string>() }
+    : partitionIntakePhotos(photos, uploadedIds, batchSize, listReady ? data?.groups ?? [] : []);
+  const { current, earlier, batchCount, extraIds } = partition;
   const found = current.reduce((n, photo) => n + photo.questions.length, 0);
   const pendingUploads = uploads.filter(entry => !entry.photoId);
+  const statusText = intakeStatusText({
+    pendingUploads: pendingUploads.length,
+    uploadsRemaining: pendingUploads.filter(entry => entry.state !== 'failed').length,
+    listReady,
+    dayFilter: filter.enabled,
+    busy,
+    counts: intakeActionableCounts(photos),
+    found,
+    expanded: current.length,
+    dayTotal: data?.total ?? 0,
+  });
   const capture = useCaptureSession();
   const selectLimit = data?.mode === 'legacy' ? INTAKE_SELECT_LIMIT.legacy : INTAKE_SELECT_LIMIT.materials;
   const renderedPhotos = listReady ? (filter.enabled ? current : [...current, ...earlier]) : [];
@@ -464,7 +478,8 @@ export function IntakePage(): ReactNode {
   };
 
   const renderPhoto = (photo: IntakePhoto, index: number): ReactNode => {
-    const shownNumber = filter.enabled || current.length <= 1 ? photo.number : index + 1;
+    // Batch photos are numbered in capture order; expanded history keeps its registered number.
+    const shownNumber = filter.enabled || batchCount <= 1 || extraIds.has(photo.id) ? photo.number : index + 1;
     const ordered = orderCandidates(photo.candidates);
     const displayed = ordered.filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id);
     const addable = new Set(ordered.filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
@@ -704,7 +719,7 @@ export function IntakePage(): ReactNode {
     <IonContent fullscreen className="intake" ref={setContent}>
       <div className="intake-top">
         <h1>录入</h1>
-        <p className="muted" role="status">{pendingUploads.length ? `正在上传 · 还剩 ${pendingUploads.filter(entry => entry.state !== 'failed').length} 张` : !listReady ? '正在查找…' : filter.enabled ? (busy ? 'AI 正在找题' : data?.total ? `这一天上传了 ${data.total} 张` : '这一天没有上传的材料') : busy ? 'AI 正在找题' : found ? `找到 ${found} 道，已加入错题本 · 不相关的可以删掉` : current.length ? '这一批没有新增错题' : '还没有录入'}</p>
+        <p className="muted" role="status">{statusText}</p>
       </div>
       <IonList inset lines="full" className="intake-filter">
         <IonItem>
