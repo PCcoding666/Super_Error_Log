@@ -1,13 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { IntakePhoto, IntakePhotoState } from '../../src/web/apiTypes.js';
 import {
-  intakeActionableCounts, intakeCountsText, intakeStatusText, isActionablePhoto, partitionIntakePhotos,
+  intakeActionableCounts, intakeCountsText, intakeExtraNumbers, intakeStatusText, isActionablePhoto, partitionIntakePhotos,
   type IntakeStatusInput,
 } from '../../client/src/lib/intakeGrouping.js';
 
 /** Minimal photo row; ids and numbers are distinctive per case so a wrong fold is obvious. */
 function photo(id: string, number: number, takenAt: string, state: IntakePhotoState): IntakePhoto {
   return { id, number, takenAt, thumb: '', full: '', state, statusText: '', questions: [], candidates: [], failure: null };
+}
+
+/** A failed photo with an explicit retryable flag (round 2, point 4). */
+function failedPhoto(id: string, number: number, takenAt: string, retryable: boolean): IntakePhoto {
+  return { ...photo(id, number, takenAt, 'failed'), failure: { title: '没整理成功', detail: '失败详情', retryable } };
 }
 
 function statusInput(overrides: Partial<IntakeStatusInput> = {}): IntakeStatusInput {
@@ -70,6 +75,68 @@ describe('intake partition (never fold actionable photos)', () => {
     expect(result.extraIds.has('grp-page-3')).toBe(true);
   });
 
+  it('expands shared answer-sheet groups to a fixpoint: no grouped page stays in earlier', () => {
+    // The same answer sheet S sits in every question group. The batch is only [P5] (failed),
+    // and the group that expands S is visited LAST, so a single pass would leave P1..P4 folded
+    // while the page renders them inside expanded groups (「更早的 4 张」 with an empty body).
+    const photos = [
+      photo('sheet', 100, '2026-11-01T09:00:00Z', 'done'),
+      photo('p1', 101, '2026-11-01T09:01:00Z', 'done'),
+      photo('p2', 102, '2026-11-01T09:02:00Z', 'done'),
+      photo('p3', 103, '2026-11-01T09:03:00Z', 'done'),
+      photo('p4', 104, '2026-11-01T09:04:00Z', 'done'),
+      photo('p5', 105, '2026-11-01T09:05:00Z', 'failed'),
+      photo('unrelated', 106, '2026-10-30T09:00:00Z', 'done'),
+    ];
+    const groups = [
+      { photoIds: ['sheet', 'p1'] },
+      { photoIds: ['sheet', 'p2'] },
+      { photoIds: ['sheet', 'p3'] },
+      { photoIds: ['sheet', 'p4'] },
+      { photoIds: ['sheet', 'p5'] },
+    ];
+    const result = partitionIntakePhotos(photos, new Set(['p5']), 1, groups);
+    const earlierIds = result.earlier.map(p => p.id);
+    for (const id of ['sheet', 'p1', 'p2', 'p3', 'p4', 'p5']) expect(earlierIds).not.toContain(id);
+    expect(result.earlier.map(p => p.id)).toEqual(['unrelated']);
+    expect(result.earlier.length).toBe(1);
+    expect(result.batchCount).toBe(1);
+  });
+
+  it('folds a non-retryable failure outside the batch instead of expanding it', () => {
+    const photos = [
+      photo('batch-done', 111, '2026-11-07T09:00:00Z', 'done'),
+      failedPhoto('old-nonretryable', 110, '2026-11-03T09:00:00Z', false),
+      photo('old-done', 109, '2026-11-02T09:00:00Z', 'done'),
+    ];
+    const result = partitionIntakePhotos(photos, new Set(['batch-done']), 1);
+    expect(result.current.map(p => p.id)).toEqual(['batch-done']);
+    expect(result.earlier.map(p => p.id)).toEqual(['old-nonretryable', 'old-done']);
+    expect(result.extraIds.size).toBe(0);
+  });
+
+  it('keeps a non-retryable failure inside the batch expanded', () => {
+    const photos = [
+      failedPhoto('batch-nonretryable', 113, '2026-11-07T09:05:00Z', false),
+      photo('batch-done', 112, '2026-11-07T09:00:00Z', 'done'),
+    ];
+    const batch = new Set(['batch-nonretryable', 'batch-done']);
+    const result = partitionIntakePhotos(photos, batch, 2);
+    expect(result.current.map(p => p.id)).toEqual(['batch-done', 'batch-nonretryable']);
+    expect(result.earlier).toEqual([]);
+  });
+
+  it('still expands a retryable failure outside the batch (round-1 behaviour)', () => {
+    const photos = [
+      photo('batch-done', 115, '2026-11-07T09:00:00Z', 'done'),
+      failedPhoto('old-retryable', 114, '2026-11-03T09:00:00Z', true),
+    ];
+    const result = partitionIntakePhotos(photos, new Set(['batch-done']), 1);
+    expect(result.current.map(p => p.id)).toEqual(['batch-done', 'old-retryable']);
+    expect(result.earlier).toEqual([]);
+    expect(result.extraIds.has('old-retryable')).toBe(true);
+  });
+
   it('orders extras newest-first with a number tiebreak, and keeps a pending batch from folding actionable photos', () => {
     const photos = [
       photo('tie-newest-done', 34, '2026-11-07T10:00:00Z', 'done'),
@@ -102,6 +169,14 @@ describe('intake partition (never fold actionable photos)', () => {
     expect(isActionablePhoto({ state: 'done' })).toBe(false);
     expect(isActionablePhoto({ state: 'unsupported' })).toBe(false);
   });
+
+  it('treats a non-retryable failure as actionable only inside the batch', () => {
+    expect(isActionablePhoto({ state: 'failed', failure: { retryable: false } })).toBe(false);
+    expect(isActionablePhoto({ state: 'failed', failure: { retryable: false } }, true)).toBe(true);
+    expect(isActionablePhoto({ state: 'failed', failure: { retryable: true } })).toBe(true);
+    expect(isActionablePhoto({ state: 'failed', failure: null })).toBe(true);
+    expect(isActionablePhoto({ state: 'finding', failure: { retryable: false } })).toBe(true);
+  });
 });
 
 describe('intake actionable counts', () => {
@@ -129,6 +204,20 @@ describe('intake actionable counts', () => {
     ];
     expect(intakeActionableCounts(dayPhotos)).toEqual({ failed: 1, finding: 1 });
   });
+
+  it('counts a non-retryable failure only inside the batch; retryable always counts', () => {
+    const photos = [
+      failedPhoto('nr-outside', 121, '2026-11-03T09:00:00Z', false),
+      failedPhoto('nr-inside', 122, '2026-11-07T09:00:00Z', false),
+      failedPhoto('retryable-outside', 123, '2026-11-02T09:00:00Z', true),
+      photo('done', 124, '2026-11-07T09:00:00Z', 'done'),
+    ];
+    const batch = new Set(['nr-inside', 'done']);
+    // Without the batch the non-retryable failure is not counted at all.
+    expect(intakeActionableCounts(photos)).toEqual({ failed: 1, finding: 0 });
+    // With the batch: nr-inside counts, nr-outside still does not, retryable-outside counts.
+    expect(intakeActionableCounts(photos, batch)).toEqual({ failed: 2, finding: 0 });
+  });
 });
 
 describe('intake counts text', () => {
@@ -141,13 +230,14 @@ describe('intake counts text', () => {
 });
 
 describe('intake status line', () => {
-  it('shows the counts ahead of busy/found copy when something is failed or finding', () => {
+  it('shows the counts first, keeping the found result; busy shows counts only', () => {
+    // Round 2: counts no longer drop the result text — it is appended without the delete tail.
     expect(intakeStatusText(statusInput({ counts: { failed: 3, finding: 2 }, busy: true, found: 5, expanded: 4 })))
       .toBe('3 张没整理成功 · 2 张正在找题');
     expect(intakeStatusText(statusInput({ counts: { failed: 3, finding: 0 }, found: 5, expanded: 4 })))
-      .toBe('3 张没整理成功');
+      .toBe('3 张没整理成功 · 找到 5 道，已加入错题本');
     expect(intakeStatusText(statusInput({ counts: { failed: 0, finding: 2 }, found: 5, expanded: 4 })))
-      .toBe('2 张正在找题');
+      .toBe('2 张正在找题 · 找到 5 道，已加入错题本');
   });
 
   it('keeps today\'s texts when nothing is failed or finding', () => {
@@ -165,11 +255,48 @@ describe('intake status line', () => {
     expect(intakeStatusText(statusInput({ listReady: false, counts: { failed: 3, finding: 2 } }))).toBe('正在查找…');
   });
 
+  it('status precedence: uploading beats counts; counts+found combine; counts+busy stay counts only', () => {
+    // Uploading wins even with counts and a found result present.
+    expect(intakeStatusText(statusInput({ pendingUploads: 2, uploadsRemaining: 1, counts: { failed: 1, finding: 0 }, found: 3, expanded: 4 })))
+      .toBe('正在上传 · 还剩 1 张');
+    // Counts + found: the result is appended, without the 「不相关的可以删掉」 tail.
+    expect(intakeStatusText(statusInput({ counts: { failed: 1, finding: 0 }, found: 3, expanded: 4 })))
+      .toBe('1 张没整理成功 · 找到 3 道，已加入错题本');
+    // Counts + busy: only the counts, even with a found result (no 「AI 正在找题」 append).
+    expect(intakeStatusText(statusInput({ counts: { failed: 0, finding: 2 }, busy: true, found: 3, expanded: 4 })))
+      .toBe('2 张正在找题');
+  });
+
   it('uses the same counts for the day-filter page and keeps the day texts when zero', () => {
     expect(intakeStatusText(statusInput({ dayFilter: true, busy: true, dayTotal: 6, counts: { failed: 2, finding: 1 } })))
       .toBe('2 张没整理成功 · 1 张正在找题');
     expect(intakeStatusText(statusInput({ dayFilter: true, busy: false, dayTotal: 6 }))).toBe('这一天上传了 6 张');
     expect(intakeStatusText(statusInput({ dayFilter: true, busy: false, dayTotal: 0 }))).toBe('这一天没有上传的材料');
     expect(intakeStatusText(statusInput({ dayFilter: true, busy: true }))).toBe('AI 正在找题');
+  });
+});
+
+describe('intake extras numbering', () => {
+  it('numbers extras continuing after the batch, not with their global number', () => {
+    // Batch of 2 (numbers 11, 12) then two extras whose global numbers (91, 92) would
+    // interleave with the batch's 1..2. They must become 3 and 4 (batchCount + position).
+    const current = [
+      photo('batch-a', 11, '2026-11-07T09:00:00Z', 'done'),
+      photo('batch-b', 12, '2026-11-07T09:05:00Z', 'done'),
+      photo('extra-new', 91, '2026-11-06T09:00:00Z', 'failed'),
+      photo('extra-old', 92, '2026-11-05T09:00:00Z', 'failed'),
+    ];
+    const numbers = intakeExtraNumbers(current, 2);
+    expect(numbers.get('extra-new')).toBe(3);
+    expect(numbers.get('extra-old')).toBe(4);
+    // Batch photos are numbered by their render position, not in this map.
+    expect(numbers.has('batch-a')).toBe(false);
+    expect(numbers.has('batch-b')).toBe(false);
+    expect(numbers.size).toBe(2);
+  });
+
+  it('returns an empty map when there are no extras', () => {
+    const current = [photo('batch-only', 11, '2026-11-07T09:00:00Z', 'done')];
+    expect(intakeExtraNumbers(current, 1).size).toBe(0);
   });
 });

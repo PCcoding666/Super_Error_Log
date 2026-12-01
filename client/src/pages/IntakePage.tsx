@@ -7,7 +7,7 @@ import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, 
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionCountText, selectionTotals } from '../../../src/web/intakeSelection';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, orderCandidates, pageNote, processLabel, shouldPreselect } from '../lib/intakeVerdict';
-import { intakeActionableCounts, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
+import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
@@ -154,6 +154,8 @@ export function IntakePage(): ReactNode {
     ? { current: photos, earlier: [] as IntakePhoto[], batchCount: 0, extraIds: new Set<string>() }
     : partitionIntakePhotos(photos, uploadedIds, batchSize, listReady ? data?.groups ?? [] : []);
   const { current, earlier, batchCount, extraIds } = partition;
+  // Expanded extras keep numbering monotonic: they continue after the batch (batchCount + position).
+  const extraNumbers = intakeExtraNumbers(current, batchCount);
   const found = current.reduce((n, photo) => n + photo.questions.length, 0);
   const pendingUploads = uploads.filter(entry => !entry.photoId);
   const statusText = intakeStatusText({
@@ -162,7 +164,7 @@ export function IntakePage(): ReactNode {
     listReady,
     dayFilter: filter.enabled,
     busy,
-    counts: intakeActionableCounts(photos),
+    counts: intakeActionableCounts(photos, uploadedIds),
     found,
     expanded: current.length,
     dayTotal: data?.total ?? 0,
@@ -478,8 +480,11 @@ export function IntakePage(): ReactNode {
   };
 
   const renderPhoto = (photo: IntakePhoto, index: number): ReactNode => {
-    // Batch photos are numbered in capture order; expanded history keeps its registered number.
-    const shownNumber = filter.enabled || batchCount <= 1 || extraIds.has(photo.id) ? photo.number : index + 1;
+    // Batch photos are numbered in capture order; expanded extras continue after the batch
+    // (batchCount + position) so the headings stay monotonic. data-testid keeps photo.number.
+    const shownNumber = filter.enabled || batchCount <= 1
+      ? photo.number
+      : extraIds.has(photo.id) ? (extraNumbers.get(photo.id) ?? photo.number) : index + 1;
     const ordered = orderCandidates(photo.candidates);
     const displayed = ordered.filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id);
     const addable = new Set(ordered.filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
