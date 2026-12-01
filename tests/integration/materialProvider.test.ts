@@ -587,6 +587,23 @@ describe('grounded material provider protocol', () => {
     expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(1);
   });
 
+  it('merges each region\'s runs in region order even when later regions finish first', async () => {
+    // Default cap (4): all four regions are in flight together.
+    const keys = ['r0', 'r1', 'r2', 'r3'];
+    const f = await local((body, res) => {
+      const c = context(body);
+      const value = c.operation === 'locate'
+        ? { source: { ...source }, document, warnings: [], candidates: keys.map((key, i) => ({ ...candidate(key, 'question', i), number: String(i + 1) })) }
+        : response(body, keys.map((key, i) => candidate(key, 'question', i)));
+      // Region i answers with i * 10 + 1 completion tokens; later regions answer sooner.
+      const index = c.candidate ? keys.indexOf(c.candidate.key) : -1;
+      const reply = () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }], usage: { prompt_tokens: 10, completion_tokens: index < 0 ? 5 : index * 10 + 1 } })); };
+      if (index < 0) reply(); else setTimeout(reply, (keys.length - index) * 40);
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(result.runs.map(run => run.completionTokens)).toEqual([5, 1, 1, 11, 11, 21, 21, 31, 31]);
+  });
+
   it('stops checking recovered marks at the per-page limit and leaves the rest unchecked', async () => {
     const extra = MAX_RECOVERED_VERIFIES + 1;
     const f = await local((body, res) => {

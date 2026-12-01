@@ -514,11 +514,19 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         // Each region keeps its own fragment, warning, recovered marks and runs; they are merged in candidate
         // order below, so clustering, numbering and durable checkpoint keys never depend on completion timing.
         type RegionOutcome = { fragment: Fragment; warning: string | null; marks: RecoveredRegion[]; runs: StageRun[] };
+        // Each crop decodes and re-encodes the whole page; keep them one at a time (as the serial loop did)
+        // so concurrent regions do not multiply peak image memory. Only the model calls overlap.
+        let cropTail: Promise<unknown> = Promise.resolve();
+        const crop = (box: Box): Promise<Buffer> => {
+          const next = cropTail.then(() => cropPhoto(pageBytes, box));
+          cropTail = next.then(() => undefined, () => undefined);
+          return next;
+        };
         const outcomes = await mapWithLimit(located.candidates, materialRegionConcurrency(), signal, async (candidate): Promise<RegionOutcome> => {
           const marks: RecoveredRegion[] = []; const regionRuns: StageRun[] = [];
           let outcome: RegionOutcome;
           try {
-            const cropped = await cropPhoto(pageBytes, candidate.box);
+            const cropped = await crop(candidate.box);
             const regionId = regionKey(candidate);
             const readKey = scopedKeys ? `read:${pageSource.assetId}:${candidate.key}:${regionId}` : `read:${candidate.key}:${regionId}`;
             const read = await invoke('material_extract', readKey, 'read', { candidate, ...(candidate.role === 'teacher_mark' ? { markInstruction: READ_MARK_NOTE } : {}), ...(pageSubmission ? { submission: pageSubmission } : {}), schema: { candidateKey: candidate.key, text: 'verbatim visible content only', uncertainties: ['string'] } }, [cropped], fragmentSchema(value => readFragment(value, pageSource, candidate)), undefined, pageSource, undefined, regionRuns);
@@ -527,9 +535,11 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
             const verifyKey = scopedKeys ? `verify:${pageSource.assetId}:${candidate.key}:${regionId}` : `verify:${candidate.key}:${regionId}`;
             const checked = await invoke('material_verify', verifyKey, 'verify', { candidate, fragment: read, ...(pageSubmission ? { submission: pageSubmission } : {}),
               schema: { candidateKey: candidate.key, check: 'passed|low|failed', coverage: 'complete|incomplete|uncertain', textMatches: 'boolean', roleMatches: 'boolean', uncertainties: ['string'] },
-            }, [pageBytes], fragmentSchema(value => parseFragmentVerify(value, pageSource, candidate, read.uncertainties, regions => { marks.push(...regions); })), undefined, pageSource, undefined, regionRuns);
+            }, [pageBytes], fragmentSchema(value => parseFragmentVerify(value, pageSource, candidate, read.uncertainties, () => {})), undefined, pageSource, undefined, regionRuns);
             const { key: _key, ...region } = candidate;
             const fragment: Fragment = { ...pageSource, ...region, text: read.text, check: checked.check, uncertainties: [...read.uncertainties, ...checked.uncertainties] };
+            // Only the accepted verify result counts, so a resumed (checkpointed) region contributes each recovered mark
+            // exactly as often as a fresh one; clustering then sees the same reports either way.
             for (const recovered of checked.recovered ?? []) marks.push(recovered);
             Object.assign(preview.find(f => f.fragmentId === candidate.fragmentId)!, fragment);
             outcome = { fragment, warning: null, marks, runs: regionRuns };
