@@ -7,6 +7,8 @@
 3. 合并提交再跑一遍 CI。全部必需任务通过后，`production / release` 自动发布到 https://study.pccoding666.com/s/ 。通常检查约 4 分钟，发布约 1–3 分钟，以 Actions 实际记录为准。
 4. Actions 摘要显示上线提交和版本。失败时查看失败任务；启动检查失败会自动恢复旧版本。GitHub 的失败通知沿用你的账户通知设置。
 
+上线版本也可以公开核对：`GET https://study.pccoding666.com/s/version` 无需登录，返回当前发布包 `deploy/ci-release.json` 里的 `commit`、`run`、`createdAt` 三个字段（发布包缺失或字段非法时为 null）。
+
 普通 PR 不使用生产密钥。`main` 是唯一默认、开发汇总与发布分支；旧集成分支已退役。合并后删除任务分支，历史仍保留在 PR 和 Git 提交中。详见 [分支说明](../../docs/BRANCHES.md)。
 
 产品说明页是 `https://study.pccoding666.com/help/`，和学生学习页同一个进程、同一次发布。自动发布不改 Caddy。study 站点已经把这个路径反代到应用，不需要新 DNS。`help.pccoding666.com` 子域名暂不使用。见 [部署手册](../README.md)「产品说明页」。
