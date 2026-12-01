@@ -21,17 +21,26 @@ export interface ReleaseVersion {
   createdAt: string | null;
 }
 
-/** <module dir>/../../deploy/ci-release.json — the release root in both built and tsx layouts. */
+/**
+ * <module dir>/../../deploy/ci-release.json — the release root in both layouts:
+ * dist/studentHost/releaseManifest.js in a release archive, src/studentHost/releaseManifest.ts
+ * under tsx. Pure: no filesystem access, so tests can assert exact paths for either layout.
+ */
+export function releaseManifestPathFor(moduleUrl: string | URL): string {
+  return fileURLToPath(new URL('../../deploy/ci-release.json', moduleUrl));
+}
+
+/** The manifest resolved relative to this module — never to process.cwd(). */
 export function defaultReleaseManifestPath(): string {
-  return fileURLToPath(new URL('../../deploy/ci-release.json', import.meta.url));
+  return releaseManifestPathFor(import.meta.url);
 }
 
 /** A full lowercase git SHA-1, as written by the deploy workflow. */
 const COMMIT_SHAPE = /^[0-9a-f]{40}$/;
 /** Actions run identity: <run_id>-<run_attempt>. */
 const RUN_SHAPE = /^\d+-\d+$/;
-/** ISO timestamps are ~24 characters; cap well above that but far below anything abusive. */
-const CREATED_AT_MAX_LENGTH = 64;
+/** Exactly what CI writes: new Date().toISOString() (see .github/workflows/deploy.yml). */
+const CREATED_AT_SHAPE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
 /**
  * Read and validate the manifest once. Only the three known fields are ever returned,
@@ -51,8 +60,6 @@ export function readReleaseVersion(file: string): ReleaseVersion {
   const record = parsed as Record<string, unknown>;
   const commit = typeof record.commit === 'string' && COMMIT_SHAPE.test(record.commit) ? record.commit : null;
   const run = typeof record.run === 'string' && RUN_SHAPE.test(record.run) ? record.run : null;
-  const createdAt = typeof record.createdAt === 'string' && record.createdAt.length > 0 && record.createdAt.length <= CREATED_AT_MAX_LENGTH
-    ? record.createdAt
-    : null;
+  const createdAt = typeof record.createdAt === 'string' && CREATED_AT_SHAPE.test(record.createdAt) ? record.createdAt : null;
   return { commit, run, createdAt };
 }

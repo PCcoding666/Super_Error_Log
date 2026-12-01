@@ -57,8 +57,8 @@
 你没有服务器 SSH 权限，也不需要：以下核对全部用 Actions 运行记录和公开 HTTPS 接口完成（发布说明见 `deploy/ci/README.md`）。
 
 1. 看这次 Actions 运行：`server`（typecheck、build、vitest、playwright）和 `production / release` 两个任务的结果。`production / release` 的任务日志会逐条打印服务器发布阶段（`Production: preparing`、`waiting_for_idle`、……，最后 `succeeded` 或 `failed`），据此判断发布走到了哪一步、是否成功；失败时日志还会给出回退（rollback）结果。
-2. 确认线上版本：`GET https://study.pccoding666.com/s/version`（公开、无需登录）返回当前发布包的 `commit`、`run`、`createdAt`。`commit` 必须等于通知里的 `sha`，`run` 应为 `<run_id>-<run_attempt>`；对不上就说明线上跑的不是这次发布。三个字段为 null 时（服务器没有发布清单或清单非法）无法确认版本，如实写「不确定」。
-3. 公开页冒烟检查：登录页 `/s/` 正常打开、静态资源（JS/CSS）可访问、匿名访问学生接口被拒绝（跳登录页或 401）。发布后 30 分钟内再复查一次 `/s/version` 与公开页，只记失败次数。更深的健康数据（网关访问日志 5xx 条数、error 日志条数、各学生 `ai-usage.db` 的模型调用失败与 `parse_status = rejected` 比例）在服务器日志里，你读不到；维护者没有提供时写「不确定」，不要猜。
+2. 确认线上版本：`GET https://study.pccoding666.com/s/version`（公开、无需登录）返回当前发布包的 `commit`、`run`、`createdAt`。`commit` 必须等于通知里的 `sha`，`run` 应为 `<run_id>-<run_attempt>`；对不上就说明线上跑的不是这次发布。三个字段为 null 时（服务器没有发布清单或清单非法）无法确认版本，如实写「不确定」。例外：发布日志显示 `Skipped: a newer integration commit will run CI and deploy.`（`main` 已有更新的提交，`deploy/ci/publish.sh` 未发布就成功退出，日志里没有任何 `Production:` 阶段行）时，本次运行被取代：写「本次运行被更新的提交取代，未发布」，不算版本不一致，也不算发布失败；此时 `/s/version` 显示更新的提交是正常的。
+3. 公开页冒烟检查：登录页 `/s/` 正常打开、静态资源（JS/CSS）可访问、匿名访问学生接口被拒绝（跳登录页或 401）。发布后 30 分钟内再复查一次 `/s/version` 与公开页，这一次复查只记通过或失败。更深的健康数据（网关访问日志 5xx 条数、error 日志条数、各学生 `ai-usage.db` 的模型调用失败与 `parse_status = rejected` 比例）在服务器日志里，你读不到；维护者没有提供时写「不确定」，不要猜。
 4. 在合并的 PR 下发一条评论；如果 PR 关联了 issue，也在 issue 下发一条：
 
 ```
@@ -66,10 +66,10 @@
 ## 发布跟进（Grok Bot）
 
 **结论**：发布成功且健康 / 发布成功但有异常 / 发布失败
-- 版本：`ci-<run_id>-<run_attempt>`（提交 `<sha 前 7 位>`），上一版 `<previous，拿不到写「不确定」>`
+- 版本：`ci-<run_id>-<run_attempt>`（提交 `<sha 前 7 位>`）
 - Actions：server ✅/❌，production / release ✅/❌（附 run 链接）
 - 服务器（Actions 发布日志 + 公开接口，无需 SSH）：阶段 `<最后阶段>` ✅/❌，`/s/version` commit 与 sha 一致 ✅/❌，冒烟检查 ✅/❌
-- 30 分钟健康：公开复查（/s/version 与公开页）失败 前 X / 后 Y；网关 5xx、error 日志、模型调用失败与输出被拒比例由维护者提供，拿不到写「不确定」
+- 30 分钟健康：公开复查（/s/version 与公开页）通过 / 失败；网关 5xx、error 日志、模型调用失败与输出被拒比例由维护者提供，拿不到写「不确定」
 - 需要处理的事（如果有）：……
 ```
 

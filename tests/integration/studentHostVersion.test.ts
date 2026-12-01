@@ -2,9 +2,9 @@
  * Public read-only release identity: GET /s/version (issue #195).
  * Real gateway over real HTTP; no student worker is ever started by these tests.
  * Covers: exact three validated fields, missing/malformed manifest -> nulls without crashing,
- * no session needed, no-store + JSON, GET/HEAD only (other methods fall through), startup-only
- * read, manifest resolved relative to the built app instead of the working directory, and
- * zero worker contact (anonymous and logged-in).
+ * no session needed, no-store + JSON, GET/HEAD only (other methods and subpaths fall through),
+ * startup-only read, exact manifest paths for the built and tsx layouts (never the working
+ * directory), and zero worker contact (anonymous and logged-in).
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StudentRegistry } from '../../src/studentHost/registry.js';
+import { defaultReleaseManifestPath, releaseManifestPathFor } from '../../src/studentHost/releaseManifest.js';
 import { createStudentHostGateway, SESSION_COOKIE, type StudentHostGateway } from '../../src/studentHost/router.js';
 import { StudentWorkerPool } from '../../src/studentHost/workers.js';
 import { RateLimiter } from '../../src/mobile/rateLimit.js';
@@ -136,6 +137,11 @@ describe('GET /s/version (public release identity)', () => {
       { field: 'run', value: 123 },
       { field: 'createdAt', value: 1763627400000 },
       { field: 'createdAt', value: '' },
+      { field: 'createdAt', value: 'garbage' }, // short, but not an ISO timestamp
+      { field: 'createdAt', value: '2026-12-01' }, // date only
+      { field: 'createdAt', value: '2026-12-01T08:30:00Z' }, // no milliseconds
+      { field: 'createdAt', value: '2026-12-01T08:30:00.000+08:00' }, // offset instead of Z
+      { field: 'createdAt', value: '2026-12-01 08:30:00.000Z' }, // space instead of T
       { field: 'createdAt', value: 'x'.repeat(65) },
     ];
     for (const { field, value } of cases) {
@@ -152,6 +158,14 @@ describe('GET /s/version (public release identity)', () => {
     // A missing field is null too.
     const env = await hostWithManifest({ commit: VALID.commit, run: VALID.run });
     expect(await (await get(env.base, '/s/version')).json()).toEqual({ ...VALID, createdAt: null });
+  });
+
+  it('createdAt keeps exactly the new Date().toISOString() shape CI writes', async () => {
+    const stamp = new Date().toISOString();
+    const env = await hostWithManifest({ ...VALID, createdAt: stamp });
+    const response = await get(env.base, '/s/version');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ...VALID, createdAt: stamp });
   });
 
   it('reads the manifest once at startup: later file changes are not served', async () => {
@@ -178,7 +192,7 @@ describe('GET /s/version (public release identity)', () => {
       expected = {
         commit: typeof raw.commit === 'string' && /^[0-9a-f]{40}$/.test(raw.commit) ? raw.commit : null,
         run: typeof raw.run === 'string' && /^\d+-\d+$/.test(raw.run) ? raw.run : null,
-        createdAt: typeof raw.createdAt === 'string' && raw.createdAt.length > 0 && raw.createdAt.length <= 64 ? raw.createdAt : null,
+        createdAt: typeof raw.createdAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(raw.createdAt) ? raw.createdAt : null,
       };
     }
     const previousCwd = process.cwd();
@@ -223,6 +237,20 @@ describe('GET /s/version (public release identity)', () => {
     expect(putBody).not.toHaveProperty('commit');
   });
 
+  it('subpaths under /s/version fall through to the gateway login page, never the version JSON', async () => {
+    const env = await hostWithManifest(VALID);
+    for (const subpath of ['/s/version/extra', '/s/version/x/y']) {
+      const response = await get(env.base, subpath);
+      // Anonymous GET elsewhere under /s/ renders the HTML login page; the version route must not match.
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type') ?? '').toContain('text/html');
+      const text = await response.text();
+      expect(text).not.toContain(VALID.commit);
+      expect(text).not.toContain(VALID.run);
+      expect(text).not.toContain('"createdAt"');
+    }
+  });
+
   it('never starts or contacts a student worker, anonymous or logged in', async () => {
     const env = await hostWithManifest(VALID);
     const ensure = vi.spyOn(env.pool, 'ensure');
@@ -248,5 +276,25 @@ describe('GET /s/version (public release identity)', () => {
     expect(env.pool.size).toBe(0);
     expect(env.pool.isRunning(studentId)).toBe(false);
     expect(fs.existsSync(path.join(env.registry.studentDir(studentId), 'app.db'))).toBe(false);
+  });
+});
+
+describe('release manifest path resolution (pure, exact paths)', () => {
+  // These assertions do not depend on any manifest existing: they pin the resolution rule itself,
+  // for both the built release layout and the tsx source layout, so a wrong relative depth fails.
+  it('built layout: dist/studentHost/releaseManifest.js resolves to <release root>/deploy/ci-release.json', () => {
+    expect(releaseManifestPathFor('file:///opt/release/dist/studentHost/releaseManifest.js'))
+      .toBe('/opt/release/deploy/ci-release.json');
+  });
+
+  it('tsx layout: src/studentHost/releaseManifest.ts resolves to <repo root>/deploy/ci-release.json', () => {
+    expect(releaseManifestPathFor(new URL('file:///opt/repo/src/studentHost/releaseManifest.ts')))
+      .toBe('/opt/repo/deploy/ci-release.json');
+  });
+
+  it('defaultReleaseManifestPath() is <repo root>/deploy/ci-release.json, whether or not the file exists', () => {
+    // This test file lives at <repo root>/tests/integration/, two levels below the root.
+    const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+    expect(defaultReleaseManifestPath()).toBe(path.resolve(repoRoot, 'deploy/ci-release.json'));
   });
 });
