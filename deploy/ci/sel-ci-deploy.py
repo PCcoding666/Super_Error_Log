@@ -141,6 +141,21 @@ def read_status(job):
     return json.loads((job / 'status.json').read_text())
 
 
+def query_status(job):
+    """SSH `status <run>`: a receive aborted after mkdir leaves a dir without status.json.
+
+    Report it instead of raising, so publish.sh does not poll a dead run for 1050 s:
+    young dirs (by mtime) are still receiving, older ones failed without a rollback.
+    A run with no job directory keeps the original error behaviour.
+    """
+    if job.is_dir() and not job.is_symlink() and not (job / 'status.json').exists():
+        if time.time() - job.stat().st_mtime < RECEIVE_TIMEOUT_SECONDS + 30:
+            return {'run': job.name, 'phase': 'receiving'}
+        return {'run': job.name, 'phase': 'failed', 'rollback': 'not_needed',
+                'reason': 'Archive was not fully received'}
+    return read_status(job)
+
+
 def state(job, phase, **kwargs):
     value = read_status(job)
     value.update(kwargs)
@@ -258,7 +273,9 @@ def check_migrations(release, previous):
             raise ValueError('Database migration code changed; manual release required')
 
 
-def healthy(deadline=None, expected=None):
+def healthy(deadline=None, expected=None, problems=None):
+    """Boolean health probe. `problems` optionally records the last /s/version problem
+    (commit/run values only, never response bodies) so wait_healthy can diagnose it."""
     try:
         if deadline is None:
             deadline = time.monotonic() + 20
@@ -286,14 +303,29 @@ def healthy(deadline=None, expected=None):
                 return False
         if expected is not None:
             # The switched release must report its own commit/run; 404, nulls and bad JSON are unhealthy.
-            body = subprocess.check_output(cmd + ['--fail', PUBLIC + '/s/version'], timeout=remaining())
+            try:
+                body = subprocess.check_output(cmd + ['--fail', PUBLIC + '/s/version'], timeout=remaining())
+            except subprocess.SubprocessError:
+                if problems is not None:
+                    problems['version'] = 'request failed'
+                return False
             try:
                 version = json.loads(body)
             except ValueError:
-                return False
+                version = None
             if not isinstance(version, dict):
+                if problems is not None:
+                    problems['version'] = 'invalid JSON'
                 return False
             if version.get('commit') != expected['commit'] or version.get('run') != expected['run']:
+                if problems is not None:
+                    # Only commit/run values; never response bodies or student content.
+                    details = []
+                    if version.get('run') != expected['run']:
+                        details.append('expected run %s, got %s' % (expected['run'], version.get('run')))
+                    if version.get('commit') != expected['commit']:
+                        details.append('expected commit %s, got %s' % (expected['commit'], version.get('commit')))
+                    problems['version'] = '; '.join(details)
                 return False
         return True
     except (subprocess.SubprocessError, OSError):
@@ -302,12 +334,15 @@ def healthy(deadline=None, expected=None):
 
 def wait_healthy(expected=None):
     deadline = time.monotonic() + 45
+    problems = {}
     while time.monotonic() < deadline:
-        if healthy(deadline, expected):
+        if healthy(deadline, expected, problems):
             time.sleep(min(2, max(0, deadline - time.monotonic())))
-            if healthy(deadline, expected):
+            if healthy(deadline, expected, problems):
                 return
         time.sleep(3)
+    if 'version' in problems:
+        raise RuntimeError('Health checks failed (version: %s)' % problems['version'])
     raise RuntimeError('Health checks failed')
 
 
@@ -456,7 +491,7 @@ def main():
     command = sys.argv[1]
     match = re.fullmatch(r'status (' + RUN + ')', command)
     if match:
-        print(json.dumps(read_status(STATE / match[1])))
+        print(json.dumps(query_status(STATE / match[1])))
         return
     match = re.fullmatch(r'submit ([0-9a-f]{40}) ([0-9a-f]{64}) (' + RUN + ')', command)
     if not match:

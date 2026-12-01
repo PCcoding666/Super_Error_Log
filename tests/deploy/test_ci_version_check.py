@@ -208,7 +208,9 @@ class TimeoutConsistencyChecks(unittest.TestCase):
     def test_submit_timeout_exceeds_receive_timeout(self):
         self.assertEqual(deploy.RECEIVE_TIMEOUT_SECONDS, 300)
         publish = PUBLISH.read_text()
-        match = re.search(r'timeout\s+(\d+)\s+ssh[^\n]*\bsubmit\b', publish)
+        # Anchor to the real `if ! timeout … ssh … submit` command line: a comment
+        # mentioning some other timeout must not be able to satisfy this check.
+        match = re.search(r'^if ! timeout\s+(\d+)\s+ssh\b[^\n]*\bsubmit\b', publish, re.M)
         self.assertIsNotNone(match)
         self.assertGreater(int(match.group(1)), deploy.RECEIVE_TIMEOUT_SECONDS)
 
