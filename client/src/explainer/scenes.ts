@@ -26,6 +26,11 @@ const CHAPTER_LABELS: Record<ExplainerScene['type'], string> = {
 };
 const ACCENT = '#ff7a1a';
 
+/** at 指向的那一句开始的时刻（找不到那一句时退回 at 的时刻）。 */
+function lineStart(tl: Timeline, at: { line: string; word?: string }): number {
+  return Math.min(atTime(tl, at), tl.byId[at.line]?.start ?? Infinity);
+}
+
 export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timeline): Engine {
   const engine = createEngine();
   root.textContent = '';
@@ -171,7 +176,8 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
         if (row.tex !== undefined) appendFormula(r, row.tex, true);
         if (row.text !== undefined) appendRichText(r, row.text);
         solve.appendChild(r);
-        engine.show(r, atTime(tl, row.at), { y: 24 });
+        // 推导行在它那一句开口时出现（和字幕同步），不等念到句中的词，免得卡片空着。
+        engine.show(r, lineStart(tl, row.at), { y: 24 });
       });
       if (scene.result) {
         const answer = el('div', 'answer');
@@ -196,10 +202,12 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
         appendRichText(reason, item.reason);
         block.append(chip, verdict, reason);
         s.appendChild(block);
+        // 选项条在那一句开口时出现；对错章和理由落在关键词上。
         const t = atTime(tl, item.at);
-        engine.show(chip, t, { y: 20 });
-        engine.stamp(verdict, t + 0.1, { rot: -8 });
-        engine.show(reason, t + 0.25, { y: 10 });
+        const shown = lineStart(tl, item.at);
+        engine.show(chip, shown, { y: 20 });
+        engine.stamp(verdict, Math.max(t, shown + 0.3), { rot: -8 });
+        engine.show(reason, Math.max(t, shown + 0.3) + 0.15, { y: 10 });
       }
     } else if (scene.type === 'traps') {
       const s = sceneEl(t0, t1, 'mid');
