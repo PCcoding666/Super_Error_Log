@@ -16,12 +16,12 @@ describe('display image urls', () => {
   it('keeps a size on the review image and drops it for the original', () => {
     expect(withDisplaySize('/s/materials/fragments/mfr_a/crop?revision=1&s=list&v=abc', 'big'))
       .toBe('/s/materials/fragments/mfr_a/crop?revision=1&s=big&v=abc');
-    expect(originalImageUrl('/s/materials/assets/mas_a/image?v=abc&s=big')).toBe('/s/materials/assets/mas_a/image');
+    expect(originalImageUrl(assetImageUrl('mas_a', 'abc', 'big'))).toBe('/s/materials/assets/mas_a/image');
     expect(withDisplaySize(null, 'big')).toBeNull();
   });
 
   it('addresses page and crop derivatives with a hash and a size', () => {
-    expect(assetImageUrl('mas_a', fragment.sourceHash, 'thumb')).toBe(`/s/materials/assets/mas_a/image?v=${fragment.sourceHash}&s=thumb`);
+    expect(assetImageUrl('mas_a', fragment.sourceHash, 'thumb')).toBe(`/s/materials/assets/mas_a/image?v=${fragment.sourceHash}&s=thumb&d=2`);
     expect(assetImageUrl('mas_a', fragment.sourceHash, null)).toBe('/s/materials/assets/mas_a/image');
     const crop = fragmentCropUrl(fragment, 'big');
     expect(crop).toContain('/s/materials/fragments/mfr_a/crop?');

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AI_RAW_FILE, DEFAULT_AI_RAW_RETENTION_DAYS, listAiRaw, markAiRawParse, openRawReader, purgeAiRawDir, rawRetentionDays, recordAiRaw, startAiRawSweep, type AiRawEntry } from '../../src/observability/aiRaw.js';
+import { replayRecord, summarizeReplay } from '../../src/observability/aiReplay.js';
 import { networkErrorCause } from '../../src/ai/chatClient.js';
 import { hasParseColumns, recordAiParse, recordAiUsage, safeParseCode, usageParseSummary, type AiUsageRecord } from '../../src/observability/aiUsage.js';
 
@@ -39,6 +40,35 @@ describe('ai-raw.db: raw model exchanges in the student directory', () => {
     expect(rows[0]!.request).toEqual(one.request);
     expect(rows[0]!.responseRaw).toBe(one.responseRaw);
     expect(rows[0]!.parseStatus).toBeNull();
+  });
+
+  it('reads archived traces without migrating a read-only database', () => {
+    const call = entry();
+    recordAiRaw(call, dir);
+    const writer = new DatabaseSync(path.join(dir, AI_RAW_FILE));
+    writer.exec('ALTER TABLE ai_raw DROP COLUMN error_cause');
+    writer.close();
+    const reader = openRawReader(dir)!;
+    try {
+      expect(listAiRaw(reader)[0]).toMatchObject({ id: call.id, errorCause: null });
+      expect(reader.prepare("SELECT name FROM pragma_table_info('ai_raw') WHERE name='error_cause'").get()).toBeUndefined();
+    } finally { reader.close(); }
+  });
+
+  it('distinguishes truncated storage and provider errors from rejected model output on replay', () => {
+    const long = entry({ responseRaw: JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify('x'.repeat(520_000)) } }] }) });
+    const unavailable = entry({ httpStatus: 503, errorCode: 'provider_error', responseRaw: '<html>Unavailable</html>' });
+    const malformed = entry({ responseRaw: '{}', errorCode: 'invalid_json' });
+    for (const call of [long, unavailable, malformed]) recordAiRaw(call, dir);
+    markAiRawParse(long.id, 'ok', null, null, dir);
+    const reader = openRawReader(dir)!;
+    try {
+      const outcomes = listAiRaw(reader).map(replayRecord);
+      expect(outcomes.find(row => row.id === long.id)).toMatchObject({ now: 'no_output', code: 'response_truncated' });
+      expect(outcomes.find(row => row.id === unavailable.id)).toMatchObject({ now: 'no_output', code: 'provider_error' });
+      expect(outcomes.find(row => row.id === malformed.id)).toMatchObject({ now: 'rejected', code: 'invalid_json' });
+      expect(summarizeReplay(outcomes)[0]).toMatchObject({ noOutput: 2, rejected: 1, nowRejected: 0 });
+    } finally { reader.close(); }
   });
 
   it('marks an unparseable body as rejected and records a validator verdict with its site', () => {

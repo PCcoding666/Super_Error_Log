@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
-import sharp from 'sharp';
 import path from 'node:path';
 import { newId } from '../db/connection.js';
 import { normalizePhoto } from '../media/images.js';
@@ -94,8 +93,7 @@ export class MaterialUploads {
       let big: Buffer;
       try {
         const decode = async () => {
-          const jpeg = await normalizePhoto(input.bytes);
-          const page = await sharp(jpeg).resize({ width: 4096, height: 4096, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
+          const page = await normalizePhoto(input.bytes, 4096);
           return { page, thumb: await renderDisplayJpeg(page, 'thumb'), big: await renderDisplayJpeg(page, 'big') };
         };
         const rendered = this.admission ? await this.admission.withImage(decode) : await decode();

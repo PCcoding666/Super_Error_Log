@@ -60,6 +60,9 @@ class DeploymentChecks(unittest.TestCase):
             calls.append(args)
             if failure:
                 failure(args)
+            if args[0] == '/usr/bin/tar' and str(self.backups / '123-1/files.tar') in args:
+                with tarfile.open(str(self.backups / '123-1/files.tar'), 'w') as tar:
+                    tar.add(self.old, arcname='data', recursive=False)
         with patch.object(deploy, 'run', side_effect=command), \
                 patch.object(deploy, 'busy', return_value=0), \
                 patch.object(deploy, 'healthy', return_value=True), \

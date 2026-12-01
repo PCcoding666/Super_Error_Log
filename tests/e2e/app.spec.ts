@@ -108,6 +108,10 @@ test('网格与列表切换、选择移除并撤销、搜索与章节筛选', as
   await page.getByTestId('discard-selected').click();
   await page.locator('ion-action-sheet').getByRole('button', { name: '移除', exact: true }).click();
   await expect(page.getByTestId('item-card')).toHaveCount(3);
+  // A failed restore opens a new undo prompt while the first toast is closing.
+  await page.route('**/s/api/items/*/restore', route => route.abort(), { times: 1 });
+  await page.getByRole('button', { name: '撤销' }).click();
+  await expect(page.getByText('1 道题没能恢复，可以再试一次。')).toBeVisible();
   await page.getByRole('button', { name: '撤销' }).click();
   await expect(page.getByTestId('item-card')).toHaveCount(4);
   // 搜索只留二次函数。

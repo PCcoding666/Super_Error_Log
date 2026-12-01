@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /** Export real SSR pages from two checkouts without starting either application. */
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, copyFile, writeFile, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, copyFile, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { resolve, join, dirname, relative, isAbsolute } from 'node:path';
+import { resolve, join, dirname, basename, relative, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { cards, FIXTURE_DATE, FIXTURE_WEEK, items, photo, photoSvg, questionSvg, SCENARIOS } from './fixtures.js';
@@ -20,14 +20,25 @@ for (let i = 0; i < args.length; i += 2) {
   if (!key || !['--before', '--after', '--out'].includes(key) || !value || value.startsWith('--')) throw new Error('Expected --before PATH --after PATH --out PATH. Use --help.');
   options[key] = resolve(value);
 }
-const before = options['--before'], after = options['--after'], output = options['--out'];
-if (!before || !after || !output) throw new Error('All three paths are required. Use --help.');
+// Destination directories need not exist yet. Resolve their existing ancestors so the
+// output guard sees the same paths as the exporter, even through /tmp or a symlink.
+async function canonicalOutput(dir: string): Promise<string> {
+  try { return await realpath(dir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return join(await canonicalOutput(dirname(dir)), basename(dir));
+  }
+}
+const beforePath = options['--before'], afterPath = options['--after'], outputPath = options['--out'];
+if (!beforePath || !afterPath || !outputPath) throw new Error('All three paths are required. Use --help.');
+// tsx matches the checkout tsconfig against canonical module paths (e.g. /private/tmp on macOS).
+const [before, after, output] = await Promise.all([realpath(beforePath), realpath(afterPath), canonicalOutput(outputPath)]);
 if (before === after) throw new Error('Use independent before and after checkouts.');
 for (const source of [before, after]) {
   await stat(join(source, 'src/web/views/layout.tsx'));
   // Output inside a checkout is allowed only in its ignored dist directory.
   const local = relative(source, output);
-  if (!local || !local.startsWith('..') && !isAbsolute(local) && local.split('/')[0] !== 'dist') throw new Error('Output must be outside source checkouts, or inside their ignored dist/ directory.');
+  if (!local || local.split('/')[0] !== '..' && !isAbsolute(local) && local.split('/')[0] !== 'dist') throw new Error('Output must be outside source checkouts, or inside their ignored dist/ directory.');
 }
 const git = (source: string, ...command: string[]) => execFileSync('git', ['-C', source, ...command], { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 }).trim();
 function provenance(source: string) {

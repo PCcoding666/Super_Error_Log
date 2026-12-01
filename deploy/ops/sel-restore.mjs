@@ -14,24 +14,35 @@
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULTS, env, hasTable, integrity, isMain, log, openReadOnly, parseArgs, readJson, sha256File, walk } from './lib.mjs';
+import { DEFAULTS, SQLITE_NAME, SQLITE_SIDECAR, env, hasTable, integrity, isMain, log, openReadOnly, parseArgs, readJson, sha256File, walk } from './lib.mjs';
 
-export function verifySnapshot(from) {
+function inspectSnapshot(from) {
   const manifest = readJson(path.join(from, 'manifest.json'));
   if (!manifest || manifest.ok !== true || !Array.isArray(manifest.databases)) throw new Error('快照缺少有效的 manifest.json（或那次备份没有成功）');
   const problems = [];
+  const dbDir = path.join(from, 'db');
+  const databasePaths = new Set(fs.existsSync(dbDir) ? walk(dbDir) : []);
   for (const entry of manifest.databases) {
-    const file = path.join(from, 'db', entry.path);
-    if (!fs.existsSync(file)) { problems.push(`${entry.path}: 缺失`); continue; }
-    if (entry.sha256 && sha256File(file) !== entry.sha256) problems.push(`${entry.path}: 校验和不一致`);
+    const file = path.join(dbDir, entry.path);
+    if (!databasePaths.delete(entry.path)) { problems.push(`${entry.path}: 缺失`); continue; }
+    if (!/^[a-f0-9]{64}$/.test(entry.sha256) || sha256File(file) !== entry.sha256) problems.push(`${entry.path}: 校验和不一致`);
   }
+  if (databasePaths.size) problems.push('数据库目录包含清单以外的文件');
+  const filesDir = path.join(from, 'files');
+  const files = fs.existsSync(filesDir) ? walk(filesDir) : [];
+  if (files.some(rel => SQLITE_NAME.test(rel) || SQLITE_SIDECAR.test(rel))) problems.push('普通文件目录含未校验的数据库或日志');
+  if (files.length !== manifest.files) problems.push(`普通文件数量：清单 ${manifest.files}，实有 ${files.length}`);
   if (problems.length) throw new Error(`快照不完整：${problems.slice(0, 5).join('；')}`);
-  return manifest;
+  return { manifest, files };
 }
 
-function copyTree(fromRoot, toRoot) {
+export function verifySnapshot(from) {
+  return inspectSnapshot(from).manifest;
+}
+
+function copyTree(fromRoot, toRoot, paths) {
   let count = 0;
-  for (const rel of walk(fromRoot)) {
+  for (const rel of paths) {
     const target = path.join(toRoot, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     fs.copyFileSync(path.join(fromRoot, rel), target); // 复制而不是硬链接：恢复后的文件不能和备份共用 inode
@@ -56,7 +67,7 @@ export function restore({ from, target, live = false, confirmStopped = false, dr
   const started = Date.now();
   if (!from || !target) throw new Error('需要 --from <快照目录> 和 --target <恢复到哪里>');
   from = path.resolve(from); target = path.resolve(target);
-  const manifest = verifySnapshot(from);
+  const { manifest, files: snapshotFiles } = inspectSnapshot(from);
   const exists = fs.existsSync(target) && fs.readdirSync(target).length > 0;
   let movedAside = null;
   if (exists && !live) throw new Error(`目标目录不是空的：${target}。演练请用新的空目录；真恢复要加 --live --confirm-service-stopped`);
@@ -78,8 +89,8 @@ export function restore({ from, target, live = false, confirmStopped = false, dr
     fs.renameSync(target, movedAside);
   }
   fs.mkdirSync(target, { recursive: true, mode: 0o700 });
-  const files = fs.existsSync(path.join(from, 'files')) ? copyTree(path.join(from, 'files'), target) : 0;
-  const databases = copyTree(path.join(from, 'db'), target);
+  const files = copyTree(path.join(from, 'files'), target, snapshotFiles);
+  const databases = copyTree(path.join(from, 'db'), target, manifest.databases.map(entry => entry.path));
   const checks = [];
   let errorItems = 0;
   for (const entry of manifest.databases) {
@@ -103,9 +114,11 @@ export function restore({ from, target, live = false, confirmStopped = false, dr
   return summary;
 }
 
-function defaultServiceActive() {
-  const result = spawnSync('/usr/bin/systemctl', ['is-active', '--quiet', 'super-error-log']);
-  return result.status === 0;
+export function defaultServiceActive(run = spawnSync) {
+  const result = run('/usr/bin/systemctl', ['is-active', 'super-error-log'], { encoding: 'utf8' });
+  if (result.status === 0) return true;
+  if (result.status === 3 && ['inactive', 'failed'].includes(result.stdout?.trim())) return false;
+  throw new Error('无法确认 super-error-log 已经停止');
 }
 
 if (isMain(import.meta.url)) {

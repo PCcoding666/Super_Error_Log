@@ -41,6 +41,7 @@ import { INVITATION_WARN_MS, RegistryError, StudentRegistry, resolveStudentHostD
 import { AttemptGuard, codeKey, LOGIN_LIMITS, RECOVERY_LIMITS, REGISTRATION_LIMITS, registrationKey } from './attemptGuard.js';
 import { isInAppBrowserAgent } from '../web/inAppBrowser.js';
 import { StudentWorkerPool, WorkerStartError } from './workers.js';
+import { defaultReleaseManifestPath, readReleaseVersion } from './releaseManifest.js';
 import { registerStaticAssets } from '../web/staticAssets.js';
 import { COOKIE, clearCookie, readCookies, setCookie } from '../web/session.js';
 import { TRAIL_COOKIE } from '../web/trail.js';
@@ -210,6 +211,12 @@ export interface StudentHostGatewayOptions {
    * 只放慢错误尝试，不挡任何人（全站预算不能变成全站锁）。
    */
   failureDelayMs?: number;
+  /**
+   * Test injection: path of the release manifest behind GET /s/version. Defaults to
+   * deploy/ci-release.json resolved relative to the built app (see releaseManifest.ts),
+   * never to the working directory. Read once at startup; missing/invalid means nulls.
+   */
+  releaseManifestPath?: string;
 }
 
 /**
@@ -266,6 +273,8 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
   const now = options.now ?? ((): Date => new Date());
   const failureDelayMs = Math.max(0, options.failureDelayMs ?? 500);
   const slowDown = (): Promise<void> => failureDelayMs > 0 ? new Promise(resolve => setTimeout(resolve, failureDelayMs)) : Promise.resolve();
+  // Public release identity (issue #195): read once at startup, before any request can arrive.
+  const releaseVersion = readReleaseVersion(options.releaseManifestPath ?? defaultReleaseManifestPath());
   let built: Router | null = null;
   /** Students turned away by the worker cap and still retrying (counts only, memory only). */
   const capacityWaitlist = new CapacityWaitlist();
@@ -329,6 +338,13 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
 
     // ---------- 公开资源（无学生数据；与 worker 同一份静态壳） ----------
     registerStaticAssets(r);
+    // ---------- Public release identity (issue #195): GET/HEAD only, no session, never touches a worker ----------
+    // Registered before the session gate so anonymous release-following bots can read it.
+    // Other methods fall through to the existing gateway behaviour (no new write surface).
+    r.get('/version', (_request, response) => {
+      response.setHeader('cache-control', 'no-store');
+      response.json(releaseVersion);
+    });
     // 带码的登录链接也可以写成 /s/login?code=…：只保留合法形状的码，统一跳到登录页。GET 永不兑换。
     r.get('/login', (request, response) => {
       const prefill = prefillCodeFromQuery(request.query[CODE_QUERY_PARAM]);

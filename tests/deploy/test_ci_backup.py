@@ -76,6 +76,9 @@ class BackupChecks(unittest.TestCase):
                 failure(args)
             if real_tar and args[0] == '/usr/bin/tar':
                 return real_run(args, **kwargs)
+            if args[0] == '/usr/bin/tar' and str(self.backups / '123-1/files.tar') in args:
+                with tarfile.open(str(self.backups / '123-1/files.tar'), 'w') as tar:
+                    tar.add(self.data, arcname='data', recursive=False)
         with patch.object(deploy, 'run', side_effect=command), \
                 patch.object(deploy, 'busy', return_value=0), \
                 patch.object(deploy, 'healthy', return_value=True), \
@@ -103,6 +106,7 @@ class BackupChecks(unittest.TestCase):
         self.assertNotIn('etc/super-error-log/env', everything)
 
     def test_real_archives_exclude_env_and_private_keys(self):
+        (self.data / 'extra.sqlite-journal').write_bytes(b'rollback journal')
         self.perform(real_tar=True)
         self.assertEqual(deploy.read_status(self.job)['phase'], 'succeeded')
         backup = self.backups / '123-1'
@@ -112,8 +116,8 @@ class BackupChecks(unittest.TestCase):
             sqlite = tar.getnames()
         rel = str(self.data.relative_to('/'))
         self.assertIn(rel + '/student-host/students/synthetic/photos/page-1.jpg', files)
-        self.assertFalse([n for n in files if n.endswith(('.db', '.db-wal', '.db-shm'))])
-        self.assertEqual(sorted(sqlite), sorted([rel + '/student-host/registry.db',
+        self.assertFalse([n for n in files if n.endswith(('.db', '.db-wal', '.db-shm', '.sqlite-journal'))])
+        self.assertEqual(sorted(sqlite), sorted([rel + '/extra.sqlite-journal', rel + '/student-host/registry.db',
                                                  rel + '/student-host/students/synthetic/app.db',
                                                  rel + '/student-host/students/synthetic/app.db-wal']))
         for names in (files, sqlite):
@@ -135,6 +139,10 @@ class BackupChecks(unittest.TestCase):
 
     def test_tar_file_changed_exit_code_is_tolerated_only_for_live_archive(self):
         with patch.object(deploy.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
+            with self.assertRaises(FileNotFoundError):
+                deploy.backup_files_live(self.backups, None)
+            with tarfile.open(str(self.backups / 'files.tar'), 'w') as tar:
+                tar.add(self.data, arcname='data', recursive=False)
             deploy.backup_files_live(self.backups, None)
             with self.assertRaises(subprocess.CalledProcessError):
                 deploy.backup_sqlite_stopped(self.backups, None)

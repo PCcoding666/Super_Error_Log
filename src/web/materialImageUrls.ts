@@ -21,6 +21,7 @@ export function originalImageUrl(url: string | null): string | null {
     const parsed = new URL(url, 'http://local');
     parsed.searchParams.delete('s');
     parsed.searchParams.delete('v');
+    parsed.searchParams.delete('d');
     const query = parsed.searchParams.toString();
     return `${parsed.pathname}${query ? `?${query}` : ''}`;
   } catch {

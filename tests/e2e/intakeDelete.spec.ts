@@ -206,15 +206,8 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
     const path = new URL(request.url()).pathname;
     if (/\/select$|\/dismiss-candidates$/.test(path)) posts.push({ path, body: request.postData() ?? '' });
   });
-  const intakeGate: { release: (() => void) | null } = { release: null };
-  let holdNextIntake = false;
-  await page.route(/\/s\/api\/intake(?:\?|$)/, async route => {
-    if (holdNextIntake && route.request().method() === 'GET') {
-      holdNextIntake = false;
-      await new Promise<void>(resolve => { intakeGate.release = () => resolve(); });
-    }
-    await route.continue();
-  });
+  let releaseBulk!: () => void;
+  const bulkGate = new Promise<void>(resolve => { releaseBulk = resolve; });
   const dismisses = () => posts.filter(entry => entry.path.endsWith('/dismiss-candidates'));
   const photoOf = (path: string) => path.match(/\/photos\/([^/]+)\/dismiss-candidates$/)?.[1] ?? '';
   try {
@@ -258,6 +251,8 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
     await expect(card.getByText('CROSS-ONE')).toBeVisible();
     await expect(card.getByText('CROSS-TWO')).toBeVisible();
     await expect.poll(() => dismisses().length).toBe(1);
+    const progress = page.getByTestId('intake-delete-progress');
+    await expect(progress).toHaveCount(0);
     expect(photoOf(dismisses()[0]!.path)).toBe(keep.photoId);
     expect(dismisses()[0]!.body).toContain(keep.questionId);
     expect(dismisses()[0]!.body).not.toContain(one.questionId);
@@ -268,17 +263,23 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
     await expect(card.getByTestId('pick-submit')).toHaveText('加入 2 道');
     await card.getByTestId('candidate-delete-selected').click();
     await expect(openSheet(page)).toContainText('去掉这 2 道还没加入的题');
-    holdNextIntake = true;
+    // Hold the first bulk write so the UI check runs before either photo can be updated.
+    await page.route(/\/dismiss-candidates$/, async route => {
+      await bulkGate;
+      await route.continue();
+    }, { times: 1 });
     await sheetButton(page, '删除').click();
-    await expect.poll(() => dismisses().length).toBe(3);
-    await expect.poll(() => intakeGate.release !== null).toBe(true);
+    await expect.poll(() => dismisses().length).toBe(2);
+    await expect(progress).toBeVisible();
     await expect(card.getByTestId('pick-candidate')).toHaveCount(0);
+    releaseBulk();
+    await expect(progress).toHaveCount(0, { timeout: 20_000 });
     const bulk = dismisses().slice(1);
+    expect(bulk).toHaveLength(2);
     expect(new Set(bulk.map(entry => photoOf(entry.path)))).toEqual(new Set([one.photoId, two.photoId]));
     expect(bulk.find(entry => photoOf(entry.path) === one.photoId)!.body).toContain(one.questionId);
     expect(bulk.find(entry => photoOf(entry.path) === two.photoId)!.body).toContain(two.questionId);
     expect(posts.some(entry => entry.path.endsWith('/select'))).toBe(false);
-    intakeGate.release?.();
     await expect(card.getByText('CROSS-ONE')).toHaveCount(0);
     await expect(card.getByText('CROSS-TWO')).toHaveCount(0);
     const after = await g.snapshot();
@@ -286,7 +287,7 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
     const excluded = (after.material_inclusion ?? []).filter(row => Number(row.included) === 0).map(row => String(row.question_id));
     expect(new Set(excluded)).toEqual(new Set([one.questionId, keep.questionId, two.questionId]));
   } finally {
-    intakeGate.release?.();
+    releaseBulk();
     await g.close();
   }
 });
