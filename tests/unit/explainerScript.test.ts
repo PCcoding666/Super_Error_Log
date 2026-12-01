@@ -184,10 +184,10 @@ describe('appendEnding', () => {
 });
 
 describe('estimateSeconds', () => {
-  it('按 say 字数 / 4.8 + 句数 × 0.2 + 2 × 3.55 + 2.9 计算', () => {
+  it('按 say 字数 / 4.4 + 句数 × 0.2 + 2 × 3.55 + 2.9 计算', () => {
     const s = base();
     const say = s.lines.reduce((sum, l) => sum + [...l.say].filter(ch => !/\s/u.test(ch) && !'，。！？、：；“”"（）'.includes(ch)).length, 0);
-    const expected = say / 4.8 + s.lines.length * 0.2 + 2 * 3.55 + 2.9;
+    const expected = say / 4.4 + s.lines.length * 0.2 + 2 * 3.55 + 2.9;
     expect(estimateSeconds(s)).toBeCloseTo(expected, 6);
     expect(estimateSeconds(s)).toBeLessThan(120);
   });

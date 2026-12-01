@@ -217,7 +217,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     seen.add(id);
     lineIndex.set(id, lines.length);
     const say = rawLine.say, sub = rawLine.sub;
-    if (!isStr(say) || cp(say) < 2 || cp(say) > 45) errors.push(`句子「${id}」的 say 必须为 2–45 字`);
+    if (!isStr(say) || cp(say) < 2 || cp(say) > 60) errors.push(`句子「${id}」的 say 必须为 2–60 字`);
     if (!isStr(sub) || subCodePoints(sub) < 1 || subCodePoints(sub) > 30) errors.push(`句子「${id}」的 sub 必须为 1–30 字（不含 ** 标记）`);
     if (rawLine.pause !== undefined && rawLine.pause !== 3) errors.push(`句子「${id}」的 pause 只能省略或为 3`);
     lines.push({ id, say: isStr(say) ? say : '', sub: isStr(sub) ? sub : '', ...(rawLine.pause === 3 ? { pause: 3 as const } : {}) });
@@ -420,8 +420,8 @@ export function answersMatch(scriptAnswer: string, insightAnswer: string): boole
   return false;
 }
 
-/** 估算时长（秒）：say 字数 / 4.8 + 句数 × 0.2 + 2 × 3.55 + 2.9。 */
+/** 估算时长（秒）：say 字数 / 4.4 + 句数 × 0.2 + 2 × 3.55 + 2.9。4.4 字/秒是 2026-12-02 实测的 CosyVoice longanyang、语速 1.15（C-68：401 字配音 91 秒）。 */
 export function estimateSeconds(script: ExplainerScript): number {
   const say = script.lines.reduce((sum, l) => sum + sayCodePoints(l.say), 0);
-  return say / 4.8 + script.lines.length * 0.2 + 2 * 3.55 + 2.9;
+  return say / 4.4 + script.lines.length * 0.2 + 2 * 3.55 + 2.9;
 }

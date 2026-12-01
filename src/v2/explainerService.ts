@@ -25,7 +25,11 @@ const BASIS_VERSION = 'explainer-v1';
 /** 后台自动尝试次数（每个内容版本）；用完了等学生点重试。 */
 const AUTO_ATTEMPTS = 2;
 const TTS_RETRIES = 2;
-const TTS_CONCURRENCY = 4;
+/** 配音重试前等一会儿（限流时立刻重试只会再被拒）；测试里设成 0。 */
+let ttsRetryDelayMs = 1000;
+export function setTtsRetryDelayForTest(ms: number): void { ttsRetryDelayMs = ms; }
+/** 实测（2026-12-02，新西兰到北京）：每句合成约 4 秒、下载 1.5–5 秒；生产机在国内，下载会快得多。 */
+const TTS_CONCURRENCY = 6;
 const MAX_SECONDS = 120;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
@@ -138,6 +142,7 @@ async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Prom
       const line = lines[i]!;
       let lastError: unknown = null;
       for (let attempt = 0; attempt <= TTS_RETRIES; attempt += 1) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, ttsRetryDelayMs * attempt));
         try { const { mime, audio } = await tts(line.say); results[i] = { lineId: line.id, mime, audio }; lastError = null; break; }
         catch (error) { lastError = error; }
       }
