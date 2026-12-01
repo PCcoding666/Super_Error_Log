@@ -54,7 +54,12 @@ export class MaterialJobs {
     return JSON.parse(row.input_json).execution ?? { stages: {}, retryRequestIds: [] };
   }
 
-  enqueue(kind: MaterialJobKind, targetId: string, requestId: string, basisKey: string, options: { reservation?: AdmissionReserve; persist?: () => void; input?: unknown; dependencies?: unknown; persistJob?: (job:JobTicket)=>void } = {}): JobTicket {
+  /** RSS / 停服门。必须在解码这张照片之前调用：解码本身就会把 RSS 顶过线。 */
+  assertAcceptingNewWork(): void {
+    if (this.stopped || !this.scheduler.acceptingJobs()) throw paused();
+  }
+
+  enqueue(kind: MaterialJobKind, targetId: string, requestId: string, basisKey: string, options: { reservation?: AdmissionReserve; persist?: () => void; input?: unknown; dependencies?: unknown; persistJob?: (job:JobTicket)=>void; admitted?: boolean } = {}): JobTicket {
     validateRequestId(requestId);
     const prior = this.store.db.prepare(`SELECT * FROM material_job WHERE owner_id=? AND request_id=? AND kind=? AND ${kind === 'extract' ? 'asset_id' : 'question_id'}=?`)
       .get(this.store.studentId, requestId, kind, targetId) as JobRow | undefined;
@@ -62,7 +67,8 @@ export class MaterialJobs {
       if (prior.basis_key !== basisKey) throw new MobileRequestError(409, 'idempotency_conflict', '请求键已用于不同内容。');
       return ticket(prior);
     }
-    if (this.stopped || !this.scheduler.acceptingJobs()) throw paused();
+    // `admitted`：调用方已在解码前走过 assertAcceptingNewWork。这里仍拒绝停服，但不再用这张照片自己的缓冲区把刚收下的上传判成暂停。
+    if (this.stopped || !this.scheduler.acceptingJobs(options.admitted ? { ignoreRss: true } : undefined)) throw paused();
     const supplied = options.reservation?.capacity === true && !options.reservation.handoff;
     // Waiting pages are not work yet. They must not take a slot in the per-student queue.
     const deferred = this.deferred({ input_json: JSON.stringify(options.input ?? {}) });

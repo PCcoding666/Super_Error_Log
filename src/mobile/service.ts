@@ -144,9 +144,15 @@ export class MobileRecognitionService {
     this.startWatchdog();
   }
 
-  acceptingJobs(): boolean {
+  /**
+   * 单进程还能不能接新任务。停服/存储故障直接拒绝。
+   * RSS 超过本进程份额时也拒绝（可恢复：内存回落后恢复）。不是内核节流。
+   * `ignoreRss`：这次任务在解码前已经过了 RSS 门。解码自己的照片会把 RSS 顶过线，
+   * 不能因此把刚收下的这张退回去，否则客户端会隔 20 秒再解码一次，永远过不了门。
+   */
+  acceptingJobs(options?: { ignoreRss?: boolean }): boolean {
     if (!this.accepting) return false;
-    // 单进程 RSS 观测：超过本进程份额时停止接收新任务（可恢复：内存回落后恢复）。不是内核节流。
+    if (options?.ignoreRss) return true;
     const rss = process.memoryUsage.rss();
     if (rss > this.rssAdmissionBytes) {
       const rssMiB = Math.round(rss / 1024 / 1024);
