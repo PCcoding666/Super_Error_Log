@@ -12,7 +12,7 @@ import type { ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
 import type { LearningContext } from '../learning/contracts.js';
-import { getLearningContext } from '../learning/sources.js';
+import { getLearningContext, learningCard } from '../learning/sources.js';
 import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
@@ -34,6 +34,14 @@ const MAX_SECONDS = 120;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
 const UNCERTAIN_MESSAGE = 'AI 解答里有拿不准的地方，先不做讲解视频。';
+/** 尝试次数上限（与「每天 5 条就绪」分开）：每题每小时 3 次、每个学生每个北京自然日 10 次；自动重试同样受限。 */
+const ITEM_ATTEMPT_HOURLY_LIMIT = 3;
+const STUDENT_ATTEMPT_DAILY_LIMIT = 10;
+const ITEM_HOURLY_MESSAGE = '这道题这一小时试得太多了，过一会儿再试。';
+const STUDENT_DAILY_MESSAGE = '今天生成得太多了，明天再来。';
+const LOW_BADGE_WARNING = '识别出的题目文字可能有错，讲解以照片为准。';
+/** 尝试次数被限的错误码：失败且不让学生点重试（等窗口过去）。 */
+const CAP_ERRORS = new Set(['item_rate_limited', 'day_rate_limited']);
 
 export interface ExplainerQueueOptions {
   /** 这个学生正忙（上传、识别、整理材料、准备打印）：先不做。 */
@@ -54,6 +62,23 @@ let busyWith: string | null = null;
 /** 北京自然日 YYYY-MM-DD：固定 +08:00 偏移（无夏令时），不用 UTC 日期。 */
 function beijingDay(at: number = Date.now()): string {
   return new Date(at + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** 现在还能不能开始一次尝试：每题最近一小时 ≥ 3 次、或本学生今天（北京日）≥ 10 次就拒绝。 */
+function attemptCap(itemId: string): 'item_rate_limited' | 'day_rate_limited' | null {
+  const db = getDb();
+  const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  const hourly = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number }).n;
+  if (hourly >= ITEM_ATTEMPT_HOURLY_LIMIT) return 'item_rate_limited';
+  const daily = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt a JOIN error_item i ON i.id = a.item_id WHERE i.student_id = ? AND a.day = ?')
+    .get(ensureStudentProfile().id, beijingDay()) as { n: number }).n;
+  if (daily >= STUDENT_ATTEMPT_DAILY_LIMIT) return 'day_rate_limited';
+  return null;
+}
+
+/** 一次后台任务开始调用模型：记一行尝试（失败也计，防反复重试刷模型）。 */
+function recordAttempt(itemId: string): void {
+  getDb().prepare('INSERT INTO item_explainer_attempt (id, item_id, day, created_at) VALUES (?,?,?,?)').run(newId('exa'), itemId, beijingDay(), now());
 }
 
 function basisOf(itemId: string): Basis | null {
@@ -86,6 +111,8 @@ function failureMessage(error: string | null): string {
     case 'invalid_script': return 'AI 写的脚本没通过校验，没有生成。';
     case 'too_long': return '脚本太长了，没有生成。';
     case 'rate_limited': return '生成讲解视频太频繁了，过一会儿再试。';
+    case 'item_rate_limited': return ITEM_HOURLY_MESSAGE;
+    case 'day_rate_limited': return STUDENT_DAILY_MESSAGE;
     default: return '生成讲解视频时出错了，稍后再试。';
   }
 }
@@ -100,13 +127,14 @@ export function explainerState(itemId: string): ItemExplainer {
   const remaining = remainingToday();
   if (row?.status === 'ready' && row.script_json) {
     const script = JSON.parse(row.script_json) as ExplainerScript;
-    return { state: 'ready', script, audio: script.lines.map(line => ({ lineId: line.id, url: `/s/api/items/${itemId}/explainer/audio/${line.id}` })), remainingToday: remaining };
+    const warnings = learningCard(itemId)?.badge === 'low' ? [LOW_BADGE_WARNING] : [];
+    return { state: 'ready', script, audio: script.lines.map(line => ({ lineId: line.id, url: `/s/api/items/${itemId}/explainer/audio/${line.id}` })), remainingToday: remaining, warnings };
   }
   if (row?.status === 'queued' || row?.status === 'generating') return { state: row.status, stage: (row.stage as 'script' | 'voice' | null) ?? null, remainingToday: remaining };
   // 失败但自动次数没用完：还在后台自动再试，按「排着」显示。
   if (row?.status === 'failed' && row.attempts < AUTO_ATTEMPTS) return { state: 'queued', stage: null, remainingToday: remaining };
   if (remaining === 0) return { state: 'limit', remainingToday: 0, message: `今天的 ${config.explainerDailyLimit} 条讲解视频用完了，明天再来。` };
-  if (row?.status === 'failed') return { state: 'failed', message: failureMessage(row.error), retryable: true, remainingToday: remaining };
+  if (row?.status === 'failed') return { state: 'failed', message: failureMessage(row.error), retryable: !CAP_ERRORS.has(row.error ?? ''), remainingToday: remaining };
   return { state: 'none', remainingToday: remaining };
 }
 
@@ -119,15 +147,20 @@ export function requestExplainer(itemId: string, options: { retry?: boolean } = 
   const current = explainerState(itemId);
   if (current.state === 'ready' || current.state === 'queued' || current.state === 'generating' || current.state === 'limit') return current;
   if (current.state === 'failed' && options.retry !== true) return current;
+  // 尝试次数被限：不排队、不落行，直接告诉学生等一会儿 / 明天再来。
+  const capped = attemptCap(itemId);
+  if (capped) return { state: 'failed', message: failureMessage(capped), retryable: false, remainingToday: remainingToday() };
   const at = now();
   getDb().prepare("INSERT INTO item_explainer (id, item_id, basis_hash, status, attempts, created_at, updated_at) VALUES (?,?,?,'queued',0,?,?)").run(newId('exp'), itemId, basis.hash, at, at);
   if (queue?.timer) setImmediate(() => { void drainExplainerQueue(); });
   return explainerState(itemId);
 }
 
-function failRow(row: Row, error: string): void {
+function failRow(row: Row, error: string, exhaustAuto = false): void {
   try {
-    const changed = getDb().prepare("UPDATE item_explainer SET status = 'failed', stage = NULL, error = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?").run(error, now(), row.id).changes;
+    // exhaustAuto：尝试次数被限这类失败不再自动重试（直接把自动次数用满），学生端显示 failed 且不可重试。
+    const changed = getDb().prepare("UPDATE item_explainer SET status = 'failed', stage = NULL, error = ?, attempts = CASE WHEN ? THEN MAX(attempts, ?) ELSE attempts + 1 END, updated_at = ? WHERE id = ?")
+      .run(error, exhaustAuto ? 1 : 0, AUTO_ATTEMPTS, now(), row.id).changes;
     if (changed) audit('item_explainer_failed', 'item', row.item_id);
   } catch { /* 题目已不在 */ }
 }
@@ -156,6 +189,9 @@ async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Prom
 async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: string) => Promise<SynthesizedAudio>): Promise<void> {
   const itemId = row.item_id;
   const db = getDb();
+  // 自动重试和学生请求一样受尝试次数限制：被限就失败（不自动再试），不开始调用模型。
+  const capped = attemptCap(itemId);
+  if (capped) { failRow(row, capped, true); return; }
   db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
   const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution, mistake: basis.mistake });
   try {
@@ -163,6 +199,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
     // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
     if (!basis || basis.hash !== row.basis_hash || basis.uncertain) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
 
+    recordAttempt(itemId);
     let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
     let validated = validateExplainerScript(normalizeExplainerScript(result.value));
     if (!validated.ok) {
@@ -258,6 +295,25 @@ export function resetExplainerQueueForTest(): void {
 /** 正在跑一件后台任务：worker 不因空闲退出。 */
 export function explainerWorkPending(): boolean {
   return busyWith !== null;
+}
+
+/**
+ * 这个学生有没有讲解任务在跑或排着（含失败后等自动再试的）：学生主动要的讲解排在后台解答回填之前，
+ * insight 队列的 busy 用它让路。只算真会被 nextJob 选中的行（指纹过期 / 解答没就绪的不算），避免一直挡着解答。
+ */
+export function explainerQueueBusy(): boolean {
+  if (busyWith !== null) return true;
+  try {
+    const studentId = ensureStudentProfile().id;
+    const rows = getDb().prepare("SELECT e.* FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND (e.status IN ('queued','generating') OR (e.status = 'failed' AND e.attempts < ?))")
+      .all(studentId, AUTO_ATTEMPTS) as unknown as Row[];
+    return rows.some(row => {
+      const latest = latestRow(row.item_id, row.basis_hash);
+      if (!latest || latest.id !== row.id) return false;
+      const basis = basisOf(row.item_id);
+      return !!basis && basis.hash === row.basis_hash;
+    });
+  } catch { return false; /* 库还没建好 */ }
 }
 
 /** 当前就绪讲解的某句配音；没有（未就绪 / 指纹变了 / 没这句）返回 null。 */

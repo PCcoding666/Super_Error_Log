@@ -331,6 +331,16 @@ CREATE TABLE IF NOT EXISTS item_explainer_audio (
   audio BLOB NOT NULL,
   PRIMARY KEY (explainer_id, line_id)
 );
+-- 讲解视频的尝试次数（每次后台任务开始调用模型记一行）：每题每小时最多 3 次、每个学生每个北京自然日最多 10 次。
+-- 与「每天 5 条就绪」的额度分开：失败不占就绪额度，但尝试次数照记，防反复重试刷模型。
+CREATE TABLE IF NOT EXISTS item_explainer_attempt (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES error_item(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_item_explainer_attempt_item ON item_explainer_attempt(item_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_item_explainer_attempt_day ON item_explainer_attempt(day);
 
 -- v2.0 T5：打印快照（D17：服务器冻结结构化内容+图片，PDF 由手机生成）。
 -- 每个 v2 练习包最多一份快照；preparing 时 snapshot_json 存部分进度（供重启续做），ready 后为终态。

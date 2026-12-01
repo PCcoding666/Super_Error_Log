@@ -17,7 +17,7 @@ import { bridgePending } from '../bridge/recognitionToItems.js';
 import { createV2Router } from '../v2/router.js';
 import { printWorkPending, resumePendingSnapshots } from '../v2/printService.js';
 import { startInsightQueue } from '../v2/insightService.js';
-import { startExplainerQueue } from '../v2/explainerService.js';
+import { explainerQueueBusy, startExplainerQueue } from '../v2/explainerService.js';
 import { createWebClientRouter } from '../web/router.js';
 import { getTranscriber, type SpeechTranscriber } from '../ai/asr.js';
 import type { MobileVisionBoundary } from './vision.js';
@@ -97,7 +97,8 @@ export async function assembleCloudService(configuration: MobileConfiguration, o
   const recognition = app.locals.mobileRecognitionService as MobileRecognitionService;
   const materialJobs = (app.locals.materials as { jobs?: MaterialJobs } | undefined)?.jobs;
   const stopInsights = studentHost ? null : startInsightQueue({
-    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending(),
+    // 学生主动要的讲解视频排在后台解答回填之前：有讲解在跑或排着时，解答队列让路。
+    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending() || explainerQueueBusy(),
     intervalMs: config.insightQueueIntervalMs, backfillDays: config.insightBackfillDays,
   });
   // 讲解视频脚本/配音也在后台排队：同一个「不忙」条件，网关进程不开。
