@@ -37,6 +37,14 @@ spec = importlib.util.spec_from_file_location('deploy_round2', str(SOURCE))
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 
+
+def fake_live_backup(backup, log):
+    """Stand-in for the live tar: since #174 the deploy tool checks files.tar is a real archive before stopping."""
+    with tarfile.open(str(backup / 'files.tar'), 'w') as archive:
+        info = tarfile.TarInfo('var/lib/super-error-log')
+        info.type = tarfile.DIRTYPE
+        archive.addfile(info)
+
 LOGIN_PAGE = '请输入邀请码 <script src="/s/assets/app.js"></script>'.encode('utf-8')
 COMMIT = 'ab' * 20
 RUN_ID = '196200-1'
@@ -291,6 +299,7 @@ class VersionFailureDiagnosisTests(unittest.TestCase):
         clock = FakeClock()
         disk = types.SimpleNamespace(free=10 * 1024 ** 3)
         with patch.object(deploy, 'run'), \
+                patch.object(deploy, 'backup_files_live', side_effect=fake_live_backup), \
                 patch.object(deploy, 'busy', return_value=0), \
                 patch.object(deploy.subprocess, 'check_output', side_effect=fake.check_output), \
                 patch.object(deploy.shutil, 'disk_usage', return_value=disk), \
