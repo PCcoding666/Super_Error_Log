@@ -129,16 +129,15 @@ describe('answersMatch：边界值', () => {
     ['0.1', '10%', false], // 正常化后是 0.1 与 10，不能把「0.1」当成「10」的一部分
     ['x=10', '10', false], // 正常化去掉等号得到 x10，不是 10 的完整词
     ['12', '120', false],  // 12 是 120 的前缀，但不是完整词
-    ['C', 'C. 2', false],  // 「C. 2」不是纯选项字母，按完整词包含规则不匹配（现行为）
+    ['C', 'C. 2', true],   // 「C. 2」按选项写法取出字母 C（修复后：解答常写成「C．选项内容」）
     ['AC', 'CA', true],    // 选项字母按集合比较，顺序无关
     ['B 选项', 'B', true],
   ] as Array<[string, string, boolean]>)('answersMatch(%j, %j) → %j', (scriptAnswer, insightAnswer, expected) => {
     expect(answersMatch(scriptAnswer, insightAnswer)).toBe(expected);
   });
 
-  // 现行为把负号当成标点删掉，-1 与 1 都变成「1」而误判一致。
-  // 否定号判断答案正负是有意义的，正确行为应为不一致；这里钉住正确行为，等实现修复后本用例会转为通过。
-  it.fails('("-1", "1") 必须判为不一致（当前实现把负号删掉误判）', () => {
+  // 旧实现把负号当成标点删掉，-1 与 1 都变成「1」而误判一致；已修复，负号必须保留。
+  it('("-1", "1") 判为不一致', () => {
     expect(answersMatch('-1', '1')).toBe(false);
   });
 });

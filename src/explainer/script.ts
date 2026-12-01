@@ -401,28 +401,36 @@ export function hasInsightUncertainty(uncertain: string | null | undefined): boo
   return value !== '' && value !== '无';
 }
 
-/** 答案归一化：NFKC、小写、去空白与标点（含全角）/符号。 */
+/**
+ * 答案归一化：NFKC、小写，各种减号统一成「-」，再去掉空白和其他标点/符号。
+ * 负号、小数点、±、根号、分数线会改变数值，必须保留（独立补测试发现旧版把 -1 和 1、1.5 和 15 判成一致）。
+ */
 function normalizeAnswer(s: string): string {
-  return s.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]/gu, '');
+  return s.normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/[^\p{L}\p{N}\-±√/.]/gu, '');
 }
-const TOKEN_BOUNDARY = /[0-9a-z.]/;
+/** 「完整词」的边界：前后紧挨着这些字符就不算完整词（12 不算 120 的一部分，1 不算 -1 的一部分）。 */
+const TOKEN_BOUNDARY = /[0-9a-z.\-±√/]/;
+/** 选项写法：「B」「BD」「选 B」「B 选项」「A．果糖……」都取出选项字母；其他写法返回 null。 */
+function optionLetters(normalized: string, allowTail: boolean): string | null {
+  const m = normalized.match(allowTail ? /^([a-h]{1,4})(?:\.|$)/ : /^(?:选)?([a-h]{1,4})(?:选项|项)?$/);
+  return m ? m[1]! : null;
+}
 
 /**
  * 脚本答案是否与 AI 解答答案一致。
- * 归一化后相等即一致；解答答案是 1–4 个选项字母时按字母集合比较；
- * 否则只有当解答答案把脚本答案作为「完整词」包含（前后字符都不是 [0-9a-z.]）才一致。
+ * 归一化后相等即一致；解答答案是选项（「B」「BD」「A．选项内容」）时按字母集合比较；
+ * 否则只有当解答答案把脚本答案作为「完整词」包含（前后字符都不在 TOKEN_BOUNDARY 里）才一致。
  */
 export function answersMatch(scriptAnswer: string, insightAnswer: string): boolean {
   const a = normalizeAnswer(scriptAnswer);
   const b = normalizeAnswer(insightAnswer);
-  if (a === b) return true;
+  if (a === b) return !!a;
   if (!a) return false;
-  if (/^[a-h]{1,4}$/.test(b)) {
-    // 「B 选项」「选 B」「BD」都按选项字母比较。
-    const letters = (a.replace(/^选/, '').match(/^[a-h]{1,4}/) ?? [''])[0]!;
-    if (letters !== a && !/^(?:选)?[a-h]{1,4}(?:选项|项)?$/.test(a)) return false;
-    const sa = new Set([...letters]), sb = new Set([...b]);
-    if (!sa.size) return false;
+  const insightOption = optionLetters(b, true);
+  if (insightOption) {
+    const scriptOption = optionLetters(a, false) ?? optionLetters(a, true);
+    if (!scriptOption) return false;
+    const sa = new Set([...scriptOption]), sb = new Set([...insightOption]);
     return sa.size === sb.size && [...sa].every(ch => sb.has(ch));
   }
   let idx = b.indexOf(a);

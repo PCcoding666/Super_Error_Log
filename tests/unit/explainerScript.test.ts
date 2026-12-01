@@ -206,6 +206,21 @@ describe('tex 里的中文', () => {
   });
 });
 
+describe('answersMatch：数值符号（独立补测试发现）', () => {
+  it.each([
+    ['1', '-1', false],
+    ['-1', '-1', true],
+    ['1.5', '15', false],
+    ['4', '±4', false],
+    ['±4', '±4', true],
+    ['√3/3', '√3/3', true],
+    ['3/3', '√3/3', false],
+    ['A', 'A．果糖可能转化为葡萄糖', true],
+    ['B', 'A．果糖可能转化为葡萄糖', false],
+    ['−12', '-12', true],
+  ])('(%s, %s) → %s', (script, insight, expected) => { expect(answersMatch(script, insight)).toBe(expected); });
+});
+
 describe('answersMatch：选项写法', () => {
   it.each([
     ['B 选项', 'B', true],
