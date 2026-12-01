@@ -1,0 +1,294 @@
+/**
+ * 学生端详情页：讲解短视频脚本/配音在后台排队生成、按解答指纹缓存、北京自然日限额、逐句音频对应、HTTP 音频路由。
+ * 合成学习记录 + 确定性模型/配音桩（统计调用次数），不调真实模型、不连网络、不读 .env 与 data/。
+ */
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Evidence, Insight } from '../../src/ai/evidence.js';
+import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
+import { MockAiProvider } from '../../src/ai/mockProvider.js';
+import { getDb, now } from '../../src/db/connection.js';
+import { ensureStudentProfile } from '../../src/services/studentService.js';
+import { MobileRecognitionService } from '../../src/mobile/service.js';
+import { MobileRecognitionStore } from '../../src/mobile/store.js';
+import { createStudentApi } from '../../src/web/api.js';
+import { drainInsightQueue, insightState, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
+import {
+  drainExplainerQueue, explainerAudio, explainerState, requestExplainer, resetExplainerQueueForTest, startExplainerQueue,
+} from '../../src/v2/explainerService.js';
+import type { ExplainerScript } from '../../src/explainer/script.js';
+import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
+
+const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', mistake: null, cause: null, uncertain: null, figure: null };
+const QUESTION = '有 n 家公司，每两家公司握一次手，一共握了 78 次手，求 n。';
+
+function evidence(questionText = QUESTION): Evidence {
+  return {
+    version: 1, questionNumber: '1', questionText, subject: '数学', chapter: '', knowledgeTags: ['方程'], questionType: '计算',
+    questionRegion: { x: 0, y: 0, width: 1, height: 1 }, requiresDiagram: false, regions: [],
+    observations: [{ id: 'o1', kind: 'student_work', text: 'n=13', regionId: null, confidence: 0.9 }], uncertainties: [],
+  };
+}
+function seed(questionText = QUESTION): string {
+  const [item] = seedPracticeItems(1);
+  getDb().prepare('INSERT INTO evidence_record (item_id, content_json, confidence_badge, updated_at) VALUES (?,?,?,?)').run(item!, JSON.stringify(evidence(questionText)), 'ok', now());
+  return item!;
+}
+function seedMany(n: number): string[] {
+  const items = seedPracticeItems(n);
+  for (const item of items) getDb().prepare('INSERT INTO evidence_record (item_id, content_json, confidence_badge, updated_at) VALUES (?,?,?,?)').run(item, JSON.stringify(evidence()), 'ok', now());
+  return items;
+}
+function countRows(table: string, itemId?: string): number {
+  const stmt = itemId ? getDb().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE item_id = ?`) : getDb().prepare(`SELECT COUNT(*) AS n FROM ${table}`);
+  return ((itemId ? stmt.get(itemId) : stmt.get()) as { n: number }).n;
+}
+const beijingToday = (): string => new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+const cloneScript = (s: unknown): ExplainerScript => JSON.parse(JSON.stringify(s)) as ExplainerScript;
+
+class StubInsight implements InsightProvider {
+  explains: InsightRequest[] = [];
+  insight: Insight = INSIGHT;
+  async explainItem(request: InsightRequest) {
+    this.explains.push(request);
+    return { value: this.insight, run: { stage: 'explain' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
+  }
+  async readAnswerPhoto(request: AnswerPhotoRequest) {
+    return { value: { found: true, text: 'x' }, run: { stage: 'answer_read' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
+  }
+}
+class StubExplainer implements ExplainerProvider {
+  calls: ExplainerRequest[] = [];
+  queue: unknown[] = [];
+  fallback: unknown;
+  constructor(fallback: unknown) { this.fallback = fallback; }
+  async writeExplainerScript(request: ExplainerRequest) {
+    this.calls.push(request);
+    const value = this.queue.length ? this.queue.shift() : this.fallback;
+    return { value, run: { stage: 'explainer' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
+  }
+}
+
+let VALID_SCRIPT: ExplainerScript;
+let insightStub: StubInsight;
+let explainerStub: StubExplainer;
+let ttsCalls: string[];
+let busy = false;
+let stopInsight: () => void = () => undefined;
+let stopExplainer: () => void = () => undefined;
+const ttsStub = async (text: string) => { ttsCalls.push(text); return { mime: 'audio/wav', audio: Buffer.from(`audio-${text}`) }; };
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'explainer-http-'));
+let scheduler: MobileRecognitionService;
+let server: ReturnType<express.Express['listen']>;
+let base = '';
+
+beforeAll(async () => {
+  ensureStudentProfile();
+  const mock = new MockAiProvider();
+  const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's', mistake: null }, background: true })).value as ExplainerScript;
+  scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
+    inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
+    recognizeQuestion: async () => { throw new Error('unused'); },
+  });
+  const app = express();
+  app.use('/s/api', createStudentApi(
+    { mobileDataDir: dir, service: scheduler, timeZone: 'Asia/Singapore', now: () => new Date() },
+    { studentHostWorker: true, service: scheduler, accountRoleOf: () => 'student', inviteExpiresOf: () => null },
+  ));
+  server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+});
+afterAll(async () => {
+  if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+  if (scheduler) await scheduler.stop();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(() => {
+  clearPracticeFixtures();
+  resetInsightQueueForTest();
+  resetExplainerQueueForTest();
+  insightStub = new StubInsight();
+  explainerStub = new StubExplainer(VALID_SCRIPT);
+  ttsCalls = [];
+  busy = false;
+  stopInsight = startInsightQueue({ busy: () => busy, provider: insightStub, intervalMs: 0, backfillDays: 30 });
+  stopExplainer = startExplainerQueue({ busy: () => busy, provider: explainerStub, tts: ttsStub, intervalMs: 0 });
+});
+afterEach(() => { stopInsight(); stopExplainer(); vi.useRealTimers(); });
+
+/** 把一道题的 AI 解答生成到就绪。 */
+async function readyInsight(item: string): Promise<void> {
+  await drainInsightQueue();
+  expect(insightState(item).state).toBe('ready');
+}
+
+describe('讲解视频：前置条件与去重', () => {
+  it('AI 解答没就绪时不排队、不调模型、不落行（需求 9）', () => {
+    const item = seed();
+    expect(requestExplainer(item)).toMatchObject({ state: 'unavailable' });
+    expect(explainerState(item)).toMatchObject({ state: 'unavailable' });
+    expect(explainerStub.calls).toHaveLength(0);
+    expect(countRows('item_explainer')).toBe(0);
+  });
+
+  it('同一题排队时重复请求只落一行、额度只减一次（需求 10）', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const before = (explainerState(item) as { remainingToday: number }).remainingToday;
+    expect(before).toBe(5);
+    expect(requestExplainer(item).state).toBe('queued');
+    const second = requestExplainer(item) as { state: string; remainingToday: number };
+    expect(second.state).toBe('queued');
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(second.remainingToday).toBe(before - 1);
+  });
+});
+
+describe('讲解视频：北京自然日限额（需求 4）', () => {
+  it('now=2026-12-01T16:30Z（北京已是 12-02）：昨天的 5 条不挡今天，今天的 5 条挡住', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T16:30:00Z'));
+    const items = seedMany(6);
+    await drainInsightQueue();
+    for (const item of items.slice(0, 5)) requestExplainer(item);
+    await drainExplainerQueue();
+    expect(countRows('item_explainer')).toBe(5);
+    const target = items[5]!;
+    // 5 条就绪都在今天（北京 12-02）→ 额度用完。
+    const blocked = requestExplainer(target) as { state: string; remainingToday: number; message?: string };
+    expect(blocked.state).toBe('limit');
+    expect(blocked.remainingToday).toBe(0);
+    expect(blocked.message).toContain('5 条');
+    expect(countRows('item_explainer', target)).toBe(0);
+    // 把这 5 条挪到昨天（北京 12-01）→ 今天还能生成。
+    getDb().prepare("UPDATE item_explainer SET ready_day = '2026-12-01' WHERE status = 'ready'").run();
+    const allowed = requestExplainer(target) as { state: string; remainingToday: number };
+    expect(allowed.state).toBe('queued');
+    expect(allowed.remainingToday).toBe(4);
+    expect(countRows('item_explainer', target)).toBe(1);
+  });
+});
+
+describe('讲解视频：完整管线（需求 5）', () => {
+  it('ready_day 是今天、audit 只记 ID、每句音频恰好对应那一句', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const state = explainerState(item);
+    expect(state.state).toBe('ready');
+    const row = getDb().prepare('SELECT ready_day, status FROM item_explainer WHERE item_id = ?').get(item) as { ready_day: string; status: string };
+    expect(row.status).toBe('ready');
+    expect(row.ready_day).toBe(beijingToday());
+    const audits = getDb().prepare("SELECT name, entity_type, entity_id FROM audit_event WHERE name LIKE 'item_explainer_%' AND entity_id = ?").all(item);
+    expect(audits).toEqual([{ name: 'item_explainer_ready', entity_type: 'item', entity_id: item }]);
+    if (state.state !== 'ready') return;
+    expect(state.script.lines.length).toBeGreaterThanOrEqual(11);
+    for (const line of state.script.lines) {
+      const clip = explainerAudio(item, line.id);
+      expect(clip, `line ${line.id}`).not.toBeNull();
+      expect(clip!.mime).toBe('audio/wav');
+      expect(clip!.audio).toEqual(Buffer.from(`audio-${line.say}`));
+    }
+    // 每句都被配音了一次（顺序可能因并行而不同，但集合一致）。
+    expect([...ttsCalls].sort()).toEqual(state.script.lines.map(l => l.say).sort());
+  });
+});
+
+describe('讲解视频：脚本校验失败重试（需求 6）', () => {
+  it('第一版非法 → 第二次带 fixErrors（含具体错误）；第二版合法 → ready', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const bad = cloneScript(VALID_SCRIPT);
+    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = 'x=中文';
+    explainerStub.queue = [bad, VALID_SCRIPT];
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerState(item).state).toBe('ready');
+    expect(explainerStub.calls).toHaveLength(2);
+    expect(explainerStub.calls[1]!.fixErrors).toBeDefined();
+    expect(explainerStub.calls[1]!.fixErrors!.join(' ')).toContain('中文');
+  });
+
+  it('两版都非法 → failed，额度不减、不存音频', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const bad = cloneScript(VALID_SCRIPT);
+    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = 'x=中文';
+    explainerStub.fallback = bad;
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const state = explainerState(item) as { state: string; remainingToday: number };
+    expect(state.state).toBe('failed');
+    expect(state.remainingToday).toBe(5);
+    expect(countRows('item_explainer_audio')).toBe(0);
+  });
+});
+
+describe('讲解视频：答案一致性（需求 7）', () => {
+  it('脚本答案与解答不一致 → failed(answer_mismatch)，不存音频', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const wrong = cloneScript(VALID_SCRIPT);
+    wrong.answer = '1';
+    explainerStub.fallback = wrong;
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const state = explainerState(item) as { state: string; message: string };
+    expect(state.state).toBe('failed');
+    expect(state.message).toContain('对不上');
+    expect(countRows('item_explainer_audio')).toBe(0);
+    const row = getDb().prepare('SELECT error FROM item_explainer WHERE item_id = ?').get(item) as { error: string };
+    expect(row.error).toBe('answer_mismatch');
+  });
+});
+
+describe('讲解视频：指纹变化（需求 8）', () => {
+  it('解答答案变了 → 不再 ready，旧音频不再提供', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const ready = explainerState(item);
+    expect(ready.state).toBe('ready');
+    if (ready.state !== 'ready') return;
+    const lineId = ready.script.lines[0]!.id;
+    expect(explainerAudio(item, lineId)).not.toBeNull();
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...INSIGHT, answer: '99' }), item);
+    expect(explainerState(item).state).not.toBe('ready');
+    expect(explainerAudio(item, lineId)).toBeNull();
+  });
+});
+
+describe('讲解视频：HTTP 接口', () => {
+  it('POST 生成、GET 状态、音频路由返回正确字节与 content-type', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const post = await fetch(`${base}/s/api/items/${item}/explainer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) });
+    expect(post.status).toBe(200);
+    expect((await post.json() as { state: string }).state).toBe('queued');
+    await drainExplainerQueue();
+    const get = await fetch(`${base}/s/api/items/${item}/explainer`, { headers: { accept: 'application/json' } });
+    const state = await get.json() as { state: string; script: ExplainerScript; audio: Array<{ lineId: string; url: string }> };
+    expect(state.state).toBe('ready');
+    const [l1, l2] = state.script.lines;
+    const r1 = await fetch(`${base}/s/api/items/${item}/explainer/audio/${l1!.id}`);
+    expect(r1.status).toBe(200);
+    expect(r1.headers.get('content-type')).toContain('audio/wav');
+    expect(r1.headers.get('cache-control')).toBe('private, max-age=86400');
+    expect(Buffer.from(await r1.arrayBuffer())).toEqual(Buffer.from(`audio-${l1!.say}`));
+    const r2 = await fetch(`${base}/s/api/items/${item}/explainer/audio/${l2!.id}`);
+    expect(Buffer.from(await r2.arrayBuffer())).toEqual(Buffer.from(`audio-${l2!.say}`));
+    // 非法 lineId 格式 → 404；格式合法但不是这句 → 404。
+    expect((await fetch(`${base}/s/api/items/${item}/explainer/audio/zz99`)).status).toBe(404);
+    expect((await fetch(`${base}/s/api/items/${item}/explainer/audio/h9`)).status).toBe(404);
+    // state 里的 audio 地址按句子顺序。
+    expect(state.audio.map(a => a.lineId)).toEqual(state.script.lines.map(l => l.id));
+  });
+});
