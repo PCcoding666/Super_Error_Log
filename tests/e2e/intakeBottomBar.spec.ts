@@ -1,6 +1,7 @@
 /**
  * #128: the intake bottom bar is a compact, solid one-row bar.
- * At 320×568 it must stay ≤ ~120px so at least 4 candidate rows are visible, its background must be
+ * At 320×568 it must stay ≤ 100px (3 candidate rows visible; a 4th needs the page header to shrink,
+ * outside #128). While hidden picks make the 已选 line visible the bar may grow by that line. Its background must be
  * opaque and equal to the page background in BOTH light and dark (no transparent gradient, no light
  * haze), and the capture entry / main button must keep their #109/#111 data-testids and stay clickable.
  * The combined capture input (#camera-input) keeps its multiple / no-capture attributes (#111).
@@ -63,7 +64,7 @@ async function visibleRowsAboveBar(page: Page, viewportHeight: number): Promise<
 test.describe('320×568 紧凑实底栏', () => {
   test.use({ viewport: { width: 320, height: 568 }, serviceWorkers: 'block' });
 
-  test('栏高 ≤120px、至少 4 行候选、浅深色都是实底，入口与主按钮可点', async ({ page }, testInfo) => {
+  test('栏高 ≤100px、至少 3 行候选、浅深色都是实底，入口与主按钮可点', async ({ page }, testInfo) => {
     test.setTimeout(120_000);
     const g = await materialGateway({ pages: [{ parts: questions }] });
     try {
@@ -83,6 +84,13 @@ test.describe('320×568 紧凑实底栏', () => {
       await expect(page.getByTestId('intake-selected')).toHaveText('已选 0 题');
       const selectedBox = await page.getByTestId('intake-selected').boundingBox();
       expect(selectedBox === null || selectedBox.height <= 1).toBe(true);
+      // …and is still a live status region, not display:none; the icon-only entry keeps its name.
+      await expect(page.getByTestId('intake-selected')).toHaveRole('status');
+      expect(await page.getByTestId('intake-selected').evaluate(element => getComputedStyle(element).display)).not.toBe('none');
+      await expect(page.locator('.intake-bottom').getByLabel('新增')).toHaveCount(1);
+      // The mode link is a real tap target, not a 20px strip on top of the camera icon.
+      const link = await page.locator('.intake-bottom [data-testid="capture-mode-control"]').boundingBox();
+      expect(link?.height ?? 0).toBeGreaterThanOrEqual(24);
 
       // Opaque, page-coloured background in light AND dark.
       const light = await barBackground(page);
@@ -118,6 +126,18 @@ test.describe('320×568 紧凑实底栏', () => {
       await chooser.setFiles([]).catch(() => {});
       // The mode link is still present and reachable.
       await expect(page.locator('.capture-inline [data-testid="capture-mode-control"]')).toBeVisible();
+
+      // With picks the main button reads 「加入 8 道并完成」: one line, 44px, bar still compact.
+      await page.locator('section.intake-photo').getByTestId('pick-page').click();
+      await expect(page.getByTestId('intake-done')).toHaveText('加入 8 道并完成');
+      const done = await page.getByTestId('intake-done').boundingBox();
+      expect(done?.height ?? 0).toBeLessThanOrEqual(48);
+      const label = await page.getByTestId('intake-done').evaluate(element => {
+        const inner = element.shadowRoot?.querySelector('.button-inner') as HTMLElement | null;
+        return inner ? { scroll: inner.scrollHeight, client: inner.clientHeight } : null;
+      });
+      if (label) expect(label.scroll).toBeLessThanOrEqual(label.client + 1);
+      expect((await page.locator('.intake-bottom').boundingBox())!.height).toBeLessThanOrEqual(100);
     } finally { await g.close(); }
   });
 });

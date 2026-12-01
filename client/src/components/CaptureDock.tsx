@@ -202,7 +202,7 @@ export function CaptureDock(props: {
   // Inline (#128): tray full-width on top, the small mode link above the icon button; the intake
   // page places the main button beside this column. Corner keeps its original stack unchanged.
   const dock = props.placement === 'inline'
-    ? <div className="capture-inline" data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{trayBlock}{control}{add}</div>
+    ? <div className={`capture-inline${tray ? ' has-tray' : ''}`} data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{trayBlock}{control}{add}</div>
     : <div className={`capture-dock${tray ? ' has-tray' : ''}`} slot="fixed" data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{trayBlock}{control}{add}</div>;
   return <>
     <CaptureModeSheet />
