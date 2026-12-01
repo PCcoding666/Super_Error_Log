@@ -1,0 +1,262 @@
+/**
+ * 学生端详情页：讲解短视频（浏览器里播放）。服务器只产「脚本 JSON + 每句一条配音」，不产视频文件、不跑 ffmpeg/无头浏览器。
+ * 全部在后台排队做，一次一条；只在 AI 解答（item_insight）就绪后生成，脚本答案必须和解答一致。
+ * 按「解答答案/过程/错因 + 题干」指纹缓存：解答改了旧讲解自然失效。每个学生每个北京自然日最多 5 条（失败不计）。
+ * 失败自动再试一次（共 2 次），还不行等学生点重试。脚本、音频只给学生本人看：audit 只记 ID。
+ */
+import { createHash } from 'node:crypto';
+import { config } from '../config.js';
+import { getExplainerProvider } from '../ai/index.js';
+import { AiError } from '../ai/errors.js';
+import type { ExplainerProvider } from '../ai/provider.js';
+import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
+import { getDb, newId, now } from '../db/connection.js';
+import type { LearningContext } from '../learning/contracts.js';
+import { getLearningContext } from '../learning/sources.js';
+import { PreemptedError } from '../studentHost/parentPermit.js';
+import { audit } from '../services/eventLog.js';
+import { ensureStudentProfile } from '../services/studentService.js';
+import { insightState } from './insightService.js';
+import { appendEnding, answersMatch, estimateSeconds, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
+import type { ItemExplainer } from '../web/apiTypes.js';
+
+/** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
+const BASIS_VERSION = 'explainer-v1';
+/** 后台自动尝试次数（每个内容版本）；用完了等学生点重试。 */
+const AUTO_ATTEMPTS = 2;
+const TTS_RETRIES = 2;
+const TTS_CONCURRENCY = 2;
+const MAX_SECONDS = 120;
+const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
+const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
+
+export interface ExplainerQueueOptions {
+  /** 这个学生正忙（上传、识别、整理材料、准备打印）：先不做。 */
+  busy: () => boolean;
+  /** 定时检查间隔；0 表示不开定时器（测试里手动 drainExplainerQueue）。 */
+  intervalMs?: number;
+  provider?: ExplainerProvider;
+  tts?: (text: string) => Promise<SynthesizedAudio>;
+}
+
+interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
+interface Basis { hash: string; answer: string; solution: string; mistake: string | null; context: LearningContext }
+
+let queue: { options: ExplainerQueueOptions; timer: NodeJS.Timeout | null } | null = null;
+let draining: Promise<void> | null = null;
+let busyWith: string | null = null;
+
+/** 北京自然日 YYYY-MM-DD：固定 +08:00 偏移（无夏令时），不用 UTC 日期。 */
+function beijingDay(at: number = Date.now()): string {
+  return new Date(at + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function basisOf(itemId: string): Basis | null {
+  const insight = insightState(itemId);
+  if (insight.state !== 'ready') return null;
+  const current = getLearningContext(itemId);
+  if (!current?.context.questionText.trim()) return null;
+  const { answer, solution, mistake } = insight.insight;
+  const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, mistake, current.context.questionText])).digest('hex');
+  return { hash, answer, solution, mistake, context: current.context };
+}
+
+function latestRow(itemId: string, hash: string): Row | null {
+  return (getDb().prepare('SELECT * FROM item_explainer WHERE item_id = ? AND basis_hash = ? ORDER BY rowid DESC LIMIT 1').get(itemId, hash) as Row | undefined) ?? null;
+}
+
+/** 今天还能生成几条：上限 − 今天就绪的 − 正在排队/生成的（都按本学生计），失败不计，最小 0。 */
+function remainingToday(): number {
+  const studentId = ensureStudentProfile().id;
+  const db = getDb();
+  const ready = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND e.status = 'ready' AND e.ready_day = ?").get(studentId, beijingDay()) as { n: number }).n;
+  const active = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND e.status IN ('queued','generating')").get(studentId) as { n: number }).n;
+  return Math.max(0, config.explainerDailyLimit - ready - active);
+}
+
+function failureMessage(error: string | null): string {
+  switch (error) {
+    case 'answer_mismatch': return '讲解的答案和 AI 解答对不上，没有生成。';
+    case 'invalid_script': return 'AI 写的脚本没通过校验，没有生成。';
+    case 'too_long': return '脚本太长了，没有生成。';
+    case 'rate_limited': return '生成讲解视频太频繁了，过一会儿再试。';
+    default: return '生成讲解视频时出错了，稍后再试。';
+  }
+}
+
+/** 当前讲解状态；不调用模型、不写库。 */
+export function explainerState(itemId: string): ItemExplainer {
+  if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
+  const basis = basisOf(itemId);
+  if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
+  const row = latestRow(itemId, basis.hash);
+  const remaining = remainingToday();
+  if (row?.status === 'ready' && row.script_json) {
+    const script = JSON.parse(row.script_json) as ExplainerScript;
+    return { state: 'ready', script, audio: script.lines.map(line => ({ lineId: line.id, url: `/s/api/items/${itemId}/explainer/audio/${line.id}` })), remainingToday: remaining };
+  }
+  if (row?.status === 'queued' || row?.status === 'generating') return { state: row.status, stage: (row.stage as 'script' | 'voice' | null) ?? null, remainingToday: remaining };
+  // 失败但自动次数没用完：还在后台自动再试，按「排着」显示。
+  if (row?.status === 'failed' && row.attempts < AUTO_ATTEMPTS) return { state: 'queued', stage: null, remainingToday: remaining };
+  if (remaining === 0) return { state: 'limit', remainingToday: 0, message: `今天的 ${config.explainerDailyLimit} 条讲解视频用完了，明天再来。` };
+  if (row?.status === 'failed') return { state: 'failed', message: failureMessage(row.error), retryable: true, remainingToday: remaining };
+  return { state: 'none', remainingToday: remaining };
+}
+
+/** 学生点「生成讲解视频」；retry：失败后点了重试。返回最新状态。 */
+export function requestExplainer(itemId: string, options: { retry?: boolean } = {}): ItemExplainer {
+  if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
+  const basis = basisOf(itemId);
+  if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
+  const current = explainerState(itemId);
+  if (current.state === 'ready' || current.state === 'queued' || current.state === 'generating' || current.state === 'limit') return current;
+  if (current.state === 'failed' && options.retry !== true) return current;
+  const at = now();
+  getDb().prepare("INSERT INTO item_explainer (id, item_id, basis_hash, status, attempts, created_at, updated_at) VALUES (?,?,?,'queued',0,?,?)").run(newId('exp'), itemId, basis.hash, at, at);
+  if (queue?.timer) setImmediate(() => { void drainExplainerQueue(); });
+  return explainerState(itemId);
+}
+
+function failRow(row: Row, error: string): void {
+  try {
+    const changed = getDb().prepare("UPDATE item_explainer SET status = 'failed', stage = NULL, error = ?, attempts = attempts + 1, updated_at = ? WHERE id = ?").run(error, now(), row.id).changes;
+    if (changed) audit('item_explainer_failed', 'item', row.item_id);
+  } catch { /* 题目已不在 */ }
+}
+
+/** 逐句配音：最多 2 句并行，每句最多再重试 2 次；按句子顺序返回。 */
+async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Promise<SynthesizedAudio>): Promise<Array<{ lineId: string; mime: string; audio: Buffer }>> {
+  const results: Array<{ lineId: string; mime: string; audio: Buffer }> = new Array(lines.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < lines.length) {
+      const i = next; next += 1;
+      const line = lines[i]!;
+      let lastError: unknown = null;
+      for (let attempt = 0; attempt <= TTS_RETRIES; attempt += 1) {
+        try { const { mime, audio } = await tts(line.say); results[i] = { lineId: line.id, mime, audio }; lastError = null; break; }
+        catch (error) { lastError = error; }
+      }
+      if (lastError) throw lastError;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(TTS_CONCURRENCY, lines.length) }, () => worker()));
+  return results;
+}
+
+async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: string) => Promise<SynthesizedAudio>): Promise<void> {
+  const itemId = row.item_id;
+  const db = getDb();
+  db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
+  const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution, mistake: basis.mistake });
+  try {
+    const basis = basisOf(itemId);
+    // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
+    if (!basis || basis.hash !== row.basis_hash) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
+
+    let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
+    let validated = validateExplainerScript(result.value);
+    if (!validated.ok) {
+      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true });
+      validated = validateExplainerScript(result.value);
+      if (!validated.ok) { failRow(row, 'invalid_script'); return; }
+    }
+    let script = validated.script;
+    if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
+    if (estimateSeconds(script) > MAX_SECONDS) {
+      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 120 秒，请精简到 120 秒以内后重新输出完整 JSON。'], background: true });
+      validated = validateExplainerScript(result.value);
+      if (!validated.ok) { failRow(row, 'invalid_script'); return; }
+      script = validated.script;
+      if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
+      if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
+    }
+    script = appendEnding(script);
+
+    db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
+    const audio = await synthesizeAll(script.lines, tts);
+    const day = beijingDay();
+    db.exec('BEGIN');
+    try {
+      const insert = db.prepare('INSERT INTO item_explainer_audio (explainer_id, line_id, mime, audio) VALUES (?,?,?,?)');
+      for (const clip of audio) insert.run(row.id, clip.lineId, clip.mime, clip.audio);
+      const changed = db.prepare("UPDATE item_explainer SET status = 'ready', stage = NULL, script_json = ?, error = NULL, ready_day = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(script), day, now(), row.id).changes;
+      db.exec('COMMIT');
+      if (changed) audit('item_explainer_ready', 'item', itemId);
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  } catch (caught) {
+    // 名额让给了前台请求：不算失败、不计次数，排回去等下次空闲再做。
+    if (caught instanceof PreemptedError) {
+      try { db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id); } catch { /* 题目已不在 */ }
+      return;
+    }
+    failRow(row, caught instanceof AiError ? caught.kind : 'internal');
+  }
+}
+
+/** 找下一条要做的：排队中的，或失败但自动次数没用完的；只处理当前指纹的最新一条，过期的清掉。 */
+function nextJob(): { label: string; run: (provider: ExplainerProvider, tts: (text: string) => Promise<SynthesizedAudio>) => Promise<void> } | null {
+  const studentId = ensureStudentProfile().id;
+  const db = getDb();
+  const rows = db.prepare("SELECT e.* FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND (e.status = 'queued' OR (e.status = 'failed' AND e.attempts < ?)) ORDER BY e.created_at, e.rowid").all(studentId, AUTO_ATTEMPTS) as unknown as Row[];
+  for (const row of rows) {
+    const latest = latestRow(row.item_id, row.basis_hash);
+    if (!latest || latest.id !== row.id) continue;
+    const basis = basisOf(row.item_id);
+    if (!basis) continue; // 解答还没就绪：留着，等就绪再做。
+    if (basis.hash !== row.basis_hash) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); continue; }
+    return { label: `explainer:${row.item_id}`, run: (provider, tts) => runExplainer(row, provider, tts) };
+  }
+  return null;
+}
+
+/** 有事就一条一条做，直到没事或者忙起来。同一时间只有一个在跑。 */
+export function drainExplainerQueue(): Promise<void> {
+  if (draining) return draining;
+  if (!queue) return Promise.resolve();
+  const options = queue.options;
+  draining = (async () => {
+    while (queue && !options.busy()) {
+      const job = nextJob();
+      if (!job) break;
+      busyWith = job.label;
+      try { await job.run(options.provider ?? getExplainerProvider(), options.tts ?? synthesizeLine); } finally { busyWith = null; }
+    }
+  })().catch(() => undefined).finally(() => { draining = null; });
+  return draining;
+}
+
+/** 启动后台队列（每个学生进程一个）；返回停止函数。再次调用只更新参数。崩溃遗留的 generating 排回 queued。 */
+export function startExplainerQueue(options: ExplainerQueueOptions): () => void {
+  try { getDb().prepare("UPDATE item_explainer SET status = 'queued', stage = NULL WHERE status = 'generating'").run(); } catch { /* 库还没建好 */ }
+  if (queue?.timer) clearInterval(queue.timer);
+  const intervalMs = options.intervalMs ?? 15_000;
+  const timer = intervalMs > 0 ? setInterval(() => { void drainExplainerQueue(); }, intervalMs) : null;
+  timer?.unref();
+  queue = { options, timer };
+  if (timer) setImmediate(() => { void drainExplainerQueue(); });
+  return () => { if (queue?.timer === timer) { if (timer) clearInterval(timer); queue = null; } };
+}
+
+/** 测试用：清掉进程内的排队状态。 */
+export function resetExplainerQueueForTest(): void {
+  busyWith = null;
+}
+
+/** 正在跑一件后台任务：worker 不因空闲退出。 */
+export function explainerWorkPending(): boolean {
+  return busyWith !== null;
+}
+
+/** 当前就绪讲解的某句配音；没有（未就绪 / 指纹变了 / 没这句）返回 null。 */
+export function explainerAudio(itemId: string, lineId: string): SynthesizedAudio | null {
+  const basis = basisOf(itemId);
+  if (!basis) return null;
+  const row = latestRow(itemId, basis.hash);
+  if (!row || row.status !== 'ready') return null;
+  const clip = getDb().prepare('SELECT mime, audio FROM item_explainer_audio WHERE explainer_id = ? AND line_id = ?').get(row.id, lineId) as { mime: string; audio: Uint8Array } | undefined;
+  return clip ? { mime: clip.mime, audio: Buffer.from(clip.audio) } : null;
+}

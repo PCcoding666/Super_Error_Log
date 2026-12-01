@@ -2,6 +2,7 @@
  * 学生端单页应用（client/）和服务器 JSON 接口（src/web/api.ts）共用的数据形状。
  * 只放类型，不放实现：客户端用 Bundler 解析直接引用这个文件。
  */
+import type { ExplainerScript } from '../explainer/script.js';
 
 /** requestId：这次请求的编号（响应头 x-sel-request-id 同一个值）；页面上显示成「错误编号」，排查时在服务器日志里按它找。 */
 export interface ApiError { error: { code: string; message: string; requestId?: string } }
@@ -86,6 +87,20 @@ export type ItemInsight =
 
 /** 学生拍照录入的答案：reading 转写中；done 有文字（可改）；not_found 照片里没找到这道题；failed 没转写出来。 */
 export interface ItemAnswerPhoto { id: string; status: 'reading' | 'done' | 'not_found' | 'failed'; text: string | null; imageUrl: string }
+
+/**
+ * 详情页的讲解短视频（浏览器里播放；服务器只产脚本 JSON 和每句一条音频）。只在 AI 解答就绪后生成。
+ * unavailable：解答没就绪 / 失败 / 当前 AI 模式不支持；none：还没生成；limit：今天 5 条用完；
+ * queued/generating：排队 / 正在生成（stage 区分写脚本还是配音）；ready：可播放（script + 每句音频地址）；
+ * failed：没生成出来，retryable 为 true 时可点重试。remainingToday：今天还能生成几条（北京自然日，失败不计）。
+ */
+export type ItemExplainer =
+  | { state: 'unavailable'; message: string }
+  | { state: 'none'; remainingToday: number }
+  | { state: 'limit'; remainingToday: 0; message: string }
+  | { state: 'queued' | 'generating'; stage: 'script' | 'voice' | null; remainingToday: number }
+  | { state: 'ready'; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; remainingToday: number }
+  | { state: 'failed'; message: string; retryable: boolean; remainingToday: number };
 
 /** 学生自己记的备注；没记过时 text 为空串、updatedAt 为 null。 */
 export interface ItemRemark { text: string; updatedAt: string | null }

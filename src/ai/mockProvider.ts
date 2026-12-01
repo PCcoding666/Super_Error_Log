@@ -14,6 +14,8 @@ import type {
   InsightProvider,
   InsightRequest,
   AnswerPhotoRequest,
+  ExplainerProvider,
+  ExplainerRequest,
   MatchInput,
   MatchResult,
   SuggestInput,
@@ -21,6 +23,7 @@ import type {
 import { FOLLOWUP_FALLBACK_QUESTION, validateAnswerReading, validateInsight, validateLearningContext, type AnswerReading, type Coaching, type Insight, type Diagnosis, type FollowupAsk, type FollowupSummarize, type CorrectionProposalResult } from './evidence.js';
 import { ATTEMPT_STATES, CAUSES, type Subject } from '../domain/types.js';
 import type { StageResult } from './chatClient.js';
+import type { ExplainerScript } from '../explainer/script.js';
 
 export interface FixtureManifestItem {
   filename: string;
@@ -83,7 +86,7 @@ function scriptedHelpInsight(questionText: string): Insight | null {
   });
 }
 
-export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider {
+export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider, ExplainerProvider {
   readonly name = 'mock';
   private manifest: Map<string, FixtureManifestItem> | null = null;
   private fault: string;
@@ -268,6 +271,34 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
     const e = validateLearningContext(request.context);
     const value = validateAnswerReading({ found: true, text: `【mock】第 ${e.questionNumber} 题答案：$x = 4$` });
     return { value, run: { stage: 'answer_read', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
+  }
+
+  /** 确定性讲解脚本：question（题干前 60 字）+ steps（tex x+2=6）+ challenge，answer 用传入的 insight 答案；必然通过 validateExplainerScript。 */
+  async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
+    const e = validateLearningContext(request.context);
+    const script: ExplainerScript = {
+      version: 1,
+      title: '这道题怎么想',
+      answer: request.insight.answer,
+      lines: [
+        { id: 'h1', say: '这道题先别急着下笔，我们一步一步慢慢来看。', sub: '先别急着下笔，一步一步看' },
+        { id: 'h2', say: '很多同学一上来就代数字，结果越算越乱。', sub: '别一上来就代数字' },
+        { id: 'g1', say: '先别往下看，自己想三秒。', sub: '先自己想三秒', pause: 3 },
+        { id: 'g2', say: '关键是先把题目里隐藏的等量关系找出来。', sub: '先找出 **等量关系**' },
+        { id: 's1', say: '先把题目里的已知条件列成一个方程。', sub: '把已知条件列成方程' },
+        { id: 's2', say: '然后两边同时化简，慢慢解出未知数。', sub: '两边化简，解出未知数' },
+        { id: 's3', say: '最后记得把答案代回原题仔细检验一遍。', sub: '把答案代回原题检验' },
+        { id: 't1', say: '最常见的易错点是移项忘记变号，一定要小心。', sub: '移项记得 **变号**' },
+        { id: 'x1', say: '换个数字再练一次，先自己想三秒。', sub: '换个数字再练一次', pause: 3 },
+        { id: 'x2', say: '用同样的方法，你也能自己独立做对。', sub: '用同样方法独立做对' },
+      ],
+      scenes: [
+        { type: 'question', from: 'h1', stem: e.questionText.slice(0, 60) },
+        { type: 'steps', from: 'g2', title: '列式求解', rows: [{ tex: 'x+2=6', at: { line: 's1' } }, { tex: 'x=4', at: { line: 's2' } }], result: { text: 'x=4', at: { line: 's3' } } },
+        { type: 'challenge', from: 'x1', question: '如果 x+3=7，x 等于几？', answer: 'x=4', work: 'x+3=7', at: { line: 'x2' } },
+      ],
+    };
+    return { value: script, run: { stage: 'explainer', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
 
   async proposeCorrection(evidence: LearningContext, instruction: string): Promise<CorrectionProposalResult> {
