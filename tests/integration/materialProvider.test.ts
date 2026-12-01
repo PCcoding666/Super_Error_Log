@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import sharp from 'sharp';
-import { MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { markOutcome } from '../../src/materials/markText.js';
 import { MAX_INPUT_TOKEN_RESERVATION, reserveImageTokens } from '../../src/ai/chatClient.js';
 import { assertV2AiConfigured } from '../../src/v2/aiConfigGuard.js';
 
@@ -156,7 +157,7 @@ describe('grounded material provider protocol', () => {
     const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
     expect(result.fragments.map(x => [x.role, x.text, x.check])).toEqual([['question', 'visible q', 'passed'], ['student_work', 'visible w', 'passed']]);
     expect(result.fragments.every(x => x.sourceHash === source.sourceHash)).toBe(true);
-    expect(result.runs.every(r => r.promptVersion === 'material-v1.4')).toBe(true);
+    expect(result.runs.every(r => r.promptVersion === 'material-v1.5')).toBe(true);
     expect(f.requests[0]!.messages[0]!.content).toContain('不要外包schema');
   });
 
@@ -245,8 +246,8 @@ describe('grounded material provider protocol', () => {
     expect(later.length).toBeGreaterThan(0);
     expect(later.every(request => (request.messages[1]!.content as { type: string }[]).filter(part => part.type === 'image_url').length === 1)).toBe(true);
     expect(later.every(request => JSON.stringify(request.messages).includes(MULTI_PAGE_READ_NOTE))).toBe(true);
-    expect(result.runs[0]?.promptVersion).toBe('material-v1.4');
-    expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.4')).toBe(true);
+    expect(result.runs[0]?.promptVersion).toBe('material-v1.5');
+    expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.5')).toBe(true);
   });
 
   it('keeps mock deterministic and offline, and real configuration fail-hard', async () => {
@@ -486,6 +487,113 @@ describe('grounded material provider protocol', () => {
     expect(result.fragments.find(item => item.role === 'teacher_mark' && item.text === '错')).toMatchObject({ number: '2', check: 'passed' });
     expect(result.fragments.find(item => item.role === 'teacher_mark' && item.text === '圈')).toMatchObject({ number: '2', check: 'unchecked' });
     expect(f.requests.some(request => JSON.stringify(request.messages).includes('teacher_mark 框住批改痕迹'))).toBe(true);
+  });
+
+  it('checks a cross seen only while verifying other regions, once, and files it under the question it sits on', async () => {
+    // A red cross drawn over the answer to question 5: the located mark box is read as the answer underneath,
+    // while three other verify calls each report the cross again in their own words.
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q1', role: 'question', number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.12, width: 0.84, height: 0.03 } },
+          { key: 'sw1', role: 'student_work', number: '1', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.86, y: 0.12, width: 0.06, height: 0.03 } },
+          { key: 'q5', role: 'question', number: '5', subpart: null, page: 1, order: 2, requiresDiagram: false, box: { x: 0.02, y: 0.47, width: 0.86, height: 0.04 } },
+          { key: 'm5', role: 'teacher_mark', number: '5', subpart: null, page: 1, order: 3, requiresDiagram: false, box: { x: 0.89, y: 0.46, width: 0.09, height: 0.08 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'read' && c.candidate?.key === 'm5') { send(res, { candidateKey: 'm5', text: '120°', uncertainties: [] }); return; }
+      if (c.operation === 'verify' && c.candidate?.key === 'm5') {
+        send(res, [
+          { candidateKey: 'm5', check: 'failed', coverage: 'incomplete', textMatches: false, roleMatches: false, uncertainties: ['框里是学生写的答案'] },
+          { role: 'teacher_mark', text: '✗', bbox: { x: 0.90, y: 0.46, width: 0.08, height: 0.08 } },
+          { role: 'student_work', text: '2πr', box: { x: 0.40, y: 0.125, width: 0.07, height: 0.02 } },
+        ]);
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q1') { send(res, [verifyPassed('q1'), { role: 'teacher_mark', text: '红色叉号(判错)', box: { x: 0.89, y: 0.45, width: 0.09, height: 0.09 } }]); return; }
+      if (c.operation === 'verify' && c.candidate?.key === 'sw1') {
+        send(res, [verifyPassed('sw1'), { role: 'teacher_mark', text: '×', box: { x: 0.88, y: 0.46, width: 0.10, height: 0.08 } }, { role: 'student_work', text: '草稿', box: { x: 0.40, y: 0.25, width: 0.05, height: 0.03 } }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const marks = result.fragments.filter(item => item.role === 'teacher_mark');
+    expect(marks.find(item => item.text === '120°')).toMatchObject({ number: '5', check: 'failed' });
+    const cross = marks.filter(item => item.text !== '120°');
+    expect(cross).toHaveLength(1);
+    expect(cross[0]).toMatchObject({ number: '5', check: 'passed', uncertainties: [] });
+    expect(markOutcome(cross[0]!.text)).toBe('wrong');
+    const recoveredChecks = f.requests.filter(request => context(request).operation === 'verify' && String(context(request).candidate?.key).startsWith('recovered_'));
+    expect(recoveredChecks).toHaveLength(1);
+    // Seen while verifying question 5's mark, but it sits on question 1; the draft between questions belongs to neither.
+    expect(result.fragments.find(item => item.text === '2πr')).toMatchObject({ role: 'student_work', number: '1', check: 'unchecked' });
+    expect(result.fragments.find(item => item.text === '草稿')).toMatchObject({ role: 'student_work', number: null, check: 'unchecked' });
+    const reads = f.requests.filter(request => context(request).operation === 'read');
+    expect(reads.filter(request => JSON.stringify(context(request)).includes(READ_MARK_NOTE)).map(request => context(request).candidate?.key)).toEqual(['m5']);
+  });
+
+  it('keeps a recovered cross that passed, or can be checked, where a mark with the same reading failed', async () => {
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q1', role: 'question', number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.10, width: 0.80, height: 0.05 } },
+          { key: 'm1', role: 'teacher_mark', number: '1', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.85, y: 0.10, width: 0.08, height: 0.06 } },
+          { key: 'q2', role: 'question', number: '2', subpart: null, page: 1, order: 2, requiresDiagram: false, box: { x: 0.02, y: 0.40, width: 0.80, height: 0.05 } },
+          { key: 'm2', role: 'teacher_mark', number: '2', subpart: null, page: 1, order: 3, requiresDiagram: false, box: { x: 0.85, y: 0.40, width: 0.08, height: 0.06 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'read' && c.candidate?.key === 'm1') { send(res, { candidateKey: 'm1', text: '✗', uncertainties: [] }); return; }
+      if (c.operation === 'read' && c.candidate?.key === 'm2') { send(res, { candidateKey: 'm2', text: '×', uncertainties: [] }); return; }
+      if (c.operation === 'verify' && (c.candidate?.key === 'm1' || c.candidate?.key === 'm2')) {
+        send(res, { candidateKey: c.candidate.key, check: 'failed', coverage: 'incomplete', textMatches: true, roleMatches: true, uncertainties: ['框只框到半个叉'] });
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q1') {
+        // The model checked the cross itself while verifying question 1.
+        send(res, [verifyPassed('q1'), { role: 'teacher_mark', text: '红色叉号(判错)', check: 'passed', uncertainties: [], box: { x: 0.85, y: 0.10, width: 0.09, height: 0.06 } }]);
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q2') {
+        send(res, [verifyPassed('q2'), { role: 'teacher_mark', text: '✗', box: { x: 0.85, y: 0.40, width: 0.09, height: 0.06 } }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const passedMarks = (number: string) => result.fragments.filter(item => item.role === 'teacher_mark' && item.number === number && item.check === 'passed');
+    expect(passedMarks('1')).toEqual([expect.objectContaining({ text: '红色叉号(判错)' })]);
+    expect(passedMarks('2')).toEqual([expect.objectContaining({ text: '✗' })]);
+    expect(result.fragments.filter(item => item.role === 'teacher_mark' && item.check === 'failed').map(item => item.number).sort()).toEqual(['1', '2']);
+    // Only the unchecked recovery needed a check of its own.
+    expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(1);
+  });
+
+  it('stops checking recovered marks at the per-page limit and leaves the rest unchecked', async () => {
+    const extra = MAX_RECOVERED_VERIFIES + 1;
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'verify' && c.candidate?.key === 'q') {
+        send(res, [
+          { candidateKey: 'q', check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] },
+          ...Array.from({ length: extra }, (_, index) => ({ role: 'teacher_mark', text: '×', number: '1', box: { x: 0.02 + (index % 6) * 0.16, y: 0.3 + Math.floor(index / 6) * 0.2, width: 0.05, height: 0.05 } })),
+        ]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const crosses = result.fragments.filter(item => item.role === 'teacher_mark' && item.text === '×');
+    expect(crosses).toHaveLength(extra);
+    expect(crosses.filter(item => item.check === 'passed')).toHaveLength(MAX_RECOVERED_VERIFIES);
+    expect(crosses.filter(item => item.check === 'unchecked')).toHaveLength(1);
+    expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(MAX_RECOVERED_VERIFIES);
   });
 
   it('keeps sibling questions when one verify payload stays invalid', async () => {

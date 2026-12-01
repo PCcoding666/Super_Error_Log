@@ -1,0 +1,71 @@
+name: Notify deploy
+# main 上由 push 触发的 CI 结束后（含重跑某个任务）通知 Grok Bot 跟进发布与生产健康（指令见 docs/agents/grok-bot-prompt.md）。
+# 不 checkout，不跑第三方 action，不执行仓库内容；只读查一次提交对应的 PR 编号。
+# URL 与 Authorization 头只来自 secrets，不入库、不打印。不改变 CI / 发布行为。
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  notify:
+    name: notify grok bot
+    # 只认本仓库 main 上的 push：来自 PR 或 fork 的 CI 运行即使分支名叫 main 也不通知。
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: POST deploy result to webhook
+        shell: bash
+        env:
+          WEBHOOK_URL: ${{ secrets.GROKBOT_ISSUE_WEBHOOK_URL }}
+          WEBHOOK_AUTH: ${{ secrets.GROKBOT_ISSUE_WEBHOOK_AUTH }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_URL}" ] || [ -z "${WEBHOOK_AUTH}" ]; then
+            echo "::warning::GROKBOT_ISSUE_WEBHOOK_URL or GROKBOT_ISSUE_WEBHOOK_AUTH is empty; skipping deploy notification"
+            exit 0
+          fi
+          if ! [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${RUN_ID}" =~ ^[0-9]+$ ]] || ! [[ "${RUN_ATTEMPT}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Refusing to notify: unexpected sha, run id or attempt"
+            exit 1
+          fi
+          case "${CONCLUSION}" in
+            success|failure|cancelled|timed_out|action_required|neutral|skipped|stale|startup_failure) ;;
+            *) echo "::error::Refusing to notify: unexpected conclusion"; exit 1 ;;
+          esac
+          # The merged PR for this commit, if any; a lookup failure only drops the number.
+          pr_number="$(gh api "repos/${REPO}/commits/${SHA}/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null || true)"
+          if ! [[ "${pr_number}" =~ ^[0-9]+$ ]]; then
+            pr_number=""
+          fi
+          payload="$(jq -nc \
+            --arg repo "${REPO}" \
+            --arg sha "${SHA}" \
+            --argjson run_id "${RUN_ID}" \
+            --argjson run_attempt "${RUN_ATTEMPT}" \
+            --arg conclusion "${CONCLUSION}" \
+            --arg pr "${pr_number}" \
+            --arg run_url "${RUN_URL}" \
+            '{event: "deploy", repo: $repo, sha: $sha, run_id: $run_id, run_attempt: $run_attempt, conclusion: $conclusion,
+              pr_number: (if $pr == "" then null else ($pr | tonumber) end), run_url: $run_url}')"
+          echo "Posting deploy notification."
+          curl --fail-with-body --max-time 20 --retry 2 \
+            --silent --show-error \
+            --request POST \
+            --header "Authorization: ${WEBHOOK_AUTH}" \
+            --header "Content-Type: application/json" \
+            --data "${payload}" \
+            --output /tmp/grokbot-deploy-webhook-body \
+            "${WEBHOOK_URL}"
+          echo "Deploy notification delivered."

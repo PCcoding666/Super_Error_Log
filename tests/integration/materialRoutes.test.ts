@@ -210,6 +210,25 @@ it('rejects a second materials photo with capacity_full, Retry-After, and x-sel-
     expect(blocked.headers.get('retry-after')).toBe('30');
 });
 
+it('does not pause an admitted upload when a post-decode RSS check would fail', async () => {
+    const f = await fixture();
+    const calls: boolean[] = [];
+    const spy = vi.spyOn(MobileRecognitionService.prototype, 'acceptingJobs').mockImplementation((options?: { ignoreRss?: boolean }) => {
+        const ignoreRss = options?.ignoreRss === true;
+        calls.push(ignoreRss);
+        // The gate before decode may pass. A second full RSS check is the self-pause this upload must not hit.
+        if (!ignoreRss && calls.filter(flag => !flag).length > 1) return false;
+        return true;
+    });
+    try {
+        const capture = await (await f.post('/materials/captures', { requestId: randomUUID() })).json() as { id: string };
+        const response = await f.upload(capture.id);
+        expect(response.status).toBe(200);
+        expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: 1 });
+        expect(calls).toEqual([false, true]);
+    } finally { spy.mockRestore(); }
+});
+
 it('pauses a materials upload with service_paused, Retry-After, and x-sel-error-code when jobs are not accepted', async () => {
     const f = await fixture();
     const spy = vi.spyOn(MobileRecognitionService.prototype, 'acceptingJobs').mockReturnValue(false);

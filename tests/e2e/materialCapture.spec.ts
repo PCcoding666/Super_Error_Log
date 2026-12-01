@@ -116,6 +116,7 @@ test('new queue normalizes a 48MP image to a real bounded JPEG and tags remain o
     expect(original.ok()).toBe(true);
     expect(original.headers()['content-type']).toContain('image/jpeg');
     expect(await sharp(await original.body()).metadata()).toMatchObject({ format: 'jpeg', width: 4096, height: 3072 });
+    // The browser resize of an 8064×6048 frame, then the server decode of the bounded JPEG, can exceed the default 5s on CI.
     await expect(page.getByText('照片已保存，可以先离开', { exact: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('photo-count')).toHaveText('已拍 1 张');
 });

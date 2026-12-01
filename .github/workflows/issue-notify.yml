@@ -61,7 +61,7 @@ jobs:
             --arg title "${ISSUE_TITLE}" \
             --arg url "${ISSUE_URL}" \
             --arg author "${ISSUE_AUTHOR}" \
-            '{repo: $repo, number: $number, title: $title, url: $url, author: $author}')"
+            '{event: "issue_opened", repo: $repo, number: $number, title: $title, url: $url, author: $author}')"
 
           echo "Posting issue notification."
           curl --fail-with-body --max-time 20 --retry 2 \
