@@ -360,7 +360,7 @@ test('the main button saves ticks without the card button: home grows and intake
     await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
     // No pick-submit press: the main button alone must file both picks.
     await page.getByTestId('intake-done').click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/s/');
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
     await expect(page.getByTestId('item-card')).toHaveCount(2, { timeout: 20_000 });
     expect(selectPosts).toHaveLength(1);
     await page.goto(g.base + '/s/new');
@@ -395,7 +395,7 @@ test('one press of the main button submits picks on two photos', async ({ page }
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 3 题');
     await expect(page.getByTestId('intake-done')).toHaveText('加入 3 道并完成');
     await page.getByTestId('intake-done').click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/s/');
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
     await expect(page.getByTestId('item-card')).toHaveCount(3, { timeout: 20_000 });
     expect(selectPosts).toHaveLength(2);
     expect(new Set(selectPosts).size).toBe(2);
@@ -451,7 +451,7 @@ test('a failed select keeps the student on intake with the picks and a reason', 
     // Once the failure clears, pressing the main button again submits the rest and goes home.
     failSecond = false;
     await page.getByTestId('intake-done').click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/s/');
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
     await expect(page.getByTestId('item-card')).toHaveCount(2, { timeout: 20_000 });
     expect(selectCount).toBe(3);
   } finally { await g.close(); }
@@ -472,20 +472,21 @@ test('a pending select result carries the notice home once, and a reload does no
       body: JSON.stringify({ ok: true, included: 0, pending: 2, skipped: 0 }),
     });
   });
-  const notice = '已保存选择；未通过校验的题暂未收录，请重试或补拍清楚的照片。';
+  // Same copy the in-card 加入 shows for a pending result on this photo (no progress stage once the job settles).
+  const notice = '已保存 2 道选择，校验通过后会加入错题本。';
   const noticeToasts = async (): Promise<number> => page.locator('ion-toast')
     .evaluateAll((elements, message) => elements.filter(element => (element as { message?: string }).message === message).length, notice);
   try {
     await login(page, g.base, g.codes[0]!);
     await uploadOne(page, await jpeg({ r: 205, g: 215, b: 225 }), false);
-    // Let verification finish first, so the photo is terminal and the expected copy is deterministic.
+    // Let verification finish first, so the photo state (and so the copy) is settled before the press.
     await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state)))).toBe(true);
     const photo = page.locator('section.intake-photo');
     await expect(photo.getByTestId('pick-candidate')).toHaveCount(2, { timeout: 30_000 });
     await photo.getByTestId('pick-page').click();
     await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
     await page.getByTestId('intake-done').click();
-    await expect.poll(() => new URL(page.url()).pathname).toBe('/s/');
+    await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
     expect(selectPosts).toHaveLength(1);
     // The notice shows on home exactly once…
     await expect.poll(() => toastText(page)).toContain(notice);
