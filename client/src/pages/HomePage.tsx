@@ -4,7 +4,7 @@ import {
 } from '@ionic/react';
 import { cameraOutline, checkmark, checkmarkCircleOutline, chevronDown, gridOutline, listOutline, optionsOutline, searchOutline, settingsOutline, trashOutline } from 'ionicons/icons';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { NotebookItem, NotebookResponse } from '../../../src/web/apiTypes';
 import { CaptureDock, CaptureEntry } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
@@ -44,6 +44,15 @@ export function HomePage(): ReactNode {
   const [toast, setToast] = useState<{ id: number; message: string; undo?: string[] } | null>(null);
   const showToast = (message: string, undo?: string[]): void => setToast({ id: ++toastSequence.current, message, undo });
   const [connected, setConnected] = useState(params.get('paired') === '1' || params.get('login') === '1');
+  // 录入页主按钮保存勾选后回首页时，把「已保存选择」的提示带过来：录入页的 toast 随导航消失，
+  // 这里显示一次并清掉导航 state，刷新或再次进入不会重复弹。
+  const location = useLocation();
+  const intakeNotice = (location.state as { intakeNotice?: string } | null)?.intakeNotice ?? null;
+  useEffect(() => {
+    if (!intakeNotice) return;
+    showToast(intakeNotice);
+    navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
+  }, [intakeNotice, location.pathname, location.search, navigate]);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
   const capture = useCaptureSession();
   // routerLink 会把 ion-button 画成 shadow DOM 里的 <a href>。点在图标上时，iOS 会先给按钮
@@ -226,7 +235,7 @@ export function HomePage(): ReactNode {
         <b>{data.total ? '没有符合筛选的题' : '拍一张你的错题照片'}</b>
         <p>{data.total ? '换个章节或状态试试。' : 'AI 会找出错题，放进这里。'}</p>
         {data.total ? <IonButton fill="clear" onClick={() => patch({ chapter: '', tag: '', q: '' })}>清除筛选</IonButton> : capture.pages.length ? null : <div className="empty-actions">
-          <CaptureEntry className="pick-button pick-solid" testId="capture-add">新增</CaptureEntry>
+          <CaptureEntry className="pick-button pick-solid" testId="capture-add" inputId="home-capture-input">新增</CaptureEntry>
         </div>}
       </div> : null}
       {data?.groups.map(group => <section key={group.key} className="group">
@@ -238,7 +247,7 @@ export function HomePage(): ReactNode {
       <div className={capture.pages.length ? 'bottom-space tall' : 'bottom-space'} />
       {!selecting ? <>
         <IonFab vertical="bottom" horizontal="start" slot="fixed"><IonFabButton color="light" size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={() => setSearchOpen(open => !open)}><IonIcon icon={searchOutline} /></IonFabButton></IonFab>
-        <CaptureDock placement="corner" showAdd={!(data && !items.length && !data.total && capture.pages.length === 0)} showMode={!(data && !items.length && !data.total && capture.pages.length === 0)} />
+        <CaptureDock placement="corner" showAdd={!(data && !items.length && !data.total && capture.pages.length === 0)} />
       </> : <IonFab vertical="bottom" horizontal="end" slot="fixed"><IonFabButton color="danger" className="corner" aria-label="移除所选" data-testid="discard-selected" disabled={!selected.size} onClick={() => setConfirming(true)}><IonIcon icon={trashOutline} /></IonFabButton></IonFab>}
       <IonActionSheet isOpen={confirming} onDidDismiss={() => setConfirming(false)} header={`把这 ${selected.size} 道移出错题本？`} subHeader="原图保留，移出后可以撤销。"
         buttons={[{ text: '移除', role: 'destructive', handler: () => { void discard([...selected]); } }, { text: '取消', role: 'cancel' }]} />

@@ -20,6 +20,14 @@ spec = importlib.util.spec_from_file_location('deploy_version', str(SOURCE))
 deploy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(deploy)
 
+
+def fake_live_backup(backup, log):
+    """Stand-in for the live tar: since #174 the deploy tool checks files.tar is a real archive before stopping."""
+    with tarfile.open(str(backup / 'files.tar'), 'w') as archive:
+        info = tarfile.TarInfo('var/lib/super-error-log')
+        info.type = tarfile.DIRTYPE
+        archive.addfile(info)
+
 LOGIN_PAGE = '邀请码 <script src="/s/assets/app-1.js"></script>'.encode('utf-8')
 
 
@@ -152,6 +160,7 @@ class DeployFlowVersionChecks(unittest.TestCase):
 
         make_archive(self.job / 'release.tar.gz', with_manifest)
         with patch.object(deploy, 'run'), \
+                patch.object(deploy, 'backup_files_live', side_effect=fake_live_backup), \
                 patch.object(deploy, 'busy', return_value=0), \
                 patch.object(deploy, 'healthy', return_value=True) as health, \
                 patch.object(deploy, 'wait_healthy', side_effect=wait), \

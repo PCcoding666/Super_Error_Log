@@ -118,19 +118,17 @@ async function main(): Promise<void> {
 
     await page.getByTestId('empty-notebook').waitFor();
     await page.locator('[data-testid="capture-dock"]:visible').waitFor();
-    await page.waitForFunction(() => document.querySelector('[data-testid="capture-dock"]')?.getAttribute('data-capture-choice') === 'sheet');
-    await page.locator('[data-testid="capture-add"]:visible').click();
-    await page.getByTestId('capture-mode-sheet').waitFor();
-    await page.getByTestId('capture-mode-single').waitFor();
-    await page.getByTestId('capture-mode-multi').waitFor();
-    await page.getByTestId('capture-start').waitFor();
+    // #111：空闲材料页的「新增」是按记住模式直接打开相机/相册的真实文件框，旁边是「单页 ▾」模式入口。
+    // 不再先弹单页/多页层；配图拍这个空闲入口本身，不点开系统选择器。
+    await page.waitForFunction(() => document.querySelector('[data-testid="capture-dock"]')?.getAttribute('data-capture-choice') === 'direct');
+    await page.locator('[data-testid="capture-mode-control"]:visible').last().waitFor();
     await page.getByText('拍一张你的错题照片').waitFor();
     await page.getByText('AI 会找出错题，放进这里。').waitFor();
     if (await page.getByText('拍一张批改过的卷子').count()) throw new Error('notebook-empty still shows the old empty-state headline');
     await save(page, 'notebook-empty');
     if (onlyEmpty) return;
 
-    await page.locator('#camera-input').setInputFiles([
+    await page.locator('#home-capture-input').setInputFiles([
       { name: 'exam.jpg', mimeType: 'image/jpeg', buffer: exam },
       { name: 'factor.jpg', mimeType: 'image/jpeg', buffer: factor },
     ]);

@@ -32,19 +32,18 @@ async function enterCode(page: Page, gateway: MaterialGateway): Promise<void> {
   await expect(page.getByRole('heading', { name: STAGE_HEADING })).toBeVisible();
 }
 
-/** 登录并选好初中，停在空的错题本。单页 / 多页已经在页面上，入口是文件框。 */
+/** 登录并选好初中，停在空的错题本。#111：入口是按记住模式直接打开的真实文件框。 */
 async function login(page: Page, gateway: MaterialGateway): Promise<void> {
   await enterCode(page, gateway);
   await page.getByRole('button', { name: '初中', exact: true }).click();
   await expect(page.getByTestId('empty-notebook')).toBeVisible();
-  await expect(page.locator('[data-testid="capture-dock"]:visible')).toHaveAttribute('data-capture-choice', 'sheet');
+  await expect(page.locator('[data-testid="capture-dock"]:visible')).toHaveAttribute('data-capture-choice', 'direct');
+  await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
 }
 
-/** 从空错题本传一张合成照片（单页），停在录入页。 */
+/** 从空错题本传一张合成照片（默认单页），停在录入页。 */
 async function uploadSingle(page: Page): Promise<void> {
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
-  await page.getByTestId('capture-mode-single').click();
-  await page.locator('#camera-input').setInputFiles(await jpeg());
+  await page.locator('#home-capture-input').setInputFiles(await jpeg());
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
 }
 
@@ -313,7 +312,8 @@ test('用指针点拍摄模式不会打开系统选择器；选完照片后入�
   const count = page.getByTestId('capture-count');
   let opened = false;
   page.on('filechooser', () => { opened = true; });
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
+  // #111：单页/多页层只从显式模式入口打开；「新增」本身是直接打开选择器的文件框。
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
   await page.getByTestId('capture-mode-multi').click();
   await page.waitForTimeout(150);
   expect(opened).toBe(false);
@@ -325,8 +325,12 @@ test('用指针点拍摄模式不会打开系统选择器；选完照片后入�
   await expectNoRing(page.locator('[data-testid="capture-add"]:visible').last(), '预览条上的「新增」，指针选完照片后');
   await page.getByTestId('capture-set-discard').click();
 
-  await uploadSingle(page);
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
+  // #111 remembers the 多页 chosen above, so switch back to 单页 explicitly to reach intake with one photo.
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
+  await page.getByTestId('capture-mode-single').click();
+  await pickWithPointer(page, page.getByTestId('capture-start'));
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
   await page.getByTestId('capture-mode-multi').click();
   const intakeStart = page.getByTestId('capture-start');
   await pickWithPointer(page, intakeStart);
@@ -336,7 +340,8 @@ test('用指针点拍摄模式不会打开系统选择器；选完照片后入�
 
 test('用键盘走到「单页 / 多页」和「开始」时有看得见的焦点框', async ({ page, gateway }) => {
   await login(page, gateway);
-  await page.locator('[data-testid="capture-add"]:visible').last().click();
+  // #111：模式层从显式模式入口打开，层内仍是 单页 / 多页 / 开始。
+  await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
   const single = page.getByTestId('capture-mode-single');
   const multi = page.getByTestId('capture-mode-multi');
   const start = page.getByTestId('capture-start');
