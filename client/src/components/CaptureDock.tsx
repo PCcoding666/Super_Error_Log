@@ -1,4 +1,5 @@
-import { useIonViewWillEnter, useIonViewWillLeave } from '@ionic/react';
+import { IonIcon, useIonViewWillEnter, useIonViewWillLeave } from '@ionic/react';
+import { camera } from 'ionicons/icons';
 import { useNavigate } from 'react-router-dom';
 import { flushSync } from 'react-dom';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -167,39 +168,42 @@ export function CaptureDock(props: {
     uploader.add(staged.map(page => page.file), { hints: hintsForPages(staged), setId: crypto.randomUUID() });
     navigate('/new');
   };
-  const add = props.showAdd === false && !tray ? null : <CaptureEntry
-    className={props.placement === 'inline' ? 'pick-button pick-text' : 'pick-button pick-solid capture-add-fab'}
-    testId="capture-add"
-  >新增</CaptureEntry>;
+  // #128: the inline intake entry is a compact 44×44 icon button. It stays the same real
+  // combined file label (#camera-input, data-testid capture-add) from #111 — one input that opens
+  // the system camera/album sheet — only its appearance changes. 「新增」 is kept as visually-hidden
+  // text so the accessible label and existing text assertions are unchanged.
+  const add = props.showAdd === false && !tray ? null : (props.placement === 'inline'
+    ? <CaptureEntry className="pick-button intake-capture-button" testId="capture-add">
+      <IonIcon icon={camera} aria-hidden="true" />
+      <span className="intake-capture-text">新增</span>
+    </CaptureEntry>
+    : <CaptureEntry className="pick-button pick-solid capture-add-fab" testId="capture-add">新增</CaptureEntry>);
   const control = showCaptureModeControl(route, pages.length) ? <CaptureModeControl placement={props.placement} pageCount={pages.length} /> : null;
-  const body = <>
-    {tray ? <div className="capture-tray" data-testid="capture-tray">
-      <div className="capture-tray-head">
-        <p data-testid="capture-count">已拍 {pages.length} 张</p>
-        <span className="capture-tray-actions">
-          <button type="button" className="capture-discard" data-testid="capture-set-discard" onClick={() => captureSession.discard()}>放弃这组</button>
-          <button type="button" className="capture-done" data-testid="capture-set-done" onClick={finish}>完成</button>
-        </span>
-      </div>
-      <ul className="capture-film" aria-label="这次拍的页">
-        {pages.map((page, index) => <li key={page.id} data-testid="capture-page">
-          {page.previewUrl ? <img src={page.previewUrl} alt="" /> : <span className="capture-film-fallback" aria-hidden="true" />}
-          <button type="button" className="capture-page-delete" aria-label={`删除第 ${index + 1} 张`} data-testid="capture-page-delete" onClick={() => captureSession.remove(page.id)}>×</button>
-          <div className="capture-kinds" role="group" aria-label={`第 ${index + 1} 张是`}>
-            <button type="button" aria-pressed={page.kind === 'paper'} onClick={() => captureSession.setKind(page.id, page.kind === 'paper' ? null : 'paper')}>试卷</button>
-            <button type="button" aria-pressed={page.kind === 'answer_sheet'} onClick={() => captureSession.setKind(page.id, page.kind === 'answer_sheet' ? null : 'answer_sheet')}>答题卡</button>
-          </div>
-        </li>)}
-      </ul>
-      {overflow ? <p className="capture-overflow" data-testid="capture-overflow">一次最多 {MAX_SET_PAGES} 页</p> : null}
-    </div> : null}
-    {props.placement === 'corner' ? control : null}
-    {add}
-    {props.placement === 'inline' ? control : null}
-  </>;
+  const trayBlock = tray ? <div className="capture-tray" data-testid="capture-tray">
+    <div className="capture-tray-head">
+      <p data-testid="capture-count">已拍 {pages.length} 张</p>
+      <span className="capture-tray-actions">
+        <button type="button" className="capture-discard" data-testid="capture-set-discard" onClick={() => captureSession.discard()}>放弃这组</button>
+        <button type="button" className="capture-done" data-testid="capture-set-done" onClick={finish}>完成</button>
+      </span>
+    </div>
+    <ul className="capture-film" aria-label="这次拍的页">
+      {pages.map((page, index) => <li key={page.id} data-testid="capture-page">
+        {page.previewUrl ? <img src={page.previewUrl} alt="" /> : <span className="capture-film-fallback" aria-hidden="true" />}
+        <button type="button" className="capture-page-delete" aria-label={`删除第 ${index + 1} 张`} data-testid="capture-page-delete" onClick={() => captureSession.remove(page.id)}>×</button>
+        <div className="capture-kinds" role="group" aria-label={`第 ${index + 1} 张是`}>
+          <button type="button" aria-pressed={page.kind === 'paper'} onClick={() => captureSession.setKind(page.id, page.kind === 'paper' ? null : 'paper')}>试卷</button>
+          <button type="button" aria-pressed={page.kind === 'answer_sheet'} onClick={() => captureSession.setKind(page.id, page.kind === 'answer_sheet' ? null : 'answer_sheet')}>答题卡</button>
+        </div>
+      </li>)}
+    </ul>
+    {overflow ? <p className="capture-overflow" data-testid="capture-overflow">一次最多 {MAX_SET_PAGES} 页</p> : null}
+  </div> : null;
+  // Inline (#128): tray full-width on top, the small mode link above the icon button; the intake
+  // page places the main button beside this column. Corner keeps its original stack unchanged.
   const dock = props.placement === 'inline'
-    ? <div className="capture-inline" data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{body}</div>
-    : <div className={`capture-dock${tray ? ' has-tray' : ''}`} slot="fixed" data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{body}</div>;
+    ? <div className={`capture-inline${tray ? ' has-tray' : ''}`} data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{trayBlock}{control}{add}</div>
+    : <div className={`capture-dock${tray ? ' has-tray' : ''}`} slot="fixed" data-testid="capture-dock" data-capture-route={route ?? 'pending'} data-capture-choice={action}>{trayBlock}{control}{add}</div>;
   return <>
     <CaptureModeSheet />
     {dock}

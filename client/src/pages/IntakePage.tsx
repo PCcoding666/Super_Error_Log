@@ -4,7 +4,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { useNavigate } from 'react-router-dom';
 import { initialUploadDayFilter, intakeListParams, intakeResponseMatches, intakeWaitsForUpload, reduceUploadDayFilter } from '../../../src/materials/dayFilter';
 import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, IntakeResponse } from '../../../src/web/apiTypes';
-import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionCountText, selectionTotals } from '../../../src/web/intakeSelection';
+import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionTotals } from '../../../src/web/intakeSelection';
+import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, orderCandidates, pageNote, processLabel, shouldPreselect } from '../lib/intakeVerdict';
@@ -188,7 +189,9 @@ export function IntakePage(): ReactNode {
   const finishPlan = intakeFinishPlan(picked, listReady ? data?.photos ?? [] : []);
   const finishCount = finishPlanCount(finishPlan);
   const totals = selectionTotals(Object.fromEntries(finishPlan.map(batch => [batch.photoId, batch.ids])), visibleKeys);
-  const selectedText = selectionCountText(totals.total, listReady ? totals.hidden : 0);
+  // #128: the count lives in the main button; the separate line only shows for hidden picks.
+  const selectedLine = intakeSelectedLine(totals.total, listReady ? totals.hidden : 0);
+  const selectedText = selectedLine.text;
 
   // 只丢掉这份列表里已经对不上的勾选。换筛选时看不见的照片留着，避免把别的页悄悄取消。
   useEffect(() => {
@@ -798,9 +801,11 @@ export function IntakePage(): ReactNode {
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}
         {finishing ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-finish-progress"><IonSpinner name="lines-small" /> 正在加入…</p> : null}
-        <p className="intake-selected" role="status" data-testid="intake-selected">{selectedText}</p>
-        <IonButton expand="block" shape="round" size="large" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done"><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
-        <CaptureDock placement="inline" />
+        <p className={selectedLine.visible ? 'intake-selected' : 'intake-selected intake-selected-quiet'} role="status" data-testid="intake-selected">{selectedText}</p>
+        <div className="intake-bar">
+          <CaptureDock placement="inline" />
+          <IonButton shape="round" size="large" className="intake-done" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done"><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
+        </div>
       </div>
       <IonToast isOpen={!!toast} message={toast ?? ''} duration={toastMs} onDidDismiss={() => setToast(null)} />
       <CandidateDetailModal
