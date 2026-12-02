@@ -137,7 +137,14 @@ export function explainerState(itemId: string): ItemExplainer {
   // 失败但自动次数没用完：还在后台自动再试，按「排着」显示。
   if (row?.status === 'failed' && row.attempts < AUTO_ATTEMPTS) return { state: 'queued', stage: null, remainingToday: remaining };
   if (remaining === 0) return { state: 'limit', remainingToday: 0, message: `今天的 ${config.explainerDailyLimit} 条讲解视频用完了，明天再来。` };
-  if (row?.status === 'failed') return { state: 'failed', message: failureMessage(row.error), retryable: !CAP_ERRORS.has(row.error ?? ''), remainingToday: remaining };
+  if (row?.status === 'failed') {
+    // 因为「试得太多」失败的：等待时间过了就恢复成可以生成（Codex 审查发现原先永远不能重试）。
+    if (CAP_ERRORS.has(row.error ?? '')) {
+      if (!attemptCap(itemId)) return { state: 'none', remainingToday: remaining };
+      return { state: 'failed', message: failureMessage(row.error), retryable: false, remainingToday: remaining };
+    }
+    return { state: 'failed', message: failureMessage(row.error), retryable: true, remainingToday: remaining };
+  }
   return { state: 'none', remainingToday: remaining };
 }
 
@@ -261,15 +268,20 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
     }
     const audio = outcome.audio;
     const day = beijingDay();
+    // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
+    const current = basisOf(itemId);
+    if (!current || current.hash !== row.basis_hash || current.uncertain) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
     db.exec('BEGIN');
     try {
       const insert = db.prepare('INSERT INTO item_explainer_audio (explainer_id, line_id, mime, audio) VALUES (?,?,?,?)');
       for (const clip of audio) insert.run(row.id, clip.lineId, clip.mime, clip.audio);
       const changed = db.prepare("UPDATE item_explainer SET status = 'ready', stage = NULL, script_json = ?, error = NULL, ready_day = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(script), day, now(), row.id).changes;
-      // 同一道题以前的讲解：配音删掉（不再有地方播放，免得库越来越大），就绪过的留脚本标成 superseded 给额度计数，其余的删掉。
-      db.prepare('DELETE FROM item_explainer_audio WHERE explainer_id IN (SELECT id FROM item_explainer WHERE item_id = ? AND id <> ?)').run(itemId, row.id);
-      db.prepare("UPDATE item_explainer SET status = 'superseded', updated_at = ? WHERE item_id = ? AND id <> ? AND status = 'ready'").run(now(), itemId, row.id);
-      db.prepare("DELETE FROM item_explainer WHERE item_id = ? AND id <> ? AND status IN ('queued','failed')").run(itemId, row.id);
+      // 同一道题更早的讲解（只动比这条早建的）：配音删掉（不再有地方播放，免得库越来越大），就绪过的留脚本标成 superseded
+      // 给额度计数，其余的删掉。比这条晚建的新请求一律不动。
+      const older = 'SELECT id FROM item_explainer WHERE item_id = ? AND rowid < (SELECT rowid FROM item_explainer WHERE id = ?)';
+      db.prepare(`DELETE FROM item_explainer_audio WHERE explainer_id IN (${older})`).run(itemId, row.id);
+      db.prepare(`UPDATE item_explainer SET status = 'superseded', updated_at = ? WHERE status = 'ready' AND id IN (${older})`).run(now(), itemId, row.id);
+      db.prepare(`DELETE FROM item_explainer WHERE status IN ('queued','failed') AND id IN (${older})`).run(itemId, row.id);
       db.exec('COMMIT');
       if (changed) audit('item_explainer_ready', 'item', itemId);
     } catch (error) {

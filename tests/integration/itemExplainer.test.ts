@@ -340,6 +340,55 @@ describe('讲解视频：独立审查发现的问题（#206）', () => {
   });
 });
 
+describe('讲解视频：Codex 审查发现的问题（#208）', () => {
+  it('因为「这一小时试得太多」失败的那条，过了一小时就能再生成', async () => {
+    const item = seed();
+    await readyInsight(item);
+    expect(requestExplainer(item).state).toBe('queued');
+    // 排着的时候这道题已经试满 3 次：任务开始时被限，记成不可重试的失败。
+    const insert = getDb().prepare('INSERT INTO item_explainer_attempt (id, item_id, day, created_at) VALUES (?,?,?,?)');
+    for (let i = 0; i < 3; i += 1) insert.run(`exa_${i}`, item, beijingToday(), now());
+    await drainExplainerQueue();
+    expect(explainerState(item)).toMatchObject({ state: 'failed', retryable: false });
+    // 一小时过去（尝试记录挪到两小时前）：恢复成可以生成，点了能排上。
+    getDb().prepare('UPDATE item_explainer_attempt SET created_at = ? WHERE item_id = ?').run(new Date(Date.now() - 2 * 3600 * 1000).toISOString(), item);
+    expect(explainerState(item).state).toBe('none');
+    expect(requestExplainer(item).state).toBe('queued');
+  });
+
+  it('旧任务做完时，不删学生改题后刚排上的新请求', async () => {
+    const item = seed();
+    await readyInsight(item);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    const gated: ExplainerProvider = {
+      writeExplainerScript: async request => {
+        if (first) { first = false; await gate; }
+        return explainerStub.writeExplainerScript(request);
+      },
+      checkChallenge: request => explainerStub.checkChallenge(request),
+    };
+    stopExplainer();
+    stopExplainer = startExplainerQueue({ busy: () => busy, provider: gated, tts: ttsStub, intervalMs: 0 });
+    expect(requestExplainer(item).state).toBe('queued');
+    const running = drainExplainerQueue();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(explainerState(item).state).toBe('generating');
+    // 学生改了题，解答变了，又点了生成：新请求排上。
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...INSIGHT, solution: '1. 改过的列式\n2. 求解' }), item);
+    expect(requestExplainer(item).state).toBe('queued');
+    const newer = (getDb().prepare("SELECT id FROM item_explainer WHERE item_id = ? AND status = 'queued'").get(item) as { id: string }).id;
+    release();
+    await running;
+    // 旧任务过期作废；新请求还在并且被做完。
+    const state = explainerState(item);
+    expect(state.state).toBe('ready');
+    if (state.state !== 'ready') return;
+    expect(state.audio[0]!.url).toContain(`?v=${newer}`);
+  });
+});
+
 describe('讲解视频：HTTP 接口', () => {
   it('POST 生成、GET 状态、音频路由返回正确字节与 content-type', async () => {
     const item = seed();

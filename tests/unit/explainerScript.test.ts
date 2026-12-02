@@ -223,6 +223,10 @@ describe('answersMatch：数值符号（独立补测试发现）', () => {
     ['a<2', 'a≤2', false],
     ['a≤2', 'a≤2', true],
     ['1/2', '12', false],
+    ['1/2+3', '1/(2+3)', false],
+    ['23', '2^3', false],
+    ['(1+x)^2', '(1+x)^2', true],
+    ['2×3', '2+3', false],
   ])('(%s, %s) → %s', (script, insight, expected) => { expect(answersMatch(script, insight)).toBe(expected); });
 });
 
