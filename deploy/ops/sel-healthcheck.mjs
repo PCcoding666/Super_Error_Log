@@ -142,6 +142,22 @@ function journal(args) { return sh('/usr/bin/journalctl', ['--no-pager', '-o', '
 
 function count(text, pattern) { return text.split('\n').filter(line => pattern.test(line)).length; }
 
+/**
+ * Caddy 日志里属于本服务的错误行数。同一个 Caddy 还经 sites.d 加载别的项目的站点（deploy/README.md §4），
+ * 那些站点的证书或转发错误不该触发「学生可能看到 502」：一行只要点名了主机（identifier / host / server_name），
+ * 而且点名的全是 publicHost 以外的域名，就不算。没点名主机的行、点名本服务域名或 IP 地址的行照常计数。
+ */
+export function selCaddyErrors(text, publicHost) {
+  const own = String(publicHost).toLowerCase();
+  const isIp = host => /^[0-9.]+$/.test(host) || host.includes(':') && !/^[^:]+:\d+$/.test(host);
+  return text.split('\n').filter(line => {
+    if (!/"level":"error"/.test(line)) return false;
+    const hosts = [...line.matchAll(/"(?:identifier|host|server_name)":"([^"]+)"/g)]
+      .map(match => match[1].toLowerCase().replace(/:\d+$/, ''));
+    return hosts.length === 0 || hosts.some(host => host === own || isIp(host));
+  }).length;
+}
+
 function fetchPage(cfg) {
   return new Promise(resolve => {
     const done = (ok, detail) => resolve({ ok, detail });
@@ -246,7 +262,7 @@ export async function runChecks(cfg, { now = new Date(), statsProvider = statsAs
 
   if (!cfg.skip.has('journal')) await guard('日志', () => {
     const caddy = journalReader(['-u', 'super-error-log-caddy', '--since', '-5min']);
-    const upstream = count(caddy, /"level":"error"/);
+    const upstream = selCaddyErrors(caddy, cfg.publicHost);
     facts.upstreamErrors5m = upstream;
     if (upstream > cfg.t.upstreamErrors) add('upstream', `最近 5 分钟 Caddy 记录了 ${upstream} 条上游错误（学生可能看到 502/5xx）`);
     const kernel = journalReader(['-k', '--since', '-5min']);
