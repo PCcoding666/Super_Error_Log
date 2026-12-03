@@ -6,7 +6,8 @@ import { MobileRequestError } from '../mobile/service.js';
 import type { MaterialStore } from './store.js';
 import { questionExcerpt } from '../text/stemBlocks.js';
 import { unsupportedSubject } from './subjects.js';
-import { fullMarksOf, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
+import { fullMarksOf, markFragmentVerdict, teacherMarkMeansRight } from './markText.js';
+import { chapterOf } from '../classification/itemCategories.js';
 export { canonicalMarkText, fullMarksOf, markDecidesOutcome, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
 import { diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId } from './queries.js';
 
@@ -48,7 +49,7 @@ export function questionIntakeVerdict(store: MaterialStore, q: import('./contrac
   const full = fullMarksOf(stem.map(f => f.text).join('\n'));
   const outcomes = decisiveMarks(store, q)
     .filter(f => f.check === 'passed' && !f.uncertainties.length)
-    .map(f => markOutcome(f.text, full));
+    .map(f => markFragmentVerdict(f, full).outcome);
   if (outcomes.includes('wrong')) return { verdict: 'wrong', preselected: true };
   if (outcomes.includes('partial')) return { verdict: 'partial', preselected: true };
   if (outcomes.length > 0 && outcomes.every(outcome => outcome === 'right')) return { verdict: 'right', preselected: false };
@@ -58,7 +59,7 @@ export function questionIntakeVerdict(store: MaterialStore, q: import('./contrac
 export function decisiveTeacherMark(q:import('./contracts.js').QuestionBundle):'wrong'|'right'|null {
  const full=fullMarksOf(q.stem.filter(f=>f.role==='question').map(f=>f.text).join('\n'));
  const certain=(f:import('./contracts.js').Fragment)=>f.check==='passed'&&!f.uncertainties.length;
- if(q.teacherMarks.some(f=>certain(f)&&teacherMarkMeansWrong(f.text,full)))return 'wrong';
+ if(q.teacherMarks.some(f=>certain(f)&&markFragmentVerdict(f,full).meansWrong))return 'wrong';
  if(q.teacherMarks.length&&q.teacherMarks.every(f=>certain(f)&&teacherMarkMeansRight(f.text,full)))return 'right';
  return null;
 }
@@ -74,7 +75,7 @@ export function markedRight(q:import('./contracts.js').QuestionBundle, marks:imp
 function sheetVerdict(store:MaterialStore,q:import('./contracts.js').QuestionBundle):boolean {
  if(!questionInPairedSet(store,q))return false;
  const full=fullMarksOf(q.stem.filter(f=>f.role==='question').map(f=>f.text).join('\n'));
- return q.teacherMarks.some(f=>pageKindOf(store,f.assetId)==='answer_sheet'&&f.check==='passed'&&!f.uncertainties.length&&(teacherMarkMeansWrong(f.text,full)||teacherMarkMeansRight(f.text,full)));
+ return q.teacherMarks.some(f=>pageKindOf(store,f.assetId)==='answer_sheet'&&f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,full).outcome!==null);
 }
 /** Photo material without a printed number or stem (work, marks, corrections): the model saw it on the page
  * but could not place it. It stays where it is (no inferred association) and is summarized per photo instead
@@ -116,7 +117,7 @@ function automaticMistake(store:MaterialStore,questionId:string):boolean {
  if(q.grades.some(g=>!g.stale&&g.source!=='intake'&&(g.result==='incorrect'||g.result==='partial'||(!!g.score&&typeof g.score.total==="number"&&g.score.total>0&&g.score.earned<g.score.total)))) return true;
  const full=fullMarksOf(q.stem.filter(f=>f.role==='question').map(f=>f.text).join('\n'));
  const marks=decisiveMarks(store,q);
- return marks.some(f=>f.check==='passed'&&!f.uncertainties.length&&teacherMarkMeansWrong(f.text,full));
+ return marks.some(f=>f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,full).meansWrong);
 }
 export function questionIncluded(store:MaterialStore,questionId:string):boolean { return inclusionIntent(store,questionId)??automaticMistake(store,questionId); }
 /** Fragment ids the student removed from a preview before that question could be filed. */
@@ -147,6 +148,16 @@ function rememberIntakeJudgment(store: MaterialStore, itemId: string, question: 
  if (current?.text === text) return;
  store.db.prepare('INSERT INTO item_note(item_id, text, updated_at) VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE SET text=excluded.text, updated_at=excluded.updated_at').run(itemId, text, now());
 }
+/** Fast-intake chapter (#209): normalize against the junior catalog when it matches; otherwise (or senior-high)
+ * keep the model's text trimmed and capped at 40 characters. Never writes item_category. */
+function fastChapterOf(store:MaterialStore,subject:string|null,raw:string):string|null {
+ const text=raw.trim();if(!text)return null;
+ const grade=(store.db.prepare('SELECT grade FROM student_profile WHERE id=?').get(store.studentId) as {grade:string}|undefined)?.grade??null;
+ if(grade==='高中')return text.slice(0,40);
+ const normalized=chapterOf(subject??'',text,[],grade);
+ // chapterOf passes an unmatched chapter through unchanged (capped at 100); the fast cap is 40.
+ return normalized===text?text.slice(0,40):normalized;
+}
 /** Called at mutation boundaries, never by material GETs. No mastery or evidence writes. */
 export function syncMaterialLearning(store:MaterialStore):void {
  store.transaction(()=>{
@@ -172,8 +183,13 @@ export function syncMaterialLearning(store:MaterialStore):void {
    if(!itemId){
     const anchor=store.db.prepare(`SELECT s.id,s.batch_id FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.owner_id=? AND a.id=?`).get(store.studentId,stem[0]!.assetId) as {id:string;batch_id:string};
     const index=(store.db.prepare('SELECT COALESCE(MAX(item_index),0)+1 n FROM error_item WHERE asset_id=?').get(anchor.id) as {n:number}).n;
+    // Fast intake carries chapter/knowledge points on the stem fragment (#209). INSERT only: an existing
+    // item's chapter is never rewritten here, and knowledge points only fill empty tags.
+    const carrier=stem.find(f=>f.chapter!=null||(f.knowledgePoints&&f.knowledgePoints.length));
+    const tags=q.tags.length?q.tags:(carrier?.knowledgePoints??[]);
+    const chapter=carrier?.chapter?fastChapterOf(store,q.subject,carrier.chapter):null;
     itemId=newId('itm');
-    store.db.prepare(`INSERT INTO error_item(id,student_id,batch_id,asset_id,item_index,subject,knowledge_tags,status,text_excerpt,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,store.studentId,anchor.batch_id,anchor.id,index,q.subject,JSON.stringify(q.tags),'ready_for_reflection',questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),now(),now());
+    store.db.prepare(`INSERT INTO error_item(id,student_id,batch_id,asset_id,item_index,subject,knowledge_tags,status,text_excerpt,created_at,updated_at,chapter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,store.studentId,anchor.batch_id,anchor.id,index,q.subject,JSON.stringify(tags),'ready_for_reflection',questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),now(),now(),chapter);
     store.db.prepare('INSERT INTO material_item_link(owner_id,question_id,item_id) VALUES (?,?,?)').run(store.studentId,q.id,itemId);
    }else{
     store.db.prepare('UPDATE error_item SET text_excerpt=?,subject=?,knowledge_tags=?,updated_at=? WHERE id=?').run(questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),q.subject,JSON.stringify(q.tags),now(),itemId);

@@ -1,5 +1,6 @@
 import type { Box } from '../media/images.js';
 import type { StageRun } from '../ai/chatClient.js';
+import type { TeacherMarkKind } from './markText.js';
 export type MaterialRole = 'question' | 'diagram' | 'student_work' | 'correction'
   | 'teacher_mark' | 'reference_answer' | 'unknown';
 export type CaptureMode = 'single' | 'multi';
@@ -21,6 +22,11 @@ export type Fragment = SourceRegion & {
   role: MaterialRole; text: string; number: string | null; subpart: string | null;
   page: number | null; order: number; requiresDiagram: boolean;
   check: 'passed' | 'low' | 'failed' | 'unchecked'; uncertainties: string[];
+  /** Fast intake only (#209): the red-pen mark kind on teacher_mark fragments. Absent on legacy fragments. */
+  markKind?: TeacherMarkKind;
+  /** Fast intake only (#209): chapter and knowledge points on question fragments. Absent on legacy fragments. */
+  chapter?: string | null;
+  knowledgePoints?: string[];
 };
 export type DocumentClues = { title: string | null; subject: string | null;
   date: string | null; printedCode: string | null; page: number | null };

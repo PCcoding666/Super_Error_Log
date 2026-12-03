@@ -82,6 +82,10 @@ SEL_AI_MODEL=<模型名>
 # 该模型只在百炼原生接口 https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation 上提供（代码里写死，不用另配环境变量，出站主机仍是 dashscope.aliyuncs.com）。
 # SEL_AI_BASE_URL 仍须是上面的百炼北京兼容地址，否则启动即失败。
 # SEL_AI_MODEL_ASR=qwen-audio-3.1-asr-flash
+# 可选（issue #209）：单页快速录入开关，只有恰好等于 1 才开启；单页一次模型调用返回整页，代码结构校验通过即记为 passed，多页仍走原流程。
+# SEL_INTAKE_FAST_MODE=1
+# 快速录入阶段模型：百炼模式缺省 qwen3.8-27b，其他模式沿用 SEL_AI_MODEL；只在 SEL_INTAKE_FAST_MODE=1 时必填。
+# SEL_AI_MODEL_MATERIAL_FAST=qwen3.8-27b
 # 可选（2026-10-03 起）：配对二维码里发给手机的入口。缺省发 IP 直连 https://8.163.96.197；
 # 只允许这两个值之一，其他值启动即失败。兑换时两个入口都接受。见 §9。
 # SEL_MOBILE_PAIRING_URL=https://study.pccoding666.com
