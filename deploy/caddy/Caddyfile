@@ -62,3 +62,10 @@ https://8.163.96.197 {
 
 # 产品说明页是 https://study.pccoding666.com/help/ ，由上面的 study 站点整站反代到应用。
 # 子域名 help.pccoding666.com 暂不使用（DNS 仍是 NXDOMAIN）。不要加这个主机名，也不要为它申请证书。
+
+# 同机其他项目的站点（例如 personal-agent 的公网入口）：每个项目一个文件，放在服务器的
+# /etc/super-error-log/sites.d/。目录不存在或为空时什么都不加载，本服务行为不变。
+# 这些文件不属于本仓库，发布和回滚不改它们；本文件的全局选项（admin off、不做 HTTP 跳转、default_sni）对它们同样生效。
+# 写入方负责先用本机 Caddy 检查整份配置、重启后确认本服务的两个入口仍有应答，失败自动换回（见 deploy/README.md §4）。
+# 自动发布不重启 Caddy：本行和导入的站点在下次重启 super-error-log-caddy 后生效。
+import /etc/super-error-log/sites.d/*.caddy
