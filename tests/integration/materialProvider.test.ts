@@ -1,10 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { SCHEMA_SQL } from '../../src/db/schema.js';
+import { migrateMaterials } from '../../src/materials/schema.js';
+import { MaterialStore } from '../../src/materials/store.js';
+import { reconcileAsset } from '../../src/materials/matching.js';
+import { questionIntakeVerdict } from '../../src/materials/learning.js';
 import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
 import { markOutcome } from '../../src/materials/markText.js';
 import { MAX_INPUT_TOKEN_RESERVATION, reserveImageTokens } from '../../src/ai/chatClient.js';
 import { assertV2AiConfigured } from '../../src/v2/aiConfigGuard.js';
+import type { Extraction } from '../../src/materials/contracts.js';
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => { vi.restoreAllMocks(); for (const close of cleanup.splice(0).reverse()) await close(); });
@@ -36,6 +44,26 @@ function response(body: Request, candidates = [candidate('q', 'question')]) {
   return { source: { ...source }, candidateKey: c.candidate!.key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] };
 }
 const direct: MaterialRequestExecutor = async (_key, invoke) => invoke(new AbortController().signal);
+/** Persist one extraction and read the intake verdict for a printed number. Synthetic pages only. */
+function intakeVerdict(extraction: Extraction, number: string) {
+  const db = new DatabaseSync(':memory:');
+  cleanup.push(async () => { db.close(); });
+  db.exec('PRAGMA foreign_keys=ON');
+  db.exec(SCHEMA_SQL);
+  migrateMaterials(db);
+  db.exec("INSERT INTO student_profile(id,nickname,created_at) VALUES ('student','Synthetic','2026-12-01')");
+  const store = new MaterialStore(db, 'student');
+  const capture = store.createCapture(randomUUID());
+  db.prepare('INSERT INTO source_batch(id,student_id,created_at) VALUES (?,?,?)').run(extraction.assetId, store.studentId, '2026-12-01');
+  db.prepare('INSERT INTO source_asset(id,batch_id,filename,mime,size,content_hash,storage_path,created_at) VALUES (?,?,?,?,?,?,?,?)').run(extraction.assetId, extraction.assetId, 'synthetic.jpg', 'image/jpeg', 1, source.sourceHash, '/synthetic.jpg', '2026-12-01');
+  db.prepare('INSERT INTO material_asset(id,owner_id,capture_id,source_asset_id,hints_json) VALUES (?,?,?,?,?)').run(extraction.assetId, store.studentId, capture.id, extraction.assetId, '{}');
+  for (const fragment of extraction.fragments) store.putFragment(fragment);
+  db.prepare('UPDATE material_asset SET extraction_json=? WHERE owner_id=? AND id=?').run(JSON.stringify(extraction), store.studentId, extraction.assetId);
+  reconcileAsset(store, extraction.assetId);
+  const question = store.listQuestions().find(item => item.number === number);
+  if (!question) throw new Error(`question ${number} was not linked`);
+  return questionIntakeVerdict(store, question);
+}
 
 describe('grounded material provider protocol', () => {
   it('publishes located crops before slow read and unchecked text before verify, without extra calls', async () => {
@@ -594,6 +622,137 @@ describe('grounded material provider protocol', () => {
     expect(crosses.filter(item => item.check === 'passed')).toHaveLength(MAX_RECOVERED_VERIFIES);
     expect(crosses.filter(item => item.check === 'unchecked')).toHaveLength(1);
     expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(MAX_RECOVERED_VERIFIES);
+  });
+
+  it('leaves a gutter cross unnumbered, and still assigns a right-margin cross on a two-column or single-column page', async () => {
+    // Left Q3 x 0.02–0.42 and right Q8 x 0.58–0.86 share a vertical span. A cross in the gutter
+    // (x 0.47–0.53) is 0.05 from both, so it stays unnumbered. A cross just past Q8 (x 0.90–0.96)
+    // is clearly closer to Q8. Lower down, only Q5 exists, and a cross just to its right still belongs to Q5.
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const passedCross = (box: { x: number; y: number; width: number; height: number }) => ({ role: 'teacher_mark', text: '×', check: 'passed', uncertainties: [], box });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q3', role: 'question', number: '3', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.20, width: 0.40, height: 0.16 } },
+          { key: 'q8', role: 'question', number: '8', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.58, y: 0.20, width: 0.28, height: 0.16 } },
+          { key: 'q5', role: 'question', number: '5', subpart: null, page: 1, order: 2, requiresDiagram: false, box: { x: 0.02, y: 0.55, width: 0.86, height: 0.08 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q3') {
+        send(res, [
+          verifyPassed('q3'),
+          passedCross({ x: 0.47, y: 0.24, width: 0.06, height: 0.06 }),
+          passedCross({ x: 0.90, y: 0.24, width: 0.06, height: 0.06 }),
+          passedCross({ x: 0.90, y: 0.56, width: 0.08, height: 0.06 }),
+        ]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const marks = result.fragments.filter(item => item.role === 'teacher_mark');
+    expect(marks).toHaveLength(3);
+    expect(marks.find(item => item.box.x === 0.47)).toMatchObject({ number: null, text: '×', check: 'passed' });
+    expect(marks.find(item => item.box.x === 0.90 && item.box.y === 0.24)).toMatchObject({ number: '8', text: '×', check: 'passed' });
+    expect(marks.find(item => item.box.y === 0.56)).toMatchObject({ number: '5', text: '×', check: 'passed' });
+    expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(0);
+  });
+
+  it('keeps a passed tick and a recovered cross at the same place, so intake marks the question wrong', async () => {
+    // The located tick passed. Another region's verify reports a cross on that same box.
+    // Same canonical reading (× and 「红色叉号」) is still one mark. A different reading is kept,
+    // and an unchecked one is checked on its own.
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const tick = { x: 0.82, y: 0.12, width: 0.10, height: 0.06 };
+    const tick2 = { x: 0.82, y: 0.42, width: 0.10, height: 0.06 };
+    const cross3 = { x: 0.82, y: 0.72, width: 0.10, height: 0.06 };
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q1', role: 'question', number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.05, y: 0.10, width: 0.70, height: 0.12 } },
+          { key: 'm1', role: 'teacher_mark', number: '1', subpart: null, page: 1, order: 1, requiresDiagram: false, box: tick },
+          { key: 'q2', role: 'question', number: '2', subpart: null, page: 1, order: 2, requiresDiagram: false, box: { x: 0.05, y: 0.40, width: 0.70, height: 0.12 } },
+          { key: 'm2', role: 'teacher_mark', number: '2', subpart: null, page: 1, order: 3, requiresDiagram: false, box: tick2 },
+          { key: 'q3', role: 'question', number: '3', subpart: null, page: 1, order: 4, requiresDiagram: false, box: { x: 0.05, y: 0.70, width: 0.70, height: 0.12 } },
+          { key: 'm3', role: 'teacher_mark', number: '3', subpart: null, page: 1, order: 5, requiresDiagram: false, box: cross3 },
+        ] });
+        return;
+      }
+      if (c.operation === 'read' && (c.candidate?.key === 'm1' || c.candidate?.key === 'm2')) {
+        send(res, { candidateKey: c.candidate.key, text: '红色对勾', uncertainties: [] });
+        return;
+      }
+      if (c.operation === 'read' && c.candidate?.key === 'm3') {
+        send(res, { candidateKey: 'm3', text: '×', uncertainties: [] });
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q1') {
+        send(res, [verifyPassed('q1'), { role: 'teacher_mark', text: '×', check: 'passed', uncertainties: [], box: tick }]);
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q2') {
+        send(res, [verifyPassed('q2'), { role: 'teacher_mark', text: '红色叉号(判错)', box: tick2 }]);
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q3') {
+        send(res, [verifyPassed('q3'), { role: 'teacher_mark', text: '红色叉号(判错)', check: 'passed', uncertainties: [], box: cross3 }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const marks = (number: string) => result.fragments.filter(item => item.role === 'teacher_mark' && item.number === number);
+    expect(marks('1')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: '红色对勾', check: 'passed', uncertainties: [] }),
+      expect.objectContaining({ text: '×', check: 'passed', uncertainties: [] }),
+    ]));
+    expect(marks('1')).toHaveLength(2);
+    expect(marks('2')).toEqual(expect.arrayContaining([
+      expect.objectContaining({ text: '红色对勾', check: 'passed', uncertainties: [] }),
+      expect.objectContaining({ text: '红色叉号(判错)', check: 'passed', uncertainties: [] }),
+    ]));
+    expect(marks('2')).toHaveLength(2);
+    expect(marks('3')).toEqual([expect.objectContaining({ text: '×', check: 'passed', uncertainties: [] })]);
+    expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(1);
+    expect(markOutcome('×')).toBe('wrong');
+    expect(intakeVerdict(result, '1')).toEqual({ verdict: 'wrong', preselected: true });
+    expect(intakeVerdict(result, '2')).toEqual({ verdict: 'wrong', preselected: true });
+  });
+
+  it('keeps two non-overlapping marks that both overlap one large box, without borrowing each other\'s numbers', async () => {
+    // small1 (x 0.10–0.22, no number) and small2 (x 0.34–0.46, number 3(2)) do not overlap.
+    // The large box (x 0.10–0.46) has IoU 1/3 with each. It must not merge them into one mark,
+    // and small1 must take 3(1) from its own position rather than 3(2) from the other mark.
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q31', role: 'question', number: '3(1)', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.12, width: 0.26, height: 0.24 } },
+          { key: 'q32', role: 'question', number: '3(2)', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.55, y: 0.12, width: 0.40, height: 0.24 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q31') {
+        send(res, [
+          verifyPassed('q31'),
+          { role: 'teacher_mark', text: '×', box: { x: 0.10, y: 0.20, width: 0.36, height: 0.10 } },
+          { role: 'teacher_mark', text: '×', check: 'passed', uncertainties: [], box: { x: 0.10, y: 0.20, width: 0.12, height: 0.10 } },
+          { role: 'teacher_mark', text: '×', number: '3(2)', check: 'passed', uncertainties: [], box: { x: 0.34, y: 0.20, width: 0.12, height: 0.10 } },
+        ]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const marks = result.fragments.filter(item => item.role === 'teacher_mark');
+    expect(marks).toHaveLength(2);
+    expect(marks.find(item => item.box.x === 0.10 && item.box.width === 0.12)).toMatchObject({ number: '3(1)', text: '×', check: 'passed' });
+    expect(marks.find(item => item.box.x === 0.34)).toMatchObject({ number: '3(2)', text: '×', check: 'passed', box: { x: 0.34, y: 0.20, width: 0.12, height: 0.10 } });
+    expect(marks.some(item => item.box.width === 0.36)).toBe(false);
   });
 
   it('keeps sibling questions when one verify payload stays invalid', async () => {
