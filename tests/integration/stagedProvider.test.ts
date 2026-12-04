@@ -66,8 +66,12 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
       observations: [{ id: 'o1', kind: 'student_work' as const, text: 'x = 2', regionId: null, confidence: .9 }], uncertainties: [] };
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
     const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false });
-    expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', mistake: '你把分母写反了。', cause: '计算', uncertain: null, figure: { kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>' } });
-    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v2', maxTokens: 16384 });
+    expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figure: { kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>' } });
+    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v3', maxTokens: 16384 });
+    // 不再让模型推测错因（#213）：提示词里没有 mistake / cause；模型多给了也丢掉。
+    const system = String((requests.at(-1)?.messages as Array<{ role: string; content: unknown }>)[0]!.content);
+    expect(system).toContain('solution');
+    expect(system).not.toMatch(/mistake|cause|错因/);
     const sent = JSON.stringify(requests.at(-1)?.messages);
     expect(sent).toContain('x = 2');
     expect(sent).toContain('x = 1/2');

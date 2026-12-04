@@ -23,7 +23,6 @@ export interface HelpAnswer {
   includes: string;
   answer: string;
   solution: string;
-  mistake?: string | null;
 }
 
 export interface HelpQuestion {
@@ -61,7 +60,6 @@ export const examPage: HelpPageSpec = {
         includes: '用配方法解方程',
         answer: 'B。(x − 3)² = 14',
         solution: '移项得 x² − 6x = 5。两边同加 9：x² − 6x + 9 = 14，即 (x − 3)² = 14。选 B。',
-        mistake: '圈选的是 B，与配方结果一致。',
       },
     },
     {

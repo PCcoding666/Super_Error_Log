@@ -107,7 +107,7 @@ export function validateCoaching(data: unknown): Coaching {
   return { hints, solution: str(c.solution, 'solution'), answer: str(c.answer, 'answer'), source: 'ai_generated' };
 }
 
-// ---------- 学生端详情页：答案、解题过程与推测错因（explain 阶段） ----------
+// ---------- 学生端详情页：答案与解题过程（explain 阶段；不推测错因） ----------
 
 /**
  * 交互图。solid：立体几何只给点的坐标、棱、要强调的线和面，程序自己画成能用手指旋转的 3D 线框图（实测模型自己写的「3D 图」多半是一张静态图）；
@@ -125,10 +125,9 @@ export type Figure = SolidFigure | { kind: 'html'; html: string };
 
 /**
  * AI 参考，未经老师核验。answer 是各小问的最终答案；solution 是 Markdown 解题过程（公式用 $…$ LaTeX）；
- * mistake / cause 只依据学生原作推测，没有原作时为 null；uncertain 是要学生对照原题核实的地方；figure 见上，其他题为 null。
+ * 不推测错因（错因由学生自己写在备注里）；uncertain 是要学生对照原题核实的地方；figure 见上，其他题为 null。
  */
-export interface Insight { answer: string; solution: string; mistake: string | null; cause: Cause | null; uncertain: string | null; figure: Figure | null }
-export const INSIGHT_MISTAKE_MAX_CHARS = 120;
+export interface Insight { answer: string; solution: string; uncertain: string | null; figure: Figure | null }
 const INSIGHT_UNCERTAIN_MAX_CHARS = 200;
 export const INSIGHT_FIGURE_MAX_CHARS = 30000;
 const POINT_NAME = /^[A-Za-z][A-Za-z0-9₀-₉'′]{0,5}$/u;
@@ -191,10 +190,8 @@ export function validateInsight(data: unknown): Insight {
   const solution = repairLatexEscapes(str(d.solution, 'solution')).trim();
   if (!raw || answer.length > 2000) bad('answer');
   if (!solution || solution.length > 20000) bad('solution');
-  const mistake = optionalText(d.mistake, 'mistake', INSIGHT_MISTAKE_MAX_CHARS);
-  // 类别只是辅助标签，不合法就不显示，不为它作废整次解答。
-  const cause = mistake && CAUSES.includes(d.cause as Cause) ? d.cause as Cause : null;
-  return { answer, solution, mistake, cause, uncertain: optionalText(d.uncertain, 'uncertain', INSIGHT_UNCERTAIN_MAX_CHARS), figure: validateFigure(d.figure) };
+  // 旧提示词还会返回 mistake / cause：忽略，不存、不显示。
+  return { answer, solution, uncertain: optionalText(d.uncertain, 'uncertain', INSIGHT_UNCERTAIN_MAX_CHARS), figure: validateFigure(d.figure) };
 }
 
 /** 学生拍的答案页里这道题的答案：found 为 false 时 text 为 null。 */

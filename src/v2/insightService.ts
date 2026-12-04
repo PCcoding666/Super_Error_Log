@@ -1,14 +1,13 @@
 /**
- * 学生端详情页：AI 参考答案、解题过程、推测错因、交互图，学生拍照录入的答案，以及学生自己记的备注。
+ * 学生端详情页：AI 参考答案、解题过程、交互图（不推测错因，#213），学生拍照录入的答案，以及学生自己记的备注。
  *
  * 全部在后台排队做（2026-10-24 用户要求）：题收进错题本后，等这个学生没有在上传 / 识别 / 整理材料 / 准备打印时，
  * 一次一道地生成；向父进程借模型名额时也排在所有学生的前台请求之后（permits.ts）。打开详情页只是把这道题排到最前，不会马上调用模型。
  * - 看题目照片（旧流程整题图、材料裁图）和识别出的文字，学生拍的答案转写作参考；
- * - 推测错因只依据学生原作，没有原作就不推测（服务器强制，不靠模型自觉）；
  * - 按题目内容指纹缓存：同一内容成功一次就不再调用模型；修改识别结果、录入答案后指纹变了，重新排队；
  * - 失败自动再试一次；还不行就等学生点「重试」。每题每小时最多 6 次讲解调用（成功、失败都计入）；
  * - 只自动处理最近 SEL_INSIGHT_BACKFILL_DAYS 天（缺省 30）录入的题，更早的题打开详情页时再排队。
- * 解答、错因、答案照片、备注只存库、只给学生本人看：audit 只记 ID。
+ * 解答、答案照片、备注只存库、只给学生本人看：audit 只记 ID。
  */
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
@@ -40,7 +39,10 @@ const MAX_IMAGES = 6;
 const SCAN_BATCH = 20;
 const SCAN_PAUSE_MS = 10 * 60 * 1000;
 const UNAVAILABLE_RECHECK_MS = 30 * 60 * 1000;
-/** 改了提示词或输入材料的形状就升版本，旧缓存随之失效。 */
+/**
+ * 改了提示词或输入材料的形状就升版本，旧缓存随之失效。
+ * 2026-12-04 提示词去掉了推测错因（#213），答案和解题过程不变，所以没升：旧缓存里多出的 mistake / cause 读出来也不用。
+ */
 const BASIS_VERSION = 'item-explain-v2';
 
 /**
@@ -153,8 +155,7 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
     try {
       const images = await questionImages(itemId);
       const value = (await explainer.explainItem({ context: basis.context, images, providedAnswers: basis.providedAnswers, background: true })).value;
-      const noWork = !basis.context.observations.some(o => o.kind === 'student_work');
-      content = { ...value, ...(noWork ? { mistake: null, cause: null } : {}), images: images.length };
+      content = { ...value, images: images.length };
     } catch (caught) {
       // 名额让给了前台请求：不算失败，排回最前，等下次空闲再做。
       if (caught instanceof PreemptedError) { priority.unshift({ itemId, manual: false }); return; }
