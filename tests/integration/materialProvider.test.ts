@@ -1,7 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import sharp from 'sharp';
-import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { DEFAULT_MATERIAL_REGION_CONCURRENCY, MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, materialRegionConcurrency, type ExtractedMaterial, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { SCHEMA_SQL } from '../../src/db/schema.js';
+import { migrateMaterials } from '../../src/materials/schema.js';
+import { MaterialStore } from '../../src/materials/store.js';
+import { MaterialJobs } from '../../src/materials/jobs.js';
+import { MobileRecognitionService } from '../../src/mobile/service.js';
+import { MobileRecognitionStore } from '../../src/mobile/store.js';
+import { AdmissionController } from '../../src/mobile/admission.js';
 import { markOutcome } from '../../src/materials/markText.js';
 import { MAX_INPUT_TOKEN_RESERVATION, reserveImageTokens } from '../../src/ai/chatClient.js';
 import { assertV2AiConfigured } from '../../src/v2/aiConfigGuard.js';
@@ -575,6 +587,23 @@ describe('grounded material provider protocol', () => {
     expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(1);
   });
 
+  it('merges each region\'s runs in region order even when later regions finish first', async () => {
+    // Default cap (4): all four regions are in flight together.
+    const keys = ['r0', 'r1', 'r2', 'r3'];
+    const f = await local((body, res) => {
+      const c = context(body);
+      const value = c.operation === 'locate'
+        ? { source: { ...source }, document, warnings: [], candidates: keys.map((key, i) => ({ ...candidate(key, 'question', i), number: String(i + 1) })) }
+        : response(body, keys.map((key, i) => candidate(key, 'question', i)));
+      // Region i answers with i * 10 + 1 completion tokens; later regions answer sooner.
+      const index = c.candidate ? keys.indexOf(c.candidate.key) : -1;
+      const reply = () => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }], usage: { prompt_tokens: 10, completion_tokens: index < 0 ? 5 : index * 10 + 1 } })); };
+      if (index < 0) reply(); else setTimeout(reply, (keys.length - index) * 40);
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(result.runs.map(run => run.completionTokens)).toEqual([5, 1, 1, 11, 11, 21, 21, 31, 31]);
+  });
+
   it('stops checking recovered marks at the per-page limit and leaves the rest unchecked', async () => {
     const extra = MAX_RECOVERED_VERIFIES + 1;
     const f = await local((body, res) => {
@@ -635,5 +664,183 @@ describe('trial scope 数学/物理/化学', () => {
       const result = await provider.extract({ assetId: source.assetId, revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
       expect(f.requests).toHaveLength(3); expect(result.fragments).toHaveLength(1);
     }
+  });
+});
+
+describe('concurrent regions of one page (#184)', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+  // Distinct numbers and non-overlapping boxes for pages with many regions.
+  const regions = (count: number) => Array.from({ length: count }, (_, i) => ({ ...candidate(`q${i}`, 'question', i), number: String(i + 1), box: { x: 0, y: (i * 0.9) / count, width: 1, height: 0.9 / count - 0.005 } }));
+  const withoutIds = (fragments: ExtractedMaterial['fragments']) => fragments.map(({ fragmentId: _fragmentId, ...rest }) => rest);
+  const extract = async (chat: Awaited<ReturnType<typeof local>>['chat'], onProgress?: (progress: unknown) => void) =>
+    createMaterialProvider({ mode: 'openai', chat: { ...chat, timeoutMs: 10000 } }, { source, request: direct })
+      .extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {}, ...(onProgress ? { onProgress } : {}) } as Parameters<ReturnType<typeof createMaterialProvider>['extract']>[0], new AbortController().signal);
+
+  it('parses SEL_MATERIAL_REGION_CONCURRENCY with a safe fallback', () => {
+    expect(materialRegionConcurrency({} as NodeJS.ProcessEnv)).toBe(DEFAULT_MATERIAL_REGION_CONCURRENCY);
+    for (const valid of ['1', '4', '8', ' 3 ']) expect(materialRegionConcurrency({ SEL_MATERIAL_REGION_CONCURRENCY: valid } as NodeJS.ProcessEnv)).toBe(Number(valid.trim()));
+    for (const invalid of ['0', '9', '-1', '2.5', 'abc', '', ' ', '4abc', 'Infinity', 'NaN']) expect(materialRegionConcurrency({ SEL_MATERIAL_REGION_CONCURRENCY: invalid } as NodeJS.ProcessEnv)).toBe(DEFAULT_MATERIAL_REGION_CONCURRENCY);
+  });
+
+  it('produces identical fragments, warnings and runs at cap 1 and cap 4 when the model answers out of order', async () => {
+    const candidates = [
+      { ...candidate('q0', 'question', 0), number: '1' },
+      { ...candidate('q1', 'question', 1), number: '2' },
+      { ...candidate('bad', 'question', 2), number: '3' },
+      { ...candidate('q3', 'question', 3), number: '4' },
+    ];
+    // Deterministic per-key delays: q1 finishes long before q0, so completion order is the reverse
+    // of candidate order for the two recovered marks below.
+    const delayFor = (key: string) => ({ q0: 80, q1: 10, bad: 40, q3: 25 } as Record<string, number>)[key] ?? 5;
+    const run = async (cap: string) => {
+      vi.stubEnv('SEL_MATERIAL_REGION_CONCURRENCY', cap);
+      const f = await local((body, res) => {
+        const c = context(body);
+        const value = response(body, candidates) as any;
+        if (c.operation === 'read' && c.candidate?.key === 'bad') value.candidateKey = 'invented';
+        if (c.operation === 'verify' && c.candidate?.key === 'q0') {
+          setTimeout(() => send(res, [value, { role: 'teacher_mark', text: '○', box: { x: 0.5, y: 0.5, width: 0.1, height: 0.1 } }]), delayFor('q0'));
+          return;
+        }
+        if (c.operation === 'verify' && c.candidate?.key === 'q1') {
+          setTimeout(() => send(res, [value, { role: 'teacher_mark', text: '半对', box: { x: 0.52, y: 0.52, width: 0.1, height: 0.1 } }]), delayFor('q1'));
+          return;
+        }
+        setTimeout(() => send(res, value), c.operation === 'locate' ? 0 : delayFor(c.candidate!.key));
+      });
+      const snapshots: any[] = [];
+      const result = await extract(f.chat, progress => { snapshots.push(structuredClone(progress)); });
+      return { result, snapshots };
+    };
+    const one = await run('1');
+    const four = await run('4');
+    expect(withoutIds(four.result.fragments)).toEqual(withoutIds(one.result.fragments));
+    expect(four.result.warnings).toEqual(one.result.warnings);
+    expect(one.result.warnings).toEqual(['fragment_unavailable:bad:invalid_output']);
+    expect(four.result.runs.map(r => r.stage)).toEqual(one.result.runs.map(r => r.stage));
+    // Fragments stay in candidate order, and the conflicting recovered mark keeps the first
+    // candidate's reading ('○' from q0), not the first completion's ('半对' from q1).
+    expect(four.result.fragments.filter(fr => fr.role === 'question').map(fr => fr.number)).toEqual(['1', '2', '3', '4']);
+    const mark = four.result.fragments.find(fr => fr.role === 'teacher_mark')!;
+    expect(mark).toMatchObject({ text: '○', check: 'unchecked' });
+    expect(mark.uncertainties).toContain('conflicting_mark_reads');
+    // The final published state equals the final fragments.
+    expect(four.snapshots.at(-1).extraction.fragments).toEqual(four.result.fragments);
+    expect(four.snapshots[0]).toMatchObject({ phase: 'located' });
+  });
+
+  it('never exceeds the configured in-flight cap for one page', async () => {
+    const candidates = regions(8);
+    const run = async (cap: string) => {
+      vi.stubEnv('SEL_MATERIAL_REGION_CONCURRENCY', cap);
+      let active = 0; let maxActive = 0;
+      const f = await local((body, res) => {
+        active++; maxActive = Math.max(maxActive, active);
+        const c = context(body);
+        const delayMs = c.operation === 'locate' ? 0 : 20 + (Number(c.candidate!.key.slice(1)) % 4) * 15;
+        setTimeout(() => { send(res, response(body, candidates)); active--; }, delayMs);
+      });
+      await extract(f.chat);
+      return maxActive;
+    };
+    const atFour = await run('4');
+    expect(atFour).toBeLessThanOrEqual(4);
+    expect(atFour).toBeGreaterThan(1);
+    const atTwo = await run('2');
+    expect(atTwo).toBeLessThanOrEqual(2);
+    expect(atTwo).toBeGreaterThan(1);
+  });
+
+  it('keeps other regions when one read fails permanently at cap 4', async () => {
+    vi.stubEnv('SEL_MATERIAL_REGION_CONCURRENCY', '4');
+    const candidates = regions(5);
+    const f = await local((body, res) => {
+      const c = context(body);
+      const value = response(body, candidates) as any;
+      if (c.operation === 'read' && c.candidate?.key === 'q2') value.candidateKey = 'invented';
+      const delayMs = c.operation === 'locate' ? 0 : 15 + (Number(c.candidate!.key.slice(1)) * 17) % 50;
+      setTimeout(() => send(res, value), delayMs);
+    });
+    const result = await extract(f.chat);
+    expect(result.fragments.map(fr => fr.check)).toEqual(['passed', 'passed', 'failed', 'passed', 'passed']);
+    expect(result.fragments.map(fr => fr.number)).toEqual(['1', '2', '3', '4', '5']);
+    expect(result.warnings).toEqual(['fragment_unavailable:q2:invalid_output']);
+    expect(f.requests.filter(r => context(r).operation === 'verify' && context(r).candidate?.key === 'q2')).toHaveLength(0);
+    expect(f.requests).toHaveLength(1 + 5 * 2 - 1);
+  });
+
+  it('finishes a 12-region page clearly faster at cap 4 than at cap 1', async () => {
+    const candidates = regions(12);
+    const timed = async (cap: string) => {
+      vi.stubEnv('SEL_MATERIAL_REGION_CONCURRENCY', cap);
+      const f = await local((body, res) => {
+        const c = context(body);
+        if (c.operation === 'locate') { send(res, response(body, candidates)); return; }
+        setTimeout(() => send(res, response(body, candidates)), 100);
+      });
+      const started = performance.now();
+      const result = await extract(f.chat);
+      return { ms: performance.now() - started, result };
+    };
+    const serial = await timed('1');
+    const parallel = await timed('4');
+    // Theoretical speedup is 4x; assert a generous 2x so scheduling noise cannot flake.
+    expect(parallel.ms * 2).toBeLessThan(serial.ms);
+    expect(withoutIds(parallel.result.fragments)).toEqual(withoutIds(serial.result.fragments));
+  });
+
+  it('reuses checkpointed region results when an interrupted page resumes', async () => {
+    vi.stubEnv('SEL_MATERIAL_REGION_CONCURRENCY', '4');
+    const candidates = regions(6);
+    const calls: { operation: string; key: string }[] = [];
+    // The last two regions never answer until the restart, so the interrupt is deterministic.
+    let holdLast = true;
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') { send(res, response(body, candidates)); return; }
+      const key = c.candidate!.key;
+      calls.push({ operation: c.operation, key });
+      if (holdLast && (key === 'q4' || key === 'q5')) return;
+      setTimeout(() => send(res, response(body, candidates)), 30);
+    });
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'material-regions-'));
+    const db = new DatabaseSync(path.join(dir, 'app.db')); db.exec('PRAGMA foreign_keys=ON'); db.exec(SCHEMA_SQL); migrateMaterials(db);
+    db.exec("INSERT INTO student_profile(id,nickname,created_at) VALUES ('student','Synthetic','2026-10-20')");
+    const store = new MaterialStore(db, 'student'); const question = store.createQuestion().id;
+    const admission = new AdmissionController({ jobCapacity: 2, diskProbe: async () => 10n ** 12n });
+    const scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), { inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }), recognizeQuestion: async () => { throw new Error('unused'); } });
+    scheduler.useAdmission(admission);
+    const jobs = new MaterialJobs(store, scheduler, admission);
+    cleanup.push(async () => { await scheduler.stop(); db.close(); rmSync(dir, { recursive: true, force: true }); });
+    let extracted: ExtractedMaterial | undefined;
+    const bind = (owner: MaterialJobs) => async (jobId: string, signal: AbortSignal) => {
+      const provider = createMaterialProvider({ mode: 'openai', chat: { ...f.chat, timeoutMs: 10000 } }, { source, request: (key, invoke) => owner.request(jobId, key, invoke) });
+      extracted = await provider.extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, signal);
+    };
+    jobs.register('answer', bind(jobs));
+    const ticket = jobs.enqueue('answer', question, randomUUID(), 'basis');
+    const succeeded = (owner: MaterialJobs) => Object.entries(owner.execution(ticket.id).stages).filter(([key, stage]) => stage.state === 'succeeded' && /:(read|verify):/.test(key));
+    await expect.poll(() => succeeded(jobs).filter(([key]) => key.includes(':verify:')).length).toBeGreaterThanOrEqual(2);
+    const checkpointed = succeeded(jobs).map(([key]) => key);
+    expect(checkpointed.length).toBeGreaterThanOrEqual(3);
+    await scheduler.stop();
+    expect(jobs.get(ticket.id)?.state).toBe('interrupted');
+    const callsBefore = calls.length;
+    holdLast = false;
+    const restartedScheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), scheduler.vision);
+    restartedScheduler.useAdmission(admission);
+    const reopenedDb = new DatabaseSync(path.join(dir, 'app.db'));
+    const restarted = new MaterialJobs(new MaterialStore(reopenedDb, 'student'), restartedScheduler, admission);
+    cleanup.push(async () => { await restartedScheduler.stop(); reopenedDb.close(); });
+    restarted.register('answer', bind(restarted));
+    await restarted.resume();
+    await expect.poll(() => restarted.get(ticket.id)?.state).toBe('succeeded');
+    // Regions that finished before the interrupt are served from their checkpoints: exactly one call each.
+    for (const key of checkpointed) {
+      const [, , operation, candidateKey] = key.split(':');
+      expect(calls.filter(call => call.operation === operation && call.key === candidateKey)).toHaveLength(1);
+    }
+    expect(calls.length).toBeGreaterThan(callsBefore);
+    expect(extracted!.fragments.map(fr => [fr.number, fr.check])).toEqual(candidates.map(cd => [cd.number, 'passed']));
   });
 });

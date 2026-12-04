@@ -272,6 +272,7 @@ SEL_SERVICE_MEMORY_MIB=1024
 | `SEL_GLOBAL_AI_CONCURRENCY` | 2 | 所有学生加起来，同时进行的视觉模型调用 |
 | `SEL_GLOBAL_IMAGE_CONCURRENCY` | 2 | 所有学生加起来，同时进行的 sharp 等重图片处理 |
 | `SEL_STUDENT_AI_CONCURRENCY` | 3 | 一个学生同时处理的照片数，材料任务占同一名额。同一张照片里的题和阶段仍串行。同时打到模型的次数不会超过上面的全局上限 |
+| `SEL_MATERIAL_REGION_CONCURRENCY` | 4 | 一页材料内同时读取和校验的区域数（1–8，非法值回退缺省；1 为串行）。多页仍逐页完成，模型调用仍受上面的全局 AI 上限约束 |
 | `SEL_SERVICE_MEMORY_MIB` | 4096 | 估算 RSS 准入用的服务预算，应与 cgroup 内存上限同一量级 |
 | `SEL_MOBILE_AI_TIMEOUT_MS` | 90000 | 单次移动端模型调用超时 |
 
