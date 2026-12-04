@@ -282,43 +282,55 @@ function boxIoU(a: Box, b: Box): number {
   return inter / (a.width * a.height + b.width * b.height - inter);
 }
 /**
- * Every verify call sees the whole page and may report the same mark again. Regions of one role that
- * overlap (IoU >= 0.3) are one mark: the model's own `passed` wins, otherwise the most common reading
- * (after describing words become symbols). A tie between readings is kept unchecked and marked.
+ * Every verify call sees the whole page and may report the same mark again. Regions of one role that overlap
+ * every member of a group (IoU >= 0.3) are one mark, so a large box cannot join two separate marks into one.
+ * The model's own `passed` wins, otherwise the most common reading (after describing words become symbols); among
+ * those, the tightest box.
+ * A tie between readings is kept unchecked and marked. The number is the chosen region's own, or one reported for
+ * a region that overlaps it; otherwise null, and the caller places it by position.
  */
 function clusterRecovered(regions: RecoveredRegion[]): RecoveredRegion[] {
   const groups: RecoveredRegion[][] = [];
   for (const region of regions) {
-    const group = groups.find(items => items[0]!.role === region.role && items[0]!.page === region.page && boxIoU(items[0]!.box, region.box) >= 0.3);
+    const group = groups.find(items => items[0]!.role === region.role && items[0]!.page === region.page && items.every(item => boxIoU(item.box, region.box) >= 0.3));
     if (group) group.push(region); else groups.push([region]);
   }
+  const numberFor = (chosen: RecoveredRegion, group: RecoveredRegion[]): string | null =>
+    chosen.number ?? group.filter(item => boxIoU(item.box, chosen.box) >= 0.3).map(item => item.number).find(value => value !== null) ?? null;
+  // Of several reports of one mark, the tightest box locates it best; a loose box must not stand for it and
+  // then hide a neighbouring mark it happens to overlap.
+  const tightest = (items: RecoveredRegion[]): RecoveredRegion => items.reduce((best, item) => item.box.width * item.box.height < best.box.width * best.box.height ? item : best);
   return groups.map(group => {
-    const number = group.map(item => item.number).find(value => value !== null) ?? null;
-    const passed = group.find(item => item.check === 'passed');
-    if (passed) return { ...passed, number: passed.number ?? number };
+    const passedItems = group.filter(item => item.check === 'passed');
+    if (passedItems.length) { const passed = tightest(passedItems); return { ...passed, number: numberFor(passed, group) }; }
     const counts = new Map<string, number>();
     for (const item of group) counts.set(canonicalMarkText(item.text), (counts.get(canonicalMarkText(item.text)) ?? 0) + 1);
     const top = Math.max(...counts.values());
     const readings = [...counts.entries()].filter(([, count]) => count === top).map(([text]) => text);
-    const chosen = group.find(item => canonicalMarkText(item.text) === readings[0])!;
+    const chosen = tightest(group.filter(item => canonicalMarkText(item.text) === readings[0]));
+    const number = numberFor(chosen, group);
     if (readings.length > 1) return { ...chosen, number, check: chosen.check === 'failed' ? 'failed' : 'unchecked', uncertainties: [...chosen.uncertainties, 'conflicting_mark_reads'] };
     return { ...chosen, number };
   });
 }
 /**
- * The printed question a loose region belongs to, by position: the numbered question whose vertical span holds
- * the region's centre (same column first), else one whose edge is within 0.03. Null when nothing is that close.
+ * The printed question a loose region belongs to, by position. Candidates are the numbered questions whose vertical
+ * span holds the region's centre (else whose edge is within 0.03). Marks usually sit in a margin beside the stem, so
+ * the nearest one horizontally wins (0 inside its span, at most 0.2 away). When two different questions are about
+ * as close (a gutter between columns), the region is not placed: null rather than a guess.
  */
 function numberAt(box: Box, page: number | null, questions: Candidate[]): string | null {
   const cx = box.x + box.width / 2; const cy = box.y + box.height / 2;
   const onPage = questions.filter(q => q.page === null || page === null || q.page === page);
   const holding = onPage.filter(q => cy >= q.box.y - 0.005 && cy <= q.box.y + q.box.height + 0.005);
   const near = holding.length ? holding : onPage.filter(q => Math.min(Math.abs(cy - q.box.y), Math.abs(cy - (q.box.y + q.box.height))) <= 0.03);
-  const column = near.filter(q => cx >= q.box.x - 0.02 && cx <= q.box.x + q.box.width + 0.02);
-  const pool = column.length ? column : near;
-  if (!pool.length) return null;
-  const distance = (q: Candidate): number => Math.abs(cy - (q.box.y + q.box.height / 2));
-  return pool.slice().sort((a, b) => distance(a) - distance(b))[0]!.number;
+  const gap = (q: Candidate): number => Math.max(0, q.box.x - cx, cx - (q.box.x + q.box.width));
+  const ranked = near.filter(q => gap(q) <= 0.2).sort((a, b) => gap(a) - gap(b) || Math.abs(cy - (a.box.y + a.box.height / 2)) - Math.abs(cy - (b.box.y + b.box.height / 2)));
+  const best = ranked[0];
+  if (!best) return null;
+  const rival = ranked.find(q => q.number !== best.number);
+  if (rival && gap(rival) - gap(best) < 0.03) return null;
+  return best.number;
 }
 function parseFragmentVerify(value: unknown, source: MaterialSource, candidate: Candidate, readUncertainties: string[], remember: (regions: RecoveredRegion[]) => void): { check: Fragment['check']; uncertainties: string[]; recovered: RecoveredRegion[] } {
   const recovered = recoverMarks(value, candidate);
@@ -509,9 +521,12 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         for (const recovered of clusterRecovered(seenMarks)) {
           // A cross or tick that is, or can become, checked: worth keeping even where a same-reading region failed its check.
           const decisive = recovered.role === 'teacher_mark' && !recovered.uncertainties.includes('conflicting_mark_reads') && markDecidesOutcome(recovered.text);
-          // Already on the page: a passed region of the same role there, or the same reading there when this one cannot add a check.
+          // Already on the page: a passed region of the same role there (with the same reading, for a decisive mark),
+          // or the same reading there when this one cannot add a check.
+          // A decisive mark that reads differently from a passed one there is conflicting evidence and stays visible.
           const covered = fragments.some(item => item.role === recovered.role && item.page === recovered.page && boxIoU(item.box, recovered.box) >= 0.3
-            && (item.check === 'passed' || (canonicalMarkText(item.text) === canonicalMarkText(recovered.text) && recovered.check !== 'passed' && !decisive)));
+            && ((item.check === 'passed' && (!decisive || canonicalMarkText(item.text) === canonicalMarkText(recovered.text)))
+              || (canonicalMarkText(item.text) === canonicalMarkText(recovered.text) && recovered.check !== 'passed' && !decisive)));
           if (covered) continue;
           nextOrder += 1;
           const number = recovered.number ?? numberAt(recovered.box, recovered.page, numbered);
