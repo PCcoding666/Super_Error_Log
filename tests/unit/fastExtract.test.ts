@@ -14,7 +14,7 @@ function validPage() {
       {
         number: '7', continuesFromPrevious: false, box: box(0.05, 0.1, 0.6, 0.2), text: '计算 7×8',
         figures: [{ box: box(0.7, 0.12, 0.2, 0.15) }],
-        chapter: '一元二次方程', knowledgePoints: ['乘法'],
+        chapter: '一元二次方程', knowledgePoints: ['乘法', '25.2 降次——解一元二次方程'],
         work: [{ subpart: '(1)', kind: 'answer', text: '7×8=54', box: box(0.1, 0.25, 0.3, 0.05) }],
         redMarks: [{ subpart: null, kind: 'cross', text: null, box: box(0.5, 0.25, 0.05, 0.05) }],
         printedAnswer: '56',
@@ -162,7 +162,7 @@ describe('fast page mapping to legacy fragments', () => {
       ['question', '9', 5], ['correction', '9', 6], ['teacher_mark', '9', 7],
     ]);
     // Distinct values per item: swapping the two questions' marks or figures would fail these.
-    expect(f[0]).toMatchObject({ text: '计算 7×8', box: box(0.05, 0.1, 0.6, 0.2), requiresDiagram: true, check: 'passed', uncertainties: [], chapter: '一元二次方程', knowledgePoints: ['乘法'], subpart: null, page: 2 });
+    expect(f[0]).toMatchObject({ text: '计算 7×8', box: box(0.05, 0.1, 0.6, 0.2), requiresDiagram: true, check: 'passed', uncertainties: [], chapter: '第二十五章 一元二次方程', knowledgePoints: ['降次——解一元二次方程'], subpart: null, page: 2 });
     expect(f[1]).toMatchObject({ text: '', box: box(0.7, 0.12, 0.2, 0.15), requiresDiagram: false });
     expect(f[2]).toMatchObject({ text: '7×8=54', box: box(0.1, 0.25, 0.3, 0.05), subpart: '(1)' });
     expect(f[3]).toMatchObject({ text: '×', box: box(0.5, 0.25, 0.05, 0.05), markKind: 'cross' });

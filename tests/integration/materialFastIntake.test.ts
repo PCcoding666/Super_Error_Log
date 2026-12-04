@@ -257,7 +257,7 @@ describe('fast intake persistence and learning', () => {
       page: { subject: '数学', title: 'Synthetic fast exam', printedPage: 1, printedCode: null },
       questions: [
         { number: '3', continuesFromPrevious: false, box: { x: 0.02, y: 0.05, width: 0.9, height: 0.18 }, text: '计算 3×4（本题 6 分）',
-          figures: [], chapter: '根的判别式', knowledgePoints: ['判别式', '韦达定理'],
+          figures: [], chapter: '第二十五章 一元二次方程', knowledgePoints: ['判别式', '一元二次方程的概念'],
           work: [{ subpart: null, kind: 'answer', text: '3×4=14', box: { x: 0.05, y: 0.15, width: 0.4, height: 0.06 } }],
           redMarks: [{ subpart: null, kind: 'cross', text: null, box: { x: 0.6, y: 0.15, width: 0.06, height: 0.06 } }], printedAnswer: null },
         { number: '5', continuesFromPrevious: false, box: { x: 0.02, y: 0.3, width: 0.9, height: 0.18 }, text: '计算 5×5',
@@ -269,7 +269,7 @@ describe('fast intake persistence and learning', () => {
           work: [{ subpart: null, kind: 'answer', text: 'x=3', box: { x: 0.05, y: 0.65, width: 0.4, height: 0.06 } }],
           redMarks: [{ subpart: null, kind: 'cross', text: null, box: { x: 0.6, y: 0.65, width: 0.06, height: 0.06 } }], printedAnswer: null },
         { number: '9', continuesFromPrevious: false, box: { x: 0.02, y: 0.8, width: 0.9, height: 0.15 }, text: '化简 9a',
-          figures: [], chapter: '订正章节' + '长'.repeat(45), knowledgePoints: [],
+          figures: [], chapter: '订正章节', knowledgePoints: ['整式'],
           work: [{ subpart: null, kind: 'answer', text: '9a=a9', box: { x: 0.05, y: 0.87, width: 0.4, height: 0.05 } }],
           redMarks: [{ subpart: null, kind: 'writing', text: '漏了负号', box: { x: 0.6, y: 0.87, width: 0.1, height: 0.05 } }], printedAnswer: null },
       ],
@@ -286,17 +286,16 @@ describe('fast intake persistence and learning', () => {
     expect(byNumber('5').itemId).toBeNull();
     expect(byNumber('7').itemId).toBeNull();
     expect(byNumber('9').itemId).toBeTruthy();
-    const item3 = f.db.prepare('SELECT chapter FROM error_item WHERE id=?').get(byNumber('3').itemId) as { chapter: string };
-    expect(item3.chapter).toBe('一元二次方程');
-    const item9 = f.db.prepare('SELECT chapter FROM error_item WHERE id=?').get(byNumber('9').itemId) as { chapter: string };
-    expect(item9.chapter).toBe(('订正章节' + '长'.repeat(45)).slice(0, 40));
+    // Only the textbook catalog counts: a section outside the chapter and a made-up chapter are dropped.
+    expect(f.db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(byNumber('3').itemId)).toEqual({ chapter: '第二十五章 一元二次方程', knowledge_tags: '["一元二次方程的概念"]' });
+    expect(f.db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(byNumber('9').itemId)).toEqual({ chapter: null, knowledge_tags: '[]' });
     // The red-pen mark kind survived persistence on the teacher_mark fragment.
     const mark = f.db.prepare("SELECT content_json FROM material_fragment WHERE owner_id='student'").all() as { content_json: string }[];
     const cross = mark.map(row => JSON.parse(row.content_json) as Fragment).find(item => item.role === 'teacher_mark' && item.number === '3')!;
     expect(cross.markKind).toBe('cross');
     const stem3 = mark.map(row => JSON.parse(row.content_json) as Fragment).find(item => item.role === 'question' && item.number === '3')!;
-    expect(stem3.chapter).toBe('根的判别式');
-    expect(stem3.knowledgePoints).toEqual(['判别式', '韦达定理']);
+    expect(stem3.chapter).toBe('第二十五章 一元二次方程');
+    expect(stem3.knowledgePoints).toEqual(['一元二次方程的概念']);
   });
 
   it('a stored legacy locate checkpoint continues the legacy flow when the flag turns on mid-job', async () => {
@@ -362,18 +361,18 @@ function learningFixture() {
 describe('fast chapter writes only on INSERT', () => {
   it('writes chapter and knowledge tags on INSERT and never rewrites chapter on a later sync', () => {
     const { db, store, question, add } = learningFixture();
-    const stem = add('question', '求 1+1', { chapter: '  第一章  ', knowledgePoints: ['点A'] });
+    const stem = add('question', '求 1+1', { chapter: '  第一章 有理数  ', knowledgePoints: ['正数和负数'] });
     // linkFragment itself syncs: the cross mark files the question and INSERTs the item here.
     add('teacher_mark', '×');
     const item = store.getQuestion(question)!.itemId!;
     expect(item).toBeTruthy();
-    expect(db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第一章', knowledge_tags: '["点A"]' });
+    expect(db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第一章 有理数', knowledge_tags: '["正数和负数"]' });
     // A later revision of the same stem fragment carries a different chapter; the item keeps its first one.
-    store.putFragment({ ...stem, revision: stem.revision + 1, chapter: '第二章' });
+    store.putFragment({ ...stem, revision: stem.revision + 1, chapter: '第二章 有理数的运算' });
     store.linkFragment(stem.fragmentId, stem.revision + 1, { questionId: question, attemptId: null });
     syncMaterialLearning(store);
-    expect(store.getQuestion(question)!.stem.find(fragment => fragment.fragmentId === stem.fragmentId)!.chapter).toBe('第二章');
-    expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第一章' });
+    expect(store.getQuestion(question)!.stem.find(fragment => fragment.fragmentId === stem.fragmentId)!.chapter).toBe('第二章 有理数的运算');
+    expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第一章 有理数' });
   });
 
   it('keeps fast knowledge tags through every later sync', () => {
@@ -388,27 +387,25 @@ describe('fast chapter writes only on INSERT', () => {
     expect(db.prepare('SELECT knowledge_tags FROM error_item WHERE id=?').get(item)).toEqual({ knowledge_tags: '["点甲","点乙"]' });
   });
 
-  it('keeps the model chapter trimmed and capped at 40 for senior-high students', () => {
-    const { db, store, question, add, owner } = learningFixture();
-    db.prepare('UPDATE student_profile SET grade=? WHERE id=?').run('高中', owner);
-    add('question', '求 2+2', { chapter: '  高中章节' + '长'.repeat(45) + '  ', knowledgePoints: [] });
-    add('teacher_mark', '×');
-    syncMaterialLearning(store);
-    const item = store.getQuestion(question)!.itemId!;
-    expect(item).toBeTruthy();
-    expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: ('高中章节' + '长'.repeat(45)).slice(0, 40) });
+  it('writes only a textbook chapter: a made-up or senior-high chapter stays empty', () => {
+    for (const [grade, chapter] of [['高中', '  高中章节：导数  '], ['初中', '不在目录里的章节'], ['初中', '水的净化']] as const) {
+      const { db, store, question, add, owner } = learningFixture();
+      db.prepare('UPDATE student_profile SET grade=? WHERE id=?').run(grade, owner);
+      add('question', `求 ${chapter}`, { chapter, knowledgePoints: [] });
+      add('teacher_mark', '×');
+      syncMaterialLearning(store);
+      const item = store.getQuestion(question)!.itemId!;
+      expect(item).toBeTruthy();
+      expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: null });
+    }
   });
 
-  it('caps an unmatched junior-high chapter longer than 100 characters at 40', () => {
-    const { db, store, question, add, owner } = learningFixture();
-    db.prepare('UPDATE student_profile SET grade=? WHERE id=?').run('初中', owner);
-    const chapter = '不在目录里的章节' + '甲'.repeat(120);
-    add('question', '求 5+5', { chapter, knowledgePoints: [] });
+  it('resolves a chapter name without its 第…章 prefix to the full textbook title', () => {
+    const { db, store, question, add } = learningFixture();
+    add('question', '解方程', { chapter: '一元二次方程', knowledgePoints: [] });
     add('teacher_mark', '×');
-    syncMaterialLearning(store);
     const item = store.getQuestion(question)!.itemId!;
-    expect(item).toBeTruthy();
-    expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: chapter.slice(0, 40) });
+    expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第二十五章 一元二次方程' });
   });
 
   it('a red-pen written correction files the question as a mistake', () => {

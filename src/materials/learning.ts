@@ -7,7 +7,7 @@ import type { MaterialStore } from './store.js';
 import { questionExcerpt } from '../text/stemBlocks.js';
 import { unsupportedSubject } from './subjects.js';
 import { fullMarksOf, markFragmentVerdict, teacherMarkMeansRight } from './markText.js';
-import { chapterOf } from '../classification/itemCategories.js';
+import { matchPepChapter } from '../classification/pepTextbook.js';
 export { canonicalMarkText, fullMarksOf, markDecidesOutcome, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
 import { diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId } from './queries.js';
 
@@ -148,15 +148,10 @@ function rememberIntakeJudgment(store: MaterialStore, itemId: string, question: 
  if (current?.text === text) return;
  store.db.prepare('INSERT INTO item_note(item_id, text, updated_at) VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE SET text=excluded.text, updated_at=excluded.updated_at').run(itemId, text, now());
 }
-/** Fast-intake chapter (#209): normalize against the junior catalog when it matches; otherwise (or senior-high)
- * keep the model's text trimmed and capped at 40 characters. Never writes item_category. */
-function fastChapterOf(store:MaterialStore,subject:string|null,raw:string):string|null {
- const text=raw.trim();if(!text)return null;
- const grade=(store.db.prepare('SELECT grade FROM student_profile WHERE id=?').get(store.studentId) as {grade:string}|undefined)?.grade??null;
- if(grade==='高中')return text.slice(0,40);
- const normalized=chapterOf(subject??'',text,[],grade);
- // chapterOf passes an unmatched chapter through unchanged (capped at 100); the fast cap is 40.
- return normalized===text.slice(0,100)?text.slice(0,40):normalized;
+/** Fast-intake chapter (#209): only a 人教版 textbook chapter (see pepTextbook.ts) is written; anything else stays empty
+ * (shown as 未分类, the student can classify it). Never writes item_category. */
+function fastChapterOf(subject:string|null,raw:string):string|null {
+ return matchPepChapter(subject,raw)?.title??null;
 }
 /** Called at mutation boundaries, never by material GETs. No mastery or evidence writes. */
 export function syncMaterialLearning(store:MaterialStore):void {
@@ -188,7 +183,7 @@ export function syncMaterialLearning(store:MaterialStore):void {
     const anchor=store.db.prepare(`SELECT s.id,s.batch_id FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.owner_id=? AND a.id=?`).get(store.studentId,stem[0]!.assetId) as {id:string;batch_id:string};
     const index=(store.db.prepare('SELECT COALESCE(MAX(item_index),0)+1 n FROM error_item WHERE asset_id=?').get(anchor.id) as {n:number}).n;
     // Fast intake carries the chapter on the stem fragment (#209). INSERT only: an existing item's chapter is never rewritten here.
-    const chapter=carrier?.chapter?fastChapterOf(store,q.subject,carrier.chapter):null;
+    const chapter=carrier?.chapter?fastChapterOf(q.subject,carrier.chapter):null;
     itemId=newId('itm');
     store.db.prepare(`INSERT INTO error_item(id,student_id,batch_id,asset_id,item_index,subject,knowledge_tags,status,text_excerpt,created_at,updated_at,chapter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,store.studentId,anchor.batch_id,anchor.id,index,q.subject,JSON.stringify(tags),'ready_for_reflection',questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),now(),now(),chapter);
     store.db.prepare('INSERT INTO material_item_link(owner_id,question_id,item_id) VALUES (?,?,?)').run(store.studentId,q.id,itemId);
