@@ -180,19 +180,20 @@ export function syncMaterialLearning(store:MaterialStore):void {
    }
    if(!included&&!q.itemId) continue;
    const stem=q.stem.filter(f=>f.role==='question');let itemId=q.itemId;
+   // Fast intake carries knowledge points on the stem fragment (#209). They only fill empty tags, on INSERT and on
+   // every later sync alike, so a second sync does not wipe what the first one wrote.
+   const carrier=stem.find(f=>f.chapter!=null||(f.knowledgePoints&&f.knowledgePoints.length));
+   const tags=q.tags.length?q.tags:(carrier?.knowledgePoints??[]);
    if(!itemId){
     const anchor=store.db.prepare(`SELECT s.id,s.batch_id FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.owner_id=? AND a.id=?`).get(store.studentId,stem[0]!.assetId) as {id:string;batch_id:string};
     const index=(store.db.prepare('SELECT COALESCE(MAX(item_index),0)+1 n FROM error_item WHERE asset_id=?').get(anchor.id) as {n:number}).n;
-    // Fast intake carries chapter/knowledge points on the stem fragment (#209). INSERT only: an existing
-    // item's chapter is never rewritten here, and knowledge points only fill empty tags.
-    const carrier=stem.find(f=>f.chapter!=null||(f.knowledgePoints&&f.knowledgePoints.length));
-    const tags=q.tags.length?q.tags:(carrier?.knowledgePoints??[]);
+    // Fast intake carries the chapter on the stem fragment (#209). INSERT only: an existing item's chapter is never rewritten here.
     const chapter=carrier?.chapter?fastChapterOf(store,q.subject,carrier.chapter):null;
     itemId=newId('itm');
     store.db.prepare(`INSERT INTO error_item(id,student_id,batch_id,asset_id,item_index,subject,knowledge_tags,status,text_excerpt,created_at,updated_at,chapter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,store.studentId,anchor.batch_id,anchor.id,index,q.subject,JSON.stringify(tags),'ready_for_reflection',questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),now(),now(),chapter);
     store.db.prepare('INSERT INTO material_item_link(owner_id,question_id,item_id) VALUES (?,?,?)').run(store.studentId,q.id,itemId);
    }else{
-    store.db.prepare('UPDATE error_item SET text_excerpt=?,subject=?,knowledge_tags=?,updated_at=? WHERE id=?').run(questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),q.subject,JSON.stringify(q.tags),now(),itemId);
+    store.db.prepare('UPDATE error_item SET text_excerpt=?,subject=?,knowledge_tags=?,updated_at=? WHERE id=?').run(questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),q.subject,JSON.stringify(tags),now(),itemId);
    }
    rememberIntakeJudgment(store, itemId, q);
   }

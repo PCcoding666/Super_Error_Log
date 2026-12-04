@@ -349,6 +349,18 @@ describe('fast chapter writes only on INSERT', () => {
     expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第一章' });
   });
 
+  it('keeps fast knowledge tags through every later sync', () => {
+    const { db, store, question, add } = learningFixture();
+    add('question', '求 3+3', { chapter: null, knowledgePoints: ['点甲', '点乙'] });
+    add('teacher_mark', '×');
+    const item = store.getQuestion(question)!.itemId!;
+    expect(item).toBeTruthy();
+    // A later sync takes the UPDATE branch. Before the fix it wrote the empty q.tags and wiped the points.
+    syncMaterialLearning(store);
+    syncMaterialLearning(store);
+    expect(db.prepare('SELECT knowledge_tags FROM error_item WHERE id=?').get(item)).toEqual({ knowledge_tags: '["点甲","点乙"]' });
+  });
+
   it('keeps the model chapter trimmed and capped at 40 for senior-high students', () => {
     const { db, store, question, add, owner } = learningFixture();
     db.prepare('UPDATE student_profile SET grade=? WHERE id=?').run('高中', owner);
