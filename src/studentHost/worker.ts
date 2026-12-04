@@ -132,7 +132,8 @@ async function main(): Promise<void> {
   const busy = async (): Promise<boolean> => {
     const { printWorkPending } = await import('../v2/printService.js');
     const { insightWorkPending } = await import('../v2/insightService.js');
-    return running.recognition.hasPendingRecognition() || printWorkPending() || insightWorkPending();
+    const { explainerWorkPending } = await import('../v2/explainerService.js');
+    return running.recognition.hasPendingRecognition() || printWorkPending() || insightWorkPending() || explainerWorkPending();
   };
   send({ type: 'ready', port, token });
 

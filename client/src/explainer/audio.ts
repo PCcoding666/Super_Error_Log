@@ -1,0 +1,43 @@
+/**
+ * 讲解配音的加载与修剪。每句一条音频：fetch → AudioContext.decodeAudioData → 去掉首尾静音。
+ * 修剪规则与原型 make.mjs trim() 一致：阈值 0.012，前面留 0.03 s、后面留 0.08 s；句间停顿由时间轴统一控制。
+ */
+
+export interface LoadedClip { lineId: string; buffer: AudioBuffer; duration: number }
+
+const TRIM_THRESHOLD = 0.012;
+const TRIM_KEEP_BEFORE = 0.03;
+const TRIM_KEEP_AFTER = 0.08;
+
+/** 去掉首尾静音（任一声道超过阈值就算有声），返回新的 AudioBuffer 和真实秒数。 */
+export function trimBuffer(ctx: BaseAudioContext, buffer: AudioBuffer): AudioBuffer {
+  const rate = buffer.sampleRate;
+  const len = buffer.length;
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < buffer.numberOfChannels; c += 1) channels.push(buffer.getChannelData(c));
+  const loud = (i: number): boolean => channels.some(data => Math.abs(data[i]!) >= TRIM_THRESHOLD);
+  let a = 0;
+  let b = len - 1;
+  while (a < len && !loud(a)) a += 1;
+  while (b > a && !loud(b)) b -= 1;
+  a = Math.max(0, a - Math.round(TRIM_KEEP_BEFORE * rate));
+  b = Math.min(len, b + Math.round(TRIM_KEEP_AFTER * rate));
+  const frames = Math.max(0, b - a);
+  const trimmed = ctx.createBuffer(buffer.numberOfChannels, Math.max(1, frames), rate);
+  for (let c = 0; c < buffer.numberOfChannels; c += 1) {
+    trimmed.copyToChannel(new Float32Array(channels[c]!.subarray(a, a + frames)), c);
+  }
+  return trimmed;
+}
+
+/** 按句子顺序加载全部配音；任何一句失败都抛错（播放器显示加载失败）。 */
+export async function loadClips(ctx: BaseAudioContext, audio: Array<{ lineId: string; url: string }>): Promise<LoadedClip[]> {
+  return Promise.all(audio.map(async ({ lineId, url }) => {
+    const response = await fetch(url, { credentials: 'same-origin' });
+    if (!response.ok) throw new Error(`配音加载失败 HTTP ${response.status}`);
+    const bytes = await response.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(bytes);
+    const buffer = trimBuffer(ctx, decoded);
+    return { lineId, buffer, duration: buffer.length / buffer.sampleRate };
+  }));
+}

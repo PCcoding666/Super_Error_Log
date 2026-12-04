@@ -70,6 +70,8 @@ export interface InsightQueueOptions {
   provider?: InsightProvider;
   /** 只自动处理最近多少天录入的题；0 表示只处理学生打开过的题。 */
   backfillDays?: number;
+  /** 后台回填先停一停（学生主动要的讲解视频在排队或生成）。只挡回填，学生打开 / 重试的题照常做。 */
+  deferBackfill?: () => boolean;
 }
 
 const running = new Map<string, string>();
@@ -230,6 +232,7 @@ function nextJob(options: InsightQueueOptions): { label: string; run: (provider:
     if (!basis || !record || record.content || record.failures >= AUTO_ATTEMPTS) { requested.delete(itemId); continue; }
     if (wantsWork(itemId, basis, false)) return { label: `insight:${itemId}`, run: provider => runInsight(itemId, basis, provider) };
   }
+  if (options.deferBackfill?.()) return null;
   for (const itemId of eligibleItems(options, true)) {
     const basis = autoCandidate(itemId);
     if (basis) return { label: `insight:${itemId}`, run: provider => runInsight(itemId, basis, provider) };

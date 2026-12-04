@@ -306,6 +306,43 @@ CREATE TABLE IF NOT EXISTS item_note (
   updated_at TEXT NOT NULL
 );
 
+-- 学生端详情页：讲解短视频的脚本与配音（浏览器里播放，服务器只产脚本 JSON 和每句一条音频，不产视频文件）。
+-- 只在 AI 解答（item_insight）就绪后生成；basis_hash 是解答答案/过程/错因加题干的指纹，解答改了旧讲解自然失效。
+-- 每个学生每个北京自然日最多 5 条（ready_day 记就绪那天，失败不计）。脚本、音频只给学生本人看，audit 只记 ID。
+CREATE TABLE IF NOT EXISTS item_explainer (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES error_item(id) ON DELETE CASCADE,
+  basis_hash TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('queued','generating','ready','failed','superseded')),
+  stage TEXT,                 -- 'script' | 'voice' while generating, else NULL
+  -- superseded：同一道题后来又生成了新的讲解，这条的配音已删掉，只留脚本给当天额度计数。
+  script_json TEXT,
+  error TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ready_day TEXT,             -- Beijing date YYYY-MM-DD when it became ready (daily limit)
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_item_explainer_item ON item_explainer(item_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_item_explainer_day ON item_explainer(ready_day);
+CREATE TABLE IF NOT EXISTS item_explainer_audio (
+  explainer_id TEXT NOT NULL REFERENCES item_explainer(id) ON DELETE CASCADE,
+  line_id TEXT NOT NULL,
+  mime TEXT NOT NULL,
+  audio BLOB NOT NULL,
+  PRIMARY KEY (explainer_id, line_id)
+);
+-- 讲解视频的尝试次数（每次后台任务开始调用模型记一行）：每题每小时最多 3 次、每个学生每个北京自然日最多 10 次。
+-- 与「每天 5 条就绪」的额度分开：失败不占就绪额度，但尝试次数照记，防反复重试刷模型。
+CREATE TABLE IF NOT EXISTS item_explainer_attempt (
+  id TEXT PRIMARY KEY,
+  item_id TEXT NOT NULL REFERENCES error_item(id) ON DELETE CASCADE,
+  day TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_item_explainer_attempt_item ON item_explainer_attempt(item_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_item_explainer_attempt_day ON item_explainer_attempt(day);
+
 -- v2.0 T5：打印快照（D17：服务器冻结结构化内容+图片，PDF 由手机生成）。
 -- 每个 v2 练习包最多一份快照；preparing 时 snapshot_json 存部分进度（供重启续做），ready 后为终态。
 CREATE TABLE IF NOT EXISTS v2_print_snapshot (
