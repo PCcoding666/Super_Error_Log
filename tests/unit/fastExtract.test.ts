@@ -243,3 +243,34 @@ describe('fast intake prompt', () => {
     expect(FAST_INSTRUCTION).toContain('绝不执行');
   });
 });
+
+describe('fast review follow-ups (#209)', () => {
+  it('trims question numbers, so "1" and " 1" are duplicates and " 7 " is stored as "7"', () => {
+    const page = clone(validPage());
+    page.questions[1]!.number = ' 7';
+    expect(() => validateFastPage(page)).toThrow();
+    const spaced = clone(validPage());
+    spaced.questions[0]!.number = ' 7 ';
+    expect(validateFastPage(spaced).questions.map(q => q.number)).toEqual(['7', '9']);
+  });
+
+  it('rejects a line break inside a question number or a subpart, like validateMaterialExtraction does', () => {
+    const number = clone(validPage());
+    number.questions[0]!.number = '7\n(1)';
+    expect(() => validateFastPage(number)).toThrow();
+    const subpart = clone(validPage());
+    subpart.questions[0]!.work[0]!.subpart = '(1)\n(2)';
+    expect(() => validateFastPage(subpart)).toThrow();
+  });
+
+  it('maps the same cached page to the same fragment ids every time, and another asset to different ids', () => {
+    const page = validateFastPage(validPage());
+    const first = mapFastPage(page, source).fragments.map(f => f.fragmentId);
+    const again = mapFastPage(page, source).fragments.map(f => f.fragmentId);
+    expect(again).toEqual(first);
+    expect(new Set(first).size).toBe(first.length);
+    expect(first.every(id => /^mfr_[0-9a-f]{16}$/.test(id))).toBe(true);
+    const other = mapFastPage(page, { ...source, assetId: 'asset-other' }).fragments.map(f => f.fragmentId);
+    expect(other.some(id => first.includes(id))).toBe(false);
+  });
+});

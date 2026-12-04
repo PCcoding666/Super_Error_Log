@@ -434,7 +434,9 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
       // Fast intake is single-page only (#209). A job whose stored execution already has a legacy locate
       // result continues the legacy flow even when the flag is now on; a stored fast result with the flag
       // off simply runs the legacy flow from the start. Neither case may crash or leave the job stuck.
-      const fast = !together && intakeFastModeEnabled() && binding.hasStageResult?.(`${VERSION}:${source.revision}:locate`) !== true;
+      // Gate on the capture mode, not on how many pages this call carries: a set page read on its own (the isolated
+      // fallback for a page the combined read missed) arrives without `pages` but is still part of a multi-page set.
+      const fast = !multi && intakeFastModeEnabled() && binding.hasStageResult?.(`${VERSION}:${source.revision}:locate`) !== true;
       if (options.mode === 'mock' && fast) {
         mockResult ??= binding.request(`${VERSION}:${source.revision}:fast`, async requestSignal => {
           AbortSignal.any([signal, requestSignal]).throwIfAborted();
@@ -583,21 +585,27 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
           // One call returns the whole page; a structure failure gets exactly one more call, then the
           // extract fails non-retryably with nothing published or persisted (#209).
           const payload = { hints: input.hints, instruction: FAST_INSTRUCTION, schema: FAST_SCHEMA };
+          // The whole boundary check runs inside the call, so a page the mapper or validateMaterialExtraction would
+          // reject is an invalid_output of that call: it is not checkpointed as succeeded and it gets the fast:2 sample.
+          const fastExtraction = (fastPage: FastPage): Extraction => {
+            const mapped = mapFastPage(fastPage, source);
+            const unsupported = unsupportedSubject(mapped.document.subject);
+            return validateMaterialExtraction({ assetId: source.assetId, revision: source.revision, document: mapped.document,
+              fragments: unsupported ? [] : mapped.fragments,
+              warnings: unsupported ? [...mapped.warnings, 'unsupported_subject'] : mapped.warnings, runs: [] }, source);
+          };
+          const checked = (value: unknown): FastPage => { const fastPage = validateFastPage(value); fastExtraction(fastPage); return fastPage; };
           let page: FastPage;
           try {
-            page = await invoke('material_fast', 'fast', 'fast', payload, [bytes], validateFastPage, undefined, source, undefined, FAST_MAX_TOKENS);
+            page = await invoke('material_fast', 'fast', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS);
           } catch (error) {
             if (signal.aborted) throw error;
             const classified = classify(error);
             // Timeouts and rate limits keep the job-level retry; only a structure rejection is retried here.
             if (classified.code !== 'invalid_output' || classified.retryable) throw error;
-            page = await invoke('material_fast', 'fast:2', 'fast', payload, [bytes], validateFastPage, undefined, source, undefined, FAST_MAX_TOKENS);
+            page = await invoke('material_fast', 'fast:2', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS);
           }
-          const mapped = mapFastPage(page, source);
-          const unsupported = unsupportedSubject(mapped.document.subject);
-          const extraction = validateMaterialExtraction({ assetId: source.assetId, revision: source.revision, document: mapped.document,
-            fragments: unsupported ? [] : mapped.fragments,
-            warnings: unsupported ? [...mapped.warnings, 'unsupported_subject'] : mapped.warnings, runs: [] }, source);
+          const extraction = fastExtraction(page);
           signal.throwIfAborted();
           await input.onProgress?.({ phase: 'located', extraction: structuredClone(extraction) });
           signal.throwIfAborted();

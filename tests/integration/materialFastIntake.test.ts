@@ -75,6 +75,33 @@ async function local(respond: (body: Request, res: http.ServerResponse) => void)
 }
 
 describe('fast intake call counts and progress', () => {
+  it('a set page read on its own (no pages passed) stays on the legacy flow with the flag on', async () => {
+    flag('1');
+    const f = await local((body, res) => send(res, legacyResponse(body)));
+    await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({
+      assetId: 'asset', revision: 1, bytes: await image(), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' },
+    }, new AbortController().signal);
+    expect(f.requests.map(body => context(body).operation)).toEqual(['locate', 'read', 'verify']);
+    expect(f.requests.some(body => body.model === 'fast-model')).toBe(false);
+  });
+
+  it('a page the mapper boundary rejects (over 128 fragments) gets the fast:2 sample instead of failing for good', async () => {
+    flag('1');
+    const tooMany = fastPage();
+    const marks = Array.from({ length: 70 }, (_, i) => ({ subpart: null, kind: 'tick', text: null, box: { x: 0.01 * (i % 50), y: 0.5, width: 0.01, height: 0.01 } }));
+    tooMany.questions = [
+      { ...tooMany.questions[0]!, number: '4', redMarks: marks },
+      { ...tooMany.questions[0]!, number: '5', redMarks: marks },
+    ];
+    let calls = 0;
+    const f = await local((_body, res) => { calls++; send(res, calls === 1 ? tooMany : fastPage()); });
+    const keys: string[] = [];
+    const provider = createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: async (key, invoke) => { keys.push(key); return direct(key, invoke); } });
+    const result = await provider.extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(keys).toEqual(['material-v1:1:fast', 'material-v1:1:fast:2']);
+    expect(result.fragments.filter(item => item.role === 'question').map(item => item.number)).toEqual(['4']);
+  });
+
   it('flag on, single page, valid first response: exactly one model call, no read/verify, one located progress with final fragments', async () => {
     flag('1');
     const f = await local((body, res) => send(res, context(body).operation === 'fast' ? fastPage() : legacyResponse(body)));
@@ -370,6 +397,18 @@ describe('fast chapter writes only on INSERT', () => {
     const item = store.getQuestion(question)!.itemId!;
     expect(item).toBeTruthy();
     expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: ('高中章节' + '长'.repeat(45)).slice(0, 40) });
+  });
+
+  it('caps an unmatched junior-high chapter longer than 100 characters at 40', () => {
+    const { db, store, question, add, owner } = learningFixture();
+    db.prepare('UPDATE student_profile SET grade=? WHERE id=?').run('初中', owner);
+    const chapter = '不在目录里的章节' + '甲'.repeat(120);
+    add('question', '求 5+5', { chapter, knowledgePoints: [] });
+    add('teacher_mark', '×');
+    syncMaterialLearning(store);
+    const item = store.getQuestion(question)!.itemId!;
+    expect(item).toBeTruthy();
+    expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: chapter.slice(0, 40) });
   });
 
   it('a red-pen written correction files the question as a mistake', () => {

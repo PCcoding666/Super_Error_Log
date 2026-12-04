@@ -156,7 +156,7 @@ function fastChapterOf(store:MaterialStore,subject:string|null,raw:string):strin
  if(grade==='高中')return text.slice(0,40);
  const normalized=chapterOf(subject??'',text,[],grade);
  // chapterOf passes an unmatched chapter through unchanged (capped at 100); the fast cap is 40.
- return normalized===text?text.slice(0,40):normalized;
+ return normalized===text.slice(0,100)?text.slice(0,40):normalized;
 }
 /** Called at mutation boundaries, never by material GETs. No mastery or evidence writes. */
 export function syncMaterialLearning(store:MaterialStore):void {

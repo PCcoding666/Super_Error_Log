@@ -4,7 +4,7 @@
  * flow produces, so reconciliation, questions and the intake API stay unchanged. Maintainer decision:
  * a validated fast result is the final, checked result (no draft state, no background verification).
  */
-import { newId } from '../db/connection.js';
+import { createHash } from 'node:crypto';
 import type { Box } from '../media/images.js';
 import type { DocumentClues, Fragment, MaterialRole } from './contracts.js';
 import { TEACHER_MARK_KINDS, type TeacherMarkKind } from './markText.js';
@@ -95,10 +95,20 @@ function optionalBox(value: unknown, fallback: Box): Box {
   if (value === undefined || value === null) return fallback;
   try { return fastBox(value); } catch { return fallback; }
 }
+/** A printed subpart label: same limits as a fragment subpart (no line breaks, not blank). */
+function fastSubpart(value: unknown): string | null {
+  const label = nullableText(value, 64);
+  if (label === null) return null;
+  const trimmed = label.trim();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return fail();
+  return trimmed;
+}
 function fastQuestion(value: unknown, seen: Set<string>): FastQuestion {
   const v = rec(value);
-  const number = text(v.number, 64);
-  if (!number.trim() || seen.has(number)) return fail();
+  // Trimmed before the duplicate check and kept trimmed: "1" and " 1" are the same printed number. No line breaks,
+  // the same rule validateMaterialExtraction applies to fragment numbers.
+  const number = text(v.number, 64).trim();
+  if (!number || /[\r\n]/.test(number) || seen.has(number)) return fail();
   seen.add(number);
   const stem = text(v.text, 16_000);
   if (!stem.trim()) return fail();
@@ -107,12 +117,12 @@ function fastQuestion(value: unknown, seen: Set<string>): FastQuestion {
   const work = arrayOrEmpty(v.work, 128).map(raw => {
     const w = rec(raw);
     if (w.kind !== 'answer' && w.kind !== 'correction') return fail();
-    return { subpart: nullableText(w.subpart, 64), kind: w.kind as 'answer' | 'correction', text: text(w.text, 16_000), box: optionalBox(w.box, box) };
+    return { subpart: fastSubpart(w.subpart), kind: w.kind as 'answer' | 'correction', text: text(w.text, 16_000), box: optionalBox(w.box, box) };
   });
   const redMarks = arrayOrEmpty(v.redMarks, 128).map(raw => {
     const m = rec(raw);
     if (!TEACHER_MARK_KINDS.includes(m.kind as TeacherMarkKind)) return fail();
-    return { subpart: nullableText(m.subpart, 64), kind: m.kind as TeacherMarkKind, text: nullableText(m.text, 1000), box: optionalBox(m.box, box) };
+    return { subpart: fastSubpart(m.subpart), kind: m.kind as TeacherMarkKind, text: nullableText(m.text, 1000), box: optionalBox(m.box, box) };
   });
   return {
     number, continuesFromPrevious: boolOrFalse(v.continuesFromPrevious), box, text: stem, figures,
@@ -133,13 +143,21 @@ export function validateFastPage(value: unknown): FastPage {
 
 const SYMBOL_MARK_TEXT: Record<Exclude<TeacherMarkKind, 'score' | 'writing'>, string> = { tick: '√', cross: '×', slash: '×', half: '半√', circle: '○' };
 /** Map a validated fast page to the same fragment vocabulary the legacy flow produces. */
+/**
+ * Same ids every time the same cached page is mapped (resume after a restart, the dry run inside the call), so a resumed
+ * job rewrites its own fragments instead of adding a second set. Legacy gets the same property from ids kept in its
+ * cached locate result.
+ */
+function fastFragmentId(source: MaterialSource, order: number): string {
+  return `mfr_${createHash('sha256').update(`fast\u0000${source.assetId}\u0000${source.revision}\u0000${source.sourceHash}\u0000${order}`).digest('hex').slice(0, 16)}`;
+}
 export function mapFastPage(page: FastPage, source: MaterialSource): { document: DocumentClues; fragments: Fragment[]; warnings: string[] } {
   const document: DocumentClues = { subject: page.page.subject, title: page.page.title, page: page.page.printedPage, printedCode: page.page.printedCode, date: null };
   const fragments: Fragment[] = [];
   const warnings = [...page.warnings];
   let order = 0;
   const base = (role: MaterialRole, stemText: string, box: Box, number: string | null): Fragment => ({
-    ...source, fragmentId: newId('mfr'), role, text: stemText, box, number, subpart: null,
+    ...source, fragmentId: fastFragmentId(source, order), role, text: stemText, box, number, subpart: null,
     page: document.page, order: order++, requiresDiagram: false, check: 'passed', uncertainties: [],
   });
   for (const q of page.questions) {
