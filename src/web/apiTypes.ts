@@ -58,7 +58,7 @@ export interface ItemImage { url: string; fullUrl: string; title: string }
 export interface ItemTrace { id: string; label: string | null; text: string }
 
 /**
- * 详情页的 AI 参考答案与推测错因（未经老师核验），在后台排队生成。
+ * 详情页的 AI 参考答案（未经老师核验；不推测错因，错因由学生自己写在备注里），在后台排队生成。
  * none：还没轮到；queued：排上了，等空闲；generating：正在生成——这三种都只是「稍后就有」，不用强调；
  * unavailable：题目文字不完整等，没法生成；failed：没生成出来，retryable 为 false 时是一小时内问得太多。
  */
@@ -74,10 +74,6 @@ export type ItemInsight =
     answer: string;
     /** Markdown 解题过程，公式用 $…$ / $$…$$。 */
     solution: string;
-    /** 根据学生原作推测的错因；没有原作时为 null。 */
-    mistake: string | null;
-    /** 错因类别（知识概念、计算……）；没有时为 null。 */
-    cause: string | null;
     /** 提醒：题目可能认错、AI 没看到照片、要对照原题核实的地方。 */
     warnings: string[];
     /** 几何、函数图像这类题的交互图（无网络的沙箱页）；没有时为 null。 */

@@ -11,7 +11,7 @@ Question detail at `/s/q/:id` is one saved question: its photo, the recognized t
 - `item-category` edits stage, subject, and chapter.
 - `item-solution` opens the answer and solution, and can retry a failed solution.
 - `item-answer-photo` adds a photographed answer.
-- `item-remark` autosaves a typed remark. Voice can append text when the browser can record.
+- `item-remark` autosaves a typed remark under `错因（我的备注）`. There is no AI-guessed cause. Voice can append text when the browser can record.
 - `item-discard` removes the question after confirmation and leaves this screen.
 - `item-material-source` opens the materials page when this question came from a capture.
 
@@ -39,7 +39,7 @@ Preconditions:
 - **Category.** `sel-verify drive click --testid item-chapter`, or open `--testid item-more` and click `修改分类`. The sheet title is `修改分类`. `取消` leaves the values unchanged. Saving updates the page title, which is the chapter. `--testid item-category` is the short id, stage, and subject line under that title. The chapter picker `--testid chapter-picker` lists catalog chapters for the chosen stage and subject. That list is wider than the notebook's chapter filter.
 - **Solution.** `sel-verify drive click --testid item-answer`. Wait for `--testid solution-sheet`. The mock answer contains `Synthetic reference answer`. Close with `--testid solution-close`. A failed retryable solution shows `--testid insight-retry`. This fixture's mock solution becomes ready; do not require the retry button.
 - **Answer photo.** `sel-verify drive files --testid answer-photo-input`. Wait for the toast `答案照片收到了，稍后识别好`. The row `--testid answer-photo-add` is the visible control `拍照录入答案`. The input itself is hidden.
-- **Remark.** Fill `--testid item-remark` (placeholder `错在哪？下次注意什么？`). Wait for `--testid remark-status` to read `已保存`. Reload and confirm the text is still there.
+- **Remark.** The section is `错因（我的备注）` (`--testid item-cause`). It holds only the student's own remark; there is no AI-guessed cause (#213), so the text `AI 推测` must not appear on this screen. Fill `--testid item-remark` (placeholder `错在哪？下次注意什么？`). Wait for `--testid remark-status` to read `已保存`. Reload and confirm the text is still there.
 - **Voice.** `sel-verify drive skip --feature item-detail --entry voice --blocker "The default browser does not grant a microphone. A visible 按一下说 button (--testid voice-button) cannot produce a transcript here. If the button is absent, the browser cannot record, which is also a skip."`
 - **Discard.** `sel-verify drive click --testid discard`, or the same item in `--testid item-more`, then the button `移除`. The previous screen returns and the question is gone from the notebook. This path does not show `撤销`. Notebook select mode and swipe do.
 - **Material source.** `sel-verify drive click --testid item-more`, then click the text `查看材料与批改来源` when it is visible. The URL contains `/s/materials/questions/`. Shot `--feature item-detail --name material-source --entry more-menu`. `sel-verify drive back` returns to the question. If the menu item is absent, record a skip: the question has no material source.
