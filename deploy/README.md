@@ -147,6 +147,17 @@ cp /opt/super-error-log/current/deploy/systemd/super-error-log-caddy.service /et
 systemctl daemon-reload && systemctl enable --now super-error-log-caddy
 ```
 
+**同机其他站点（`sites.d`）**：Caddyfile 末尾 `import /etc/super-error-log/sites.d/*.caddy`，让同一台机器上的其他项目（目前是 personal-agent 的公网入口 `pa.pccoding666.com`）共用本服务的 443。目录不存在或为空时什么都不加载。
+
+```bash
+install -d -m 755 -o root -g root /etc/super-error-log/sites.d   # 文件 644 root，caddy 用户只读
+```
+
+- 这些文件属于写入它们的项目，本仓库的发布、回滚、迁移不改、不删它们。
+- 本文件的全局选项（`admin off`、不做 HTTP 跳转、`default_sni`）对导入的站点同样生效。
+- 写入方必须：先以 caddy 用户和本服务的环境 `caddy validate` 整份配置；重启本服务后确认 study 域名和 IP 入口仍有应答；任何一步失败就换回原文件并重启。导入的文件写错会让 Caddy 启动失败、连带本服务两个入口下线。
+- 自动发布不重启 Caddy，所以本行在发布后的下一次重启生效；每次写入方部署都会重启本服务，期间断几秒。
+
 > §4 用于新安装。已有实例走 §8，必须先备份实际生效的单元，不能无备份覆盖。若已有其他 Caddy 管理方式或 drop-in，停止并先审阅，不并入原网站服务；不修改 `wikiworldlife-board` 或 80 端口。
 
 ## 5. 部署验收（服务器实测，直接读内核接口）

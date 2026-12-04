@@ -328,6 +328,28 @@ describe('health check and alert push', () => {
     expect(alerts.map((a: Any) => a.id)).not.toContain('fallback');
   });
 
+  it('counts only this service\'s Caddy errors; sites loaded from sites.d do not raise the upstream alert', async () => {
+    const { runChecks, config, selCaddyErrors } = await load('sel-healthcheck.mjs');
+    const caddy = [
+      '{"level":"error","logger":"tls.obtain","msg":"could not get certificate from issuer","identifier":"pa.pccoding666.com"}',
+      '{"level":"error","logger":"http.log.error","msg":"dial tcp: i/o timeout","request":{"host":"pa.pccoding666.com:443"}}',
+      '{"level":"error","logger":"http.log.error","msg":"dial tcp 127.0.0.1:3101","request":{"host":"study.pccoding666.com"}}',
+      '{"level":"error","logger":"http.log.error","msg":"dial tcp 127.0.0.1:3101","request":{"host":"8.163.96.197"}}',
+      '{"level":"error","logger":"http","msg":"no host named"}',
+      '{"level":"info","logger":"tls.obtain","identifier":"study.pccoding666.com"}',
+    ].join('\n');
+    expect(selCaddyErrors(caddy, 'study.pccoding666.com')).toBe(3);
+    const cfg = { ...config(), skip: new Set(['systemd', 'http', 'cert']) };
+    const stats = () => ({ queue: { queued: 0, running: 0 }, legacyJobs: 0, aiHour: { calls: 0, failed: 0 }, unreadable: 0 });
+    const onlyOthers = caddy.split('\n').slice(0, 2).join('\n');
+    let result = await runChecks(cfg, { statsProvider: stats, journalReader: (args: string[]) => args.includes('super-error-log-caddy') ? onlyOthers : '' });
+    expect(result.facts.upstreamErrors5m).toBe(0);
+    expect(result.alerts.map((a: Any) => a.id)).not.toContain('upstream');
+    result = await runChecks(cfg, { statsProvider: stats, journalReader: (args: string[]) => args.includes('super-error-log-caddy') ? caddy : '' });
+    expect(result.facts.upstreamErrors5m).toBe(3);
+    expect(result.alerts.map((a: Any) => a.id)).toContain('upstream');
+  });
+
   it('counts request failures, proxy errors and browser-reported errors from the structured log; names the reasons in the push', async () => {
     const { runChecks, config, countEvents, groupEvents } = await load('sel-healthcheck.mjs');
     const app = [
