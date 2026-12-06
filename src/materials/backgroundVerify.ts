@@ -26,6 +26,7 @@ import type { MobileRecognitionService } from '../mobile/service.js';
 import { assembledQuestionTexts } from './answerSheet.js';
 import type { CaptureHints, Extraction, Fragment } from './contracts.js';
 import { intakeBackgroundVerifyEnabled } from './fastExtract.js';
+import { fullMarksOf } from './markText.js';
 import type { MaterialExecution, MaterialJobs, MaterialStage } from './jobs.js';
 import { createMaterialProvider, MATERIAL_VERSION, type MaterialProviderOptions } from './provider.js';
 import { currentLink, readQuestion, resolveQuestionId } from './queries.js';
@@ -85,6 +86,9 @@ export function applyBackgroundCorrections(store: MaterialStore, assetId: string
       // A blank read can still verify as passed when the model omits coverage/textMatches: never blank a stem.
       if (!verified.text.trim()) { summary.skipped += 1; continue; }
       if (normalizedStem(verified.text) === normalizedStem(fastQuestion.text)) { summary.skipped += 1; continue; }
+      // The printed full marks feed the verdict (a bare teacher score is judged against them) and, through it,
+      // automatic filing. A correction that changes them is not text-only: leave it to the student.
+      if (fullMarksOf(verified.text) !== fullMarksOf(fastQuestion.text)) { summary.skipped += 1; continue; }
       const current = latestFragment(store, fastQuestion.fragmentId);
       if (!current || current.text !== fastQuestion.text) { summary.skipped += 1; continue; }
       const link = currentLink(store, fastQuestion.fragmentId);

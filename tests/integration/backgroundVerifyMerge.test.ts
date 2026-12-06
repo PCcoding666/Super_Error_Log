@@ -114,6 +114,27 @@ describe('background verification merge rule', () => {
     expect(fastStageSucceeded({ stages: { 'material-v1:1:fast': done }, retryRequestIds: [] } as never, 2)).toBe(false);
   });
 
+  it.each([
+    ['计算 1+1（5分）', '核对后：计算 1+1（6分）'],
+    ['计算 1+1', '核对后：计算 1+1（6分）'],
+    ['计算 1+1（5分）', '核对后：计算 1+1'],
+  ])('never changes the printed full marks, which decide the verdict: %s -> %s (Codex review #221)', (fastText, legacyText) => {
+    const f = fixture({ filed: false, fastText });
+    const itemsBefore = f.db.prepare('SELECT count(*) n FROM error_item').get();
+    const summary = applyBackgroundCorrections(f.store, f.asset, 1, f.legacy([f.legacyFragment({ text: legacyText })]));
+    expect(summary).toMatchObject({ corrected: 0, skipped: 1 });
+    expect(stemText(f.store, f.question)).toBe(fastText);
+    expect(f.store.getQuestion(f.question)!.itemId).toBeNull();
+    expect(f.db.prepare('SELECT count(*) n FROM error_item').get()).toEqual(itemsBefore);
+  });
+
+  it('still corrects a stem whose full marks stay the same', () => {
+    const f = fixture({ fastText: '计算 1+l（5分）' });
+    const summary = applyBackgroundCorrections(f.store, f.asset, 1, f.legacy([f.legacyFragment({ text: '计算 1+1（5分）' })]));
+    expect(summary).toMatchObject({ corrected: 1 });
+    expect(stemText(f.store, f.question)).toBe('计算 1+1（5分）');
+  });
+
   it('skips when the texts differ only in whitespace (normalization compares trim + collapsed runs)', () => {
     const f = fixture({ fastText: '计算  1+1\n' });
     const summary = applyBackgroundCorrections(f.store, f.asset, 1, f.legacy([f.legacyFragment({ text: ' 计算 1+1 ' })]));
