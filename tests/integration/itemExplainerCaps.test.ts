@@ -7,7 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
-import type { AnswerPhotoRequest, ChallengeCheckRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
+import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { drainInsightQueue, insightState, requestInsight, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
@@ -52,10 +52,6 @@ class StubExplainer implements ExplainerProvider {
     this.calls.push(request);
     const value = this.invalid ? { version: 1, title: '缺字段' } : (await new MockAiProvider().writeExplainerScript(request)).value;
     return { value, run: { stage: 'explainer' as const, ...RUN } };
-  }
-  /** 验算桩：默认认可给出的答案（本文件不考验算分支，见 itemExplainerChallenge.test.ts）。 */
-  async checkChallenge(request: ChallengeCheckRequest) {
-    return { value: { solved: request.challenge.answer, correct: true, reason: 'stub' }, run: { stage: 'explainer_check' as const, ...RUN } };
   }
 }
 const stubTts = async (text: string): Promise<SynthesizedAudio> => ({ mime: 'audio/wav', audio: Buffer.from(`audio-${text}`) });

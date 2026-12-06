@@ -3,13 +3,13 @@
  * 规则与原型 make.mjs「2. 时间轴」完全一致：
  * - 第一句 0.45 s 开始；句间 0.2 s；
  * - 每个场景的第一句（第一个场景除外）前再多 0.35 s；
- * - pause: 3 的句子后面停 3 + 0.55 s；
+ * - 讲解不停顿（2026-12-07 去掉了「停 3 秒想一想」）；
  * - 总时长 = 最后一句结束后的间隙 + 2.4 s。
  * 时长用每句配音去掉首尾静音后的真实秒数。
  */
 import type { ExplainerScript } from '../../../src/explainer/script.js';
 
-export interface TimedLine { id: string; say: string; sub: string; start: number; end: number; pause: number }
+export interface TimedLine { id: string; say: string; sub: string; start: number; end: number }
 export interface Timeline { total: number; lines: TimedLine[]; byId: Record<string, TimedLine> }
 
 const round3 = (n: number): number => +n.toFixed(3);
@@ -22,8 +22,8 @@ export function buildTimeline(script: ExplainerScript, durations: number[]): Tim
     if (i > 0 && sceneStarts.has(line.id)) t += 0.35;
     const start = t;
     const end = start + (durations[i] ?? 0);
-    t = end + (line.pause === 3 ? 3 + 0.55 : 0.2);
-    return { id: line.id, say: line.say, sub: line.sub, start: round3(start), end: round3(end), pause: line.pause ?? 0 };
+    t = end + 0.2;
+    return { id: line.id, say: line.say, sub: line.sub, start: round3(start), end: round3(end) };
   });
   const byId: Record<string, TimedLine> = {};
   for (const line of lines) byId[line.id] = line;

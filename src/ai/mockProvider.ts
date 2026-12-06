@@ -16,7 +16,6 @@ import type {
   AnswerPhotoRequest,
   ExplainerProvider,
   ExplainerRequest,
-  ChallengeCheckRequest,
   MatchInput,
   MatchResult,
   SuggestInput,
@@ -274,37 +273,29 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
     return { value, run: { stage: 'answer_read', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
 
-  /** 确定性讲解脚本：question（题干前 60 字）+ steps（tex x+2=6）+ challenge，answer 用传入的 insight 答案；必然通过 validateExplainerScript。 */
+  /** 确定性讲解脚本：question（题干前 60 字）+ steps（tex x+2=6），answer 用传入的 insight 答案；必然通过 validateExplainerScript。 */
   async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
     const e = validateLearningContext(request.context);
     const script: ExplainerScript = {
       version: 1,
-      title: '这道题怎么想',
+      title: '这道题怎么解',
       answer: request.insight.answer,
       lines: [
-        { id: 'h1', say: '这道题先别急着下笔，我们一步一步慢慢来看。', sub: '先别急着下笔，一步一步看' },
-        { id: 'h2', say: '很多同学一上来就代数字，结果越算越乱。', sub: '别一上来就代数字' },
-        { id: 'g1', say: '先别往下看，自己想三秒。', sub: '先自己想三秒', pause: 3 },
-        { id: 'g2', say: '关键是先把题目里隐藏的等量关系找出来。', sub: '先找出 **等量关系**' },
-        { id: 's1', say: '先把题目里的已知条件列成一个方程。', sub: '把已知条件列成方程' },
-        { id: 's2', say: '然后两边同时化简，慢慢解出未知数。', sub: '两边化简，解出未知数' },
-        { id: 's3', say: '最后记得把答案代回原题仔细检验一遍。', sub: '把答案代回原题检验' },
-        { id: 't1', say: '最常见的易错点是移项忘记变号，一定要小心。', sub: '移项记得 **变号**' },
-        { id: 'x1', say: '换个数字再练一次，先自己想三秒。', sub: '换个数字再练一次', pause: 3 },
-        { id: 'x2', say: '用同样的方法，你也能自己独立做对。', sub: '用同样方法独立做对' },
+        { id: 'q1', say: '这道题要求未知数，已知条件都写在题干里。', sub: '求未知数，条件在题干里' },
+        { id: 'q2', say: '题目告诉我们，一个数加上二等于六。', sub: '一个数加 2 等于 6' },
+        { id: 's1', say: '先设这个数为 x ，把已知条件列成方程。', sub: '设这个数为 x，列方程' },
+        { id: 's2', say: '方程就是 x 加二等于六。', sub: '**x + 2 = 6**' },
+        { id: 's3', say: '两边同时减去二，等号仍然成立。', sub: '两边同时减 2' },
+        { id: 's4', say: '左边只剩 x ，右边六减二等于四。', sub: '左边 x，右边 6 − 2 = 4' },
+        { id: 's5', say: '把四代回原题检验，四加二正好等于六。', sub: '代回检验：4 + 2 = 6' },
+        { id: 's6', say: '所以这道题的最终答案就是 x 等于四。', sub: '答案：x = 4' },
       ],
       scenes: [
-        { type: 'question', from: 'h1', stem: e.questionText.slice(0, 60) },
-        { type: 'steps', from: 'g2', title: '列式求解', rows: [{ tex: 'x+2=6', at: { line: 's1' } }, { tex: 'x=4', at: { line: 's2' } }], result: { text: 'x=4', at: { line: 's3' } } },
-        { type: 'challenge', from: 'x1', question: '如果 x+3=7，x 等于几？', answer: 'x=4', work: 'x+3=7', at: { line: 'x2' } },
+        { type: 'question', from: 'q1', stem: e.questionText.slice(0, 60) },
+        { type: 'steps', from: 's1', title: '列式求解', rows: [{ text: '设这个数为 x', at: { line: 's1' } }, { tex: 'x+2=6', at: { line: 's2' } }, { tex: 'x=6-2', at: { line: 's3' } }, { tex: 'x=4', at: { line: 's4' } }, { tex: '4+2=6', at: { line: 's5' } }], result: { text: 'x=4', at: { line: 's6' } } },
       ],
     };
     return { value: script, run: { stage: 'explainer', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
-  }
-
-  /** 确定性验算：mock 不真算，直接认可给出的答案（solved 原样返回）。 */
-  async checkChallenge(request: ChallengeCheckRequest): Promise<StageResult<unknown>> {
-    return { value: { solved: request.challenge.answer, correct: true, reason: 'mock' }, run: { stage: 'explainer_check', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
 
   async proposeCorrection(evidence: LearningContext, instruction: string): Promise<CorrectionProposalResult> {

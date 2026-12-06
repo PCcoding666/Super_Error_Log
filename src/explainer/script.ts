@@ -1,31 +1,20 @@
 /**
  * 讲解短视频的脚本格式与校验（纯函数，不碰数据库、不碰网络）。
- * 模型只写「主体」脚本；结尾「3 天后再做一遍」的三句和一个 ending 场景由系统 appendEnding 添加。
+ * 内容只讲这道题怎么解（2026-12-07 维护者决定）：原题 → 一步一步的详细解题过程（选择题加逐项分析）→ 最终答案。
+ * 不要停下来让学生自己想、不要避坑、不要小挑战、不要「3 天后」之类的结尾；这些场景类型和 pause 都已删除。
  * 校验收集全部错误（中文、点名出错的 id/字段），供服务把错误清单回传给模型重试。
- * 客户端日后用 `import type` 引用这里的类型。
+ * 客户端用 `import type` 引用这里的类型。
  */
 import katex from 'katex';
 
-export interface ExplainerLine { id: string; say: string; sub: string; pause?: 3 }
+export interface ExplainerLine { id: string; say: string; sub: string }
 export interface At { line: string; word?: string }
 export type ExplainerScene =
   | { type: 'question'; from: string; stem: string; options?: Array<{ label: string; text: string }>; mark?: string }
   | { type: 'steps'; from: string; title?: string; rows: Array<{ tex?: string; text?: string; at: At }>; result?: { text: string; at: At } }
-  | { type: 'options'; from: string; items: Array<{ label: string; text: string; ok: boolean; reason: string; at: At }> }
-  | { type: 'traps'; from: string; items: Array<{ title: string; tex?: string; why: string; at: At }> }
-  | { type: 'challenge'; from: string; question: string; answer: string; work?: string; at: At }
-  | { type: 'ending'; from: string; prompt: string };
-export interface ExplainerScript { version: 1; title: string; answer: string; keyPoint?: { text: string; at: At }; lines: ExplainerLine[]; scenes: ExplainerScene[] }
+  | { type: 'options'; from: string; items: Array<{ label: string; text: string; ok: boolean; reason: string; at: At }> };
+export interface ExplainerScript { version: 1; title: string; answer: string; lines: ExplainerLine[]; scenes: ExplainerScene[] }
 
-/** 系统结尾：模型绝不写这三句和这个场景，也不许用 e1/e2/e3 这几个 id。 */
-export const ENDING_LINES: ExplainerLine[] = [
-  { id: 'e1', say: '三天后，这道题还会回来找你。', sub: '**3 天后**，这道题还会回来找你' },
-  { id: 'e2', say: '到时候不看视频，独立做对，才算真的会了。', sub: '到时候不看视频、独立做对，才算真的会了' },
-  { id: 'e3', say: '现在，用你自己的话写一句：这道题，我当初卡在哪一步？', sub: '现在用自己的话写一句：这道题，我当初卡在哪一步？' },
-];
-export const ENDING_SCENE: ExplainerScene = { type: 'ending', from: 'e1', prompt: '这道题，我当初卡在哪一步？' };
-const ENDING_PROMPT = '这道题，我当初卡在哪一步？';
-const ENDING_IDS = new Set(['e1', 'e2', 'e3']);
 const LINE_ID = /^[a-z][0-9]{1,2}$/;
 /** say 计字时忽略的标点（全角为主，含英文双引号）；空白另算。 */
 const SAY_PUNCT = new Set([...'，。！？、：；“”"（）']);
@@ -48,23 +37,6 @@ export function sayCodePoints(say: string): number {
 /** sub 的字数：去掉 ** 标记后的码点数。 */
 function subCodePoints(sub: string): number {
   return cp(sub.replaceAll('**', ''));
-}
-
-function isCanonicalEndingLine(line: unknown, expected: ExplainerLine): boolean {
-  return isObj(line) && line.id === expected.id && line.say === expected.say && line.sub === expected.sub && line.pause === undefined;
-}
-function isCanonicalEndingScene(scene: unknown): boolean {
-  return isObj(scene) && scene.type === 'ending' && scene.from === 'e1' && scene.prompt === ENDING_PROMPT;
-}
-
-/** 若脚本以「系统结尾」收尾，把它剥离出来，剩下的才是模型主体。返回 null 表示没有规范结尾。 */
-function stripCanonicalEnding(lines: unknown[], scenes: unknown[]): { lines: unknown[]; scenes: unknown[] } | null {
-  if (scenes.length < 1 || lines.length < 3) return null;
-  const lastScene = scenes[scenes.length - 1];
-  if (!isCanonicalEndingScene(lastScene)) return null;
-  const tail = lines.slice(-3);
-  if (!ENDING_LINES.every((expected, i) => isCanonicalEndingLine(tail[i], expected))) return null;
-  return { lines: lines.slice(0, -3), scenes: scenes.slice(0, -1) };
 }
 
 /** 收集一个 at 的错误：line 必须存在、落在本场景范围内；word 若给了必须原样出现在那句 say 里。 */
@@ -93,7 +65,18 @@ function checkTex(tex: unknown, label: string, errors: string[]): void {
   catch { errors.push(`${label}「${tex}」无法用 KaTeX 渲染`); }
 }
 
-const SCENE_TYPES = ['question', 'steps', 'options', 'traps', 'challenge'] as const;
+/** 文字字段（text / stem / reason …）按普通文字显示，只有 $…$ 里的才排成公式：$ 外面的 LaTeX 命令会原样露出反斜杠。 */
+const BARE_LATEX = /\\(?:[a-zA-Z]+|[,;:! ])/;
+function bareLatex(text: string): string | null {
+  const m = text.replace(/\$[^$]+\$/g, '').match(BARE_LATEX);
+  return m ? m[0] : null;
+}
+function checkPlain(text: unknown, label: string, errors: string[]): void {
+  const found = isStr(text) ? bareLatex(text) : null;
+  if (found) errors.push(`${label}「${text as string}」里有 LaTeX 命令 ${found}：文字里的公式要放进 $…$（推导行可以改用 tex）`);
+}
+
+const SCENE_TYPES = ['question', 'steps', 'options'] as const;
 const TRUE_WORDS = new Set(['对', '正确', '是', 'true', '√', '✓', '✔', 'yes']);
 const FALSE_WORDS = new Set(['错', '错误', '不对', '否', 'false', '×', '✗', '✘', 'no']);
 
@@ -101,7 +84,8 @@ const FALSE_WORDS = new Set(['错', '错误', '不对', '否', 'false', '×', '�
  * 修正模型常见的格式偏差，再交给校验（2026-12-02 用真实模型试写 4 道题，0 道一次通过，偏差都是下面这几类）：
  * - 场景写成 {from, question:{…}}：展开成 {type:'question', from, …}；没写 type 时按字段猜；
  * - options 的 ok 写成「对 / 错」：转成布尔值；
- * - pause：不信模型，固定放在 question 场景最后一句和 challenge 场景第一句；
+ * - 句子上的 pause（旧格式「停 3 秒想一想」）：一律去掉，讲解不停顿；
+ * - 推导行把 LaTeX 写进了 text（「\text{规则：…}」，2026-12-07 模拟器验收看到画面露出反斜杠）：整行挪到 tex；
  * - at 指到本场景以外：挪到本场景里最近的一句并去掉 word；word 不在那句 say 里：去掉 word。
  * 不改内容本身（文字、公式、答案）。输入不是对象或缺 lines/scenes 时原样返回，交给校验报错。
  */
@@ -118,9 +102,7 @@ export function normalizeExplainerScript(raw: unknown): unknown {
       return { ...rest, ...(body as Record<string, unknown>), type };
     }
     const guessed = isStr(scene.stem) ? 'question' : Array.isArray(scene.rows) ? 'steps'
-      : isStr(scene.question) && isStr(scene.answer) ? 'challenge'
-      : Array.isArray(scene.items) && scene.items.some(item => isObj(item) && 'ok' in item) ? 'options'
-      : Array.isArray(scene.items) && scene.items.some(item => isObj(item) && 'why' in item) ? 'traps' : undefined;
+      : Array.isArray(scene.items) && scene.items.some(item => isObj(item) && 'ok' in item) ? 'options' : undefined;
     return guessed ? { ...scene, type: guessed } : { ...scene };
   }) as unknown[];
 
@@ -143,9 +125,15 @@ export function normalizeExplainerScript(raw: unknown): unknown {
   };
   for (const scene of scenes) {
     if (!isObj(scene)) continue;
-    if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => (isObj(row) && isStr(row.tex) ? { ...row, tex: wrapTex(row.tex) } : row));
-    if (Array.isArray(scene.items)) scene.items = scene.items.map(item => (isObj(item) && isStr(item.tex) ? { ...item, tex: wrapTex(item.tex) } : item));
-    if (isStr(scene.work)) scene.work = wrapTex(scene.work);
+    if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => {
+      if (!isObj(row)) return row;
+      let fixed: Record<string, unknown> = row;
+      if (fixed.tex === undefined && isStr(fixed.text) && bareLatex(fixed.text)) {
+        const { text, ...rest } = fixed;
+        fixed = { ...rest, tex: (text as string).replace(/\$/g, '') };
+      }
+      return isStr(fixed.tex) ? { ...fixed, tex: wrapTex(fixed.tex) } : fixed;
+    });
   }
 
   const ids = lines.map(line => (isObj(line) && isStr(line.id) ? line.id : null));
@@ -158,14 +146,8 @@ export function normalizeExplainerScript(raw: unknown): unknown {
     return [start, next ?? lines.length];
   };
 
-  // pause：清掉模型写的，固定放两处。
+  // pause：讲解不停顿，模型写了也去掉。
   for (const line of lines) if (isObj(line)) delete line.pause;
-  const qi = scenes.findIndex(scene => isObj(scene) && scene.type === 'question');
-  const ci = scenes.findIndex(scene => isObj(scene) && scene.type === 'challenge');
-  const qSpan = qi >= 0 ? spanOf(qi) : null;
-  const cSpan = ci >= 0 ? spanOf(ci) : null;
-  if (qSpan && isObj(lines[qSpan[1] - 1])) (lines[qSpan[1] - 1] as Record<string, unknown>).pause = 3;
-  if (cSpan && isObj(lines[cSpan[0]])) (lines[cSpan[0]] as Record<string, unknown>).pause = 3;
 
   const fixAt = (at: unknown, span: [number, number] | null): unknown => {
     if (!isObj(at) || !span) return at;
@@ -187,18 +169,17 @@ export function normalizeExplainerScript(raw: unknown): unknown {
     if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => (isObj(row) ? { ...row, at: fixAt(row.at, span) } : row));
     if (Array.isArray(scene.items)) scene.items = scene.items.map(item => (isObj(item) ? { ...item, at: fixAt(item.at, span) } : item));
     if (isObj(scene.result)) scene.result = { ...scene.result, at: fixAt(scene.result.at, span) };
-    if (scene.type === 'challenge') {
-      scene.at = fixAt(scene.at, span);
-      // 揭晓答案要在提问（pause 那句）之后。
-      if (span && isObj(scene.at) && indexOf(scene.at.line) <= span[0] && span[1] - span[0] >= 2) scene.at = { line: ids[span[0] + 1] };
-    }
   });
   return { ...raw, lines, scenes };
 }
 
+/** 和解题无关、维护者明确不要的话（停下来想、复习提醒、小挑战）：出现在 say 里就打回让模型重写。 */
+const OFF_TOPIC = ['先别往下看', '想三秒', '想 3 秒', '自己想', '暂停', '三天后', '3 天后', '小挑战'];
+
 /**
- * 校验模型脚本（或已追加系统结尾的完整脚本）。收集全部错误，每条点名出错的 id/字段。
- * 模型主体规则见任务说明 1–9；规范的系统结尾会被剥离后再校验主体。
+ * 校验模型脚本。收集全部错误，每条点名出错的 id/字段。
+ * 规则：句子 6–40 句、say 合计 100–750 字（提示词要求更窄，这里留余量）；第一个场景是 question，之后至少一个 steps 或 options；
+ * 场景只能是 question / steps / options；每个 at 落在本场景范围内；不许出现 OFF_TOPIC 里的话。模型多写的 keyPoint 直接丢掉。
  */
 export function validateExplainerScript(raw: unknown): { ok: true; script: ExplainerScript } | { ok: false; errors: string[] } {
   const errors: string[] = [];
@@ -210,15 +191,11 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
   if (!Array.isArray(raw.scenes)) errors.push('scenes 必须为数组');
   if (errors.length) return { ok: false, errors };
 
-  const allLines = raw.lines as unknown[];
-  const allScenes = raw.scenes as unknown[];
-  // 规范的系统结尾剥离后校验主体；非规范的 ending / e1-e3 留给主体规则拒绝。
-  const stripped = stripCanonicalEnding(allLines, allScenes);
-  const linesRaw = stripped ? stripped.lines : allLines;
-  const scenesRaw = stripped ? stripped.scenes : allScenes;
+  const linesRaw = raw.lines as unknown[];
+  const scenesRaw = raw.scenes as unknown[];
 
-  // ---- 规则 2：lines ----
-  if (linesRaw.length < 8 || linesRaw.length > 24) errors.push(`lines 句数必须为 8–24，当前 ${linesRaw.length}`);
+  // ---- lines ----
+  if (linesRaw.length < 6 || linesRaw.length > 40) errors.push(`lines 句数必须为 6–40，当前 ${linesRaw.length}`);
   const lines: ExplainerLine[] = [];
   const lineIndex = new Map<string, number>();
   const seen = new Set<string>();
@@ -226,35 +203,31 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     const label = `第 ${i + 1} 句`;
     if (!isObj(rawLine)) { errors.push(`${label} 必须是对象`); return; }
     const id = rawLine.id;
-    if (!isStr(id) || !LINE_ID.test(id)) { errors.push(`${label} 的 id「${String(id)}」不合法（须为段首字母+序号，如 h1）`); return; }
-    if (ENDING_IDS.has(id)) errors.push(`句子 id「${id}」是系统结尾专用，模型不能使用`);
+    if (!isStr(id) || !LINE_ID.test(id)) { errors.push(`${label} 的 id「${String(id)}」不合法（须为段首字母+序号，如 s1）`); return; }
     if (seen.has(id)) errors.push(`句子 id「${id}」重复`);
     seen.add(id);
     lineIndex.set(id, lines.length);
     const say = rawLine.say, sub = rawLine.sub;
     if (!isStr(say) || cp(say) < 2 || cp(say) > 60) errors.push(`句子「${id}」的 say 必须为 2–60 字`);
     if (!isStr(sub) || subCodePoints(sub) < 1 || subCodePoints(sub) > 36) errors.push(`句子「${id}」的 sub 必须为 1–36 字（不含 ** 标记）`);
-    if (rawLine.pause !== undefined && rawLine.pause !== 3) errors.push(`句子「${id}」的 pause 只能省略或为 3`);
-    lines.push({ id, say: isStr(say) ? say : '', sub: isStr(sub) ? sub : '', ...(rawLine.pause === 3 ? { pause: 3 as const } : {}) });
+    if (rawLine.pause !== undefined) errors.push(`句子「${id}」不能有 pause：讲解不停顿`);
+    const offTopic = isStr(say) ? OFF_TOPIC.find(word => say.includes(word)) : undefined;
+    if (offTopic) errors.push(`句子「${id}」里有「${offTopic}」：不要让学生停下来想，不要提复习或小挑战，只讲这道题怎么解`);
+    lines.push({ id, say: isStr(say) ? say : '', sub: isStr(sub) ? sub : '' });
   });
 
-  // ---- 规则 3：恰好两句 pause ----
-  const pauseIdx = lines.map((l, i) => (l.pause === 3 ? i : -1)).filter(i => i >= 0);
-  if (pauseIdx.length !== 2) errors.push(`必须恰好有 2 句 pause:3，当前 ${pauseIdx.length} 句`);
-
-  // ---- 规则 4：say 合计字数 ----
+  // ---- say 合计字数 ----
   const totalSay = lines.reduce((sum, l) => sum + sayCodePoints(l.say), 0);
-  if (totalSay < 150 || totalSay > 480) errors.push(`所有 say 合计字数必须为 150–480，当前 ${totalSay}`);
+  if (totalSay < 100 || totalSay > 750) errors.push(`所有 say 合计字数必须为 100–750，当前 ${totalSay}`);
 
-  // ---- 规则 5：scenes 结构 ----
-  if (scenesRaw.length < 3 || scenesRaw.length > 7) errors.push(`scenes 场景数必须为 3–7，当前 ${scenesRaw.length}`);
+  // ---- scenes 结构 ----
+  if (scenesRaw.length < 2 || scenesRaw.length > 10) errors.push(`scenes 场景数必须为 2–10，当前 ${scenesRaw.length}`);
   const scenes: ExplainerScene[] = [];
   const fromIdx: number[] = [];
   scenesRaw.forEach((rawScene, i) => {
     const label = `第 ${i + 1} 个场景`;
     if (!isObj(rawScene)) { errors.push(`${label} 必须是对象`); fromIdx.push(-1); return; }
     const type = rawScene.type;
-    if (type === 'ending') errors.push(`${label} 模型不能写 ending 场景（由系统添加）`);
     const from = rawScene.from;
     if (!isStr(from) || !lineIndex.has(from)) { errors.push(`${label} 的 from「${String(from)}」不是有效的句子 id`); fromIdx.push(-1); }
     else fromIdx.push(lineIndex.get(from)!);
@@ -268,10 +241,13 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
         });
       }
       if (rawScene.mark !== undefined && !isStr(rawScene.mark)) errors.push(`${label} question 的 mark 必须是字符串`);
+      checkPlain(rawScene.stem, `${label} question 的 stem`, errors);
+      if (Array.isArray(rawScene.options)) rawScene.options.forEach((opt, j) => { if (isObj(opt)) checkPlain(opt.text, `${label} question 的 options[${j}]`, errors); });
       scenes.push({ type: 'question', from: isStr(from) ? from : '', stem: isStr(rawScene.stem) ? rawScene.stem : '', ...(Array.isArray(rawScene.options) ? { options: rawScene.options as Array<{ label: string; text: string }> } : {}), ...(isStr(rawScene.mark) ? { mark: rawScene.mark } : {}) });
     } else if (type === 'steps') {
       if (rawScene.title !== undefined && !isStr(rawScene.title)) errors.push(`${label} steps 的 title 必须是字符串`);
       if (!Array.isArray(rawScene.rows)) errors.push(`${label} steps 的 rows 必须为数组`);
+      else if (rawScene.rows.length < 1 || rawScene.rows.length > 6) errors.push(`${label} steps 的 rows 必须为 1–6 行，当前 ${rawScene.rows.length} 行（超过就拆成两个 steps 场景）`);
       const rows: Array<{ tex?: string; text?: string; at: At }> = [];
       if (Array.isArray(rawScene.rows)) rawScene.rows.forEach((row, j) => {
         const rl = `${label} steps rows[${j}]`;
@@ -279,12 +255,13 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
         if (row.tex === undefined && row.text === undefined) errors.push(`${rl} 须有 tex 或 text`);
         if (row.tex !== undefined) checkTex(row.tex, `${rl} 的 tex`, errors);
         if (row.text !== undefined && !isStr(row.text)) errors.push(`${rl} 的 text 必须是字符串`);
+        checkPlain(row.text, `${rl} 的 text`, errors);
         rows.push({ ...(isStr(row.tex) ? { tex: row.tex } : {}), ...(isStr(row.text) ? { text: row.text } : {}), at: row.at as At });
       });
       let result: { text: string; at: At } | undefined;
       if (rawScene.result !== undefined) {
         if (!isObj(rawScene.result) || !isStr(rawScene.result.text)) errors.push(`${label} steps 的 result 须有 text`);
-        else result = { text: rawScene.result.text, at: rawScene.result.at as At };
+        else { result = { text: rawScene.result.text, at: rawScene.result.at as At }; checkPlain(rawScene.result.text, `${label} steps 的 result`, errors); }
       }
       scenes.push({ type: 'steps', from: isStr(from) ? from : '', ...(isStr(rawScene.title) ? { title: rawScene.title } : {}), rows, ...(result ? { result } : {}) });
     } else if (type === 'options') {
@@ -293,38 +270,23 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
       if (Array.isArray(rawScene.items)) rawScene.items.forEach((item, j) => {
         const il = `${label} options items[${j}]`;
         if (!isObj(item) || !isStr(item.label) || !isStr(item.text) || typeof item.ok !== 'boolean' || !isStr(item.reason)) { errors.push(`${il} 须有 label/text/ok/reason`); return; }
-        if (cp(item.reason) > 30) errors.push(`${il} 的 reason 不能超过 30 字`);
+        if (cp(item.reason) > 40) errors.push(`${il} 的 reason 不能超过 40 字`);
+        checkPlain(item.text, `${il} 的 text`, errors);
+        checkPlain(item.reason, `${il} 的 reason`, errors);
         items.push({ label: item.label, text: item.text, ok: item.ok, reason: item.reason, at: item.at as At });
       });
       scenes.push({ type: 'options', from: isStr(from) ? from : '', items });
-    } else if (type === 'traps') {
-      if (!Array.isArray(rawScene.items)) errors.push(`${label} traps 的 items 必须为数组`);
-      const items: Array<{ title: string; tex?: string; why: string; at: At }> = [];
-      if (Array.isArray(rawScene.items)) rawScene.items.forEach((item, j) => {
-        const il = `${label} traps items[${j}]`;
-        if (!isObj(item) || !isStr(item.title) || !isStr(item.why)) { errors.push(`${il} 须有 title/why`); return; }
-        if (cp(item.why) > 40) errors.push(`${il} 的 why 不能超过 40 字`);
-        if (item.tex !== undefined) checkTex(item.tex, `${il} 的 tex`, errors);
-        items.push({ title: item.title, ...(isStr(item.tex) ? { tex: item.tex } : {}), why: item.why, at: item.at as At });
-      });
-      scenes.push({ type: 'traps', from: isStr(from) ? from : '', items });
-    } else if (type === 'challenge') {
-      if (!isStr(rawScene.question) || !isStr(rawScene.answer)) errors.push(`${label} challenge 须有 question/answer`);
-      if (rawScene.work !== undefined) checkTex(rawScene.work, `${label} challenge 的 work`, errors);
-      scenes.push({ type: 'challenge', from: isStr(from) ? from : '', question: isStr(rawScene.question) ? rawScene.question : '', answer: isStr(rawScene.answer) ? rawScene.answer : '', ...(isStr(rawScene.work) ? { work: rawScene.work } : {}), at: rawScene.at as At });
-    } else if (type !== 'ending') {
-      errors.push(`${label} 的 type「${String(type)}」不合法`);
+    } else {
+      errors.push(`${label} 的 type「${String(type)}」不合法（只能是 question、steps、options）`);
     }
   });
 
-  // from 必须按句子顺序严格递增；第一个场景从第一句开始且为 question；恰好一个 challenge 且为最后一个。
+  // from 必须按句子顺序严格递增；第一个场景从第一句开始且为 question；后面至少有一个讲解场景。
   for (let i = 1; i < fromIdx.length; i += 1) {
     if (fromIdx[i]! >= 0 && fromIdx[i - 1]! >= 0 && fromIdx[i]! <= fromIdx[i - 1]!) errors.push(`第 ${i + 1} 个场景的 from 必须晚于前一个场景（场景顺序要和句子顺序一致）`);
   }
   if (scenes.length && (scenes[0]!.type !== 'question' || fromIdx[0] !== 0)) errors.push('第一个场景必须是 question，且 from 为第一句');
-  const challengeCount = scenes.filter(s => s.type === 'challenge').length;
-  if (challengeCount !== 1) errors.push(`必须恰好有 1 个 challenge 场景，当前 ${challengeCount} 个`);
-  if (scenes.length && scenes[scenes.length - 1]!.type !== 'challenge') errors.push('最后一个场景必须是 challenge');
+  if (scenes.length && !scenes.some(s => s.type === 'steps' || s.type === 'options')) errors.push('至少要有一个 steps 或 options 场景讲解题过程');
 
   // 每个场景的跨度 [from, 下一个场景的 from)，最后一个到结尾。
   const spans: Array<[number, number] | null> = scenes.map((_, i) => {
@@ -334,7 +296,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     return [start, end];
   });
 
-  // ---- 规则 6：每个 at 落在本场景范围内 ----
+  // ---- 每个 at 落在本场景范围内 ----
   scenes.forEach((scene, i) => {
     const span = spans[i] ?? null;
     const label = `第 ${i + 1} 个场景`;
@@ -343,52 +305,11 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
       if (scene.result) checkAt(scene.result.at, span, lineIndex, lines, `${label} steps result`, errors);
     } else if (scene.type === 'options') {
       scene.items.forEach((item, j) => checkAt(item.at, span, lineIndex, lines, `${label} options items[${j}]`, errors));
-    } else if (scene.type === 'traps') {
-      scene.items.forEach((item, j) => checkAt(item.at, span, lineIndex, lines, `${label} traps items[${j}]`, errors));
-    } else if (scene.type === 'challenge') {
-      checkAt(scene.at, span, lineIndex, lines, `${label} challenge`, errors);
     }
   });
 
-  // ---- 规则 7：pause 位置 ----
-  if (pauseIdx.length === 2 && scenes.length) {
-    const qSpan = spans[0];
-    const cSpan = spans[scenes.length - 1];
-    if (qSpan && (pauseIdx[0]! < qSpan[0] || pauseIdx[0]! >= qSpan[1])) errors.push('第一句 pause 必须落在 question 场景范围内');
-    const challenge = scenes[scenes.length - 1]!;
-    if (challenge.type === 'challenge') {
-      if (cSpan && (pauseIdx[1]! < cSpan[0] || pauseIdx[1]! >= cSpan[1])) errors.push('第二句 pause 必须落在 challenge 场景范围内');
-      const atIdx = isObj(challenge.at) && isStr(challenge.at.line) ? lineIndex.get(challenge.at.line) : undefined;
-      if (atIdx !== undefined && atIdx <= pauseIdx[1]!) errors.push('challenge 的 at.line 必须在第二句 pause 之后');
-    }
-  }
-
-  // ---- keyPoint（可选）----
-  if (raw.keyPoint !== undefined) {
-    if (!isObj(raw.keyPoint) || !isStr(raw.keyPoint.text)) errors.push('keyPoint 须有 text');
-    else {
-      if (cp(raw.keyPoint.text) > 25) errors.push('keyPoint.text 不能超过 25 字');
-      checkAt(raw.keyPoint.at, null, lineIndex, lines, 'keyPoint', errors);
-    }
-  }
-
   if (errors.length) return { ok: false, errors };
-  const script: ExplainerScript = {
-    version: 1, title: raw.title as string, answer: raw.answer as string,
-    ...(isObj(raw.keyPoint) ? { keyPoint: { text: raw.keyPoint.text as string, at: raw.keyPoint.at as At } } : {}),
-    lines, scenes: stripped ? [...scenes, ENDING_SCENE] : scenes,
-  };
-  // 完整脚本（带系统结尾）时把剥离的结尾补回，保持原样。
-  if (stripped) script.lines = [...lines, ...ENDING_LINES];
-  return { ok: true, script };
-}
-
-/** 追加固有的系统结尾（三句 + 一个 ending 场景）。模型绝不写这些；已带规范结尾时幂等返回。 */
-export function appendEnding(script: ExplainerScript): ExplainerScript {
-  const lastScene = script.scenes[script.scenes.length - 1];
-  const tail = script.lines.slice(-3);
-  if (lastScene && isCanonicalEndingScene(lastScene) && ENDING_LINES.every((e, i) => isCanonicalEndingLine(tail[i], e))) return script;
-  return { ...script, lines: [...script.lines, ...ENDING_LINES], scenes: [...script.scenes, ENDING_SCENE] };
+  return { ok: true, script: { version: 1, title: raw.title as string, answer: raw.answer as string, lines, scenes } };
 }
 
 /**
@@ -401,13 +322,44 @@ export function hasInsightUncertainty(uncertain: string | null | undefined): boo
   return value !== '' && value !== '无';
 }
 
+/** 上标数字：x² 和 LaTeX 的 x^2 要算同一个写法（NFKC 会把 ² 变成 2，先换成 ^2）。 */
+const SUPERSCRIPT: Record<string, string> = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁻': '-', '⁺': '+' };
+/** 常见 LaTeX 符号命令换成对应字符；不认识的命令原样留下（宁可判不一致，也不乱猜）。 */
+const LATEX_SYMBOL: Record<string, string> = {
+  times: '×', cdot: '×', div: '÷', pm: '±', le: '≤', leq: '≤', ge: '≥', geq: '≥', ne: '≠', neq: '≠',
+  pi: 'π', alpha: 'α', beta: 'β', theta: 'θ', circ: '°', degree: '°', infty: '∞',
+};
+/** 单个数字/字母串原样，带运算的加括号：\frac{1}{2+3} 要变成 1/(2+3)，不能变成 1/2+3。 */
+const group = (x: string): string => (/^-?[\p{L}\p{N}.√]+$/u.test(x) ? x : `(${x})`);
+
 /**
- * 答案归一化：NFKC、小写，各种减号统一成「-」，再去掉空白和其他标点/符号。
+ * AI 解答的答案常写成 LaTeX（$200\ \text{m}$、$\frac{2\sqrt{3}}{3}$、$x^{2}$），讲解脚本常写成普通文字（200 m、2√3/3、x²）。
+ * 先把 LaTeX 化成普通文字写法再比较（2026-12-07 模拟器验收发现：带单位的答案全被判成不一致，讲解永远生成不了）。
+ */
+function plainAnswer(s: string): string {
+  let t = s.replace(/\$/g, '').replace(/\\(?:left|right)(?![a-zA-Z])/g, '');
+  t = t.replace(/\\(?:[,;:! ]|q?quad(?![a-zA-Z]))/g, ' ').replace(/\\%/g, '%');
+  for (let i = 0; i < 6; i += 1) {
+    const before = t;
+    t = t.replace(/\\(?:text|textrm|mathrm|mathbf|mathit|operatorname|boldsymbol)\s*\{([^{}]*)\}/g, '$1');
+    t = t.replace(/\\sqrt\s*\{([^{}]*)\}/g, (_, x: string) => `√${group(x)}`);
+    t = t.replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, a: string, b: string) => `${group(a)}/${group(b)}`);
+    t = t.replace(/\^\s*\{([^{}]*)\}/g, (_, x: string) => `^${group(x)}`);
+    if (t === before) break;
+  }
+  t = t.replace(/\\([a-zA-Z]+)/g, (m, name: string) => LATEX_SYMBOL[name] ?? m);
+  t = t.replace(/\^\s*°/g, '°');
+  t = t.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺]+/g, run => `^${group([...run].map(ch => SUPERSCRIPT[ch]).join(''))}`);
+  return t.replace(/·/g, '×');
+}
+
+/**
+ * 答案归一化：先把 LaTeX 化成普通写法（plainAnswer），再 NFKC、小写，各种减号统一成「-」，再去掉空白和其他标点/符号。
  * 运算符号和括号会改变意思，必须保留：- + × ÷ * ^ ( ) [ ] { } . ± √ / = < > ≤ ≥ ≠（独立补测试、独立审查和 Codex 审查发现旧版把
  * -1 和 1、1.5 和 15、a<2 和 a≤2、1/2+3 和 1/(2+3)、23 和 2^3 判成一致）。
  */
 function normalizeAnswer(s: string): string {
-  return s.normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/[^\p{L}\p{N}\-+*×÷^()[\]{}±√/.=<>≤≥≠]/gu, '');
+  return plainAnswer(s).normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/[^\p{L}\p{N}\-+*×÷^()[\]{}±√/.=<>≤≥≠]/gu, '');
 }
 /** 「完整词」的边界：前后紧挨着这些字符就不算完整词（12 不算 120 的一部分，1 不算 -1 的一部分）。 */
 const TOKEN_BOUNDARY = /[0-9a-z.\-+*×÷^()[\]{}±√/]/;
@@ -444,8 +396,8 @@ export function answersMatch(scriptAnswer: string, insightAnswer: string): boole
   return false;
 }
 
-/** 估算时长（秒）：say 字数 / 4.4 + 句数 × 0.2 + 2 × 3.55 + 2.9。4.4 字/秒是 2026-12-02 实测的 CosyVoice longanyang、语速 1.15（C-68：401 字配音 91 秒）。 */
+/** 估算时长（秒）：say 字数 / 4.4 + 句数 × 0.2 + 场景数 × 0.35 + 2.85。4.4 字/秒是 2026-12-02 实测的 CosyVoice longanyang、语速 1.15（C-68：401 字配音 91 秒）。 */
 export function estimateSeconds(script: ExplainerScript): number {
   const say = script.lines.reduce((sum, l) => sum + sayCodePoints(l.say), 0);
-  return say / 4.4 + script.lines.length * 0.2 + 2 * 3.55 + 2.9;
+  return say / 4.4 + script.lines.length * 0.2 + script.scenes.length * 0.35 + 2.85;
 }

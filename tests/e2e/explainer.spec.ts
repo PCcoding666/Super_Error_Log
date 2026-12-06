@@ -106,9 +106,15 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
     };
     requestAnimationFrame(tick);
   });
+  // 只讲解题：没有「想三秒」倒计时、没有小挑战、没有「3 天后」结尾；最后亮出的是答案条。
+  expect(await page.locator('.xp-stage .countdown, .xp-stage .challenge, .xp-stage .cal-row, .xp-stage .write').count()).toBe(0);
+  await expect(page.locator('.xp-stage .sticky em')).toHaveText('答案');
+  // 没开始播时舞台中间有播放提示，播起来就消失。
+  await expect(page.getByTestId('explainer-start-cue')).toBeVisible();
   await page.getByTestId('explainer-toggle').click(); // 播放
-  await expect.poll(() => seenCaps(page), { timeout: 15000 }).toContain('先别急着下笔，一步一步看');
-  await expect.poll(() => seenCaps(page), { timeout: 15000 }).toContain('别一上来就代数字');
+  await expect(page.getByTestId('explainer-start-cue')).toBeHidden();
+  await expect.poll(() => seenCaps(page), { timeout: 15000 }).toContain('求未知数，条件在题干里');
+  await expect.poll(() => seenCaps(page), { timeout: 15000 }).toContain('一个数加 2 等于 6');
 
   // 暂停：时间标签冻结。
   await page.getByTestId('explainer-toggle').click(); // 暂停

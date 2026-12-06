@@ -1,14 +1,15 @@
 /**
  * 学生端详情页：讲解短视频（浏览器里播放）。服务器只产「脚本 JSON + 每句一条配音」，不产视频文件、不跑 ffmpeg/无头浏览器。
- * 全部在后台排队做，一次一条；只在 AI 解答（item_insight）就绪后生成，脚本答案必须和解答一致，小挑战答案还要过独立验算。
- * 按「解答答案/过程/错因 + 题干」指纹缓存：解答改了旧讲解自然失效。每个学生每个北京自然日最多 5 条（失败不计）。
+ * 内容只讲这道题怎么解：原题 → 详细解题过程（选择题加逐项分析）→ 答案（2026-12-07 维护者决定，不要停顿、避坑、小挑战、「3 天后」结尾）。
+ * 全部在后台排队做，一次一条；只在 AI 解答（item_insight）就绪后生成，脚本答案必须和解答一致。
+ * 按「解答答案/过程 + 题干」指纹缓存：解答改了旧讲解自然失效。每个学生每个北京自然日最多 5 条（失败不计）。
  * 失败自动再试一次（共 2 次），还不行等学生点重试。脚本、音频只给学生本人看：audit 只记 ID。
  */
 import { createHash } from 'node:crypto';
 import { config } from '../config.js';
 import { getExplainerProvider } from '../ai/index.js';
 import { AiError } from '../ai/errors.js';
-import type { ChallengeCheckRequest, ExplainerProvider } from '../ai/provider.js';
+import type { ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
 import type { LearningContext } from '../learning/contracts.js';
@@ -17,11 +18,11 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
-import { appendEnding, answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScene, type ExplainerScript } from '../explainer/script.js';
+import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
-const BASIS_VERSION = 'explainer-v1';
+const BASIS_VERSION = 'explainer-v2';
 /** 后台自动尝试次数（每个内容版本）；用完了等学生点重试。 */
 const AUTO_ATTEMPTS = 2;
 const TTS_RETRIES = 2;
@@ -30,7 +31,8 @@ let ttsRetryDelayMs = 1000;
 export function setTtsRetryDelayForTest(ms: number): void { ttsRetryDelayMs = ms; }
 /** 实测（2026-12-02，新西兰到北京）：每句合成约 4 秒、下载 1.5–5 秒；生产机在国内，下载会快得多。 */
 const TTS_CONCURRENCY = 6;
-const MAX_SECONDS = 120;
+/** 讲得详细会比原来长：估算超过 3 分钟才算太长。 */
+const MAX_SECONDS = 180;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
 const UNCERTAIN_MESSAGE = 'AI 解答里有拿不准的地方，先不做讲解视频。';
@@ -53,7 +55,7 @@ export interface ExplainerQueueOptions {
 }
 
 interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed' | 'superseded'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
-interface Basis { hash: string; answer: string; solution: string; mistake: string | null; uncertain: boolean; context: LearningContext }
+interface Basis { hash: string; answer: string; solution: string; uncertain: boolean; context: LearningContext }
 
 let queue: { options: ExplainerQueueOptions; timer: NodeJS.Timeout | null } | null = null;
 let draining: Promise<void> | null = null;
@@ -86,10 +88,10 @@ function basisOf(itemId: string): Basis | null {
   if (insight.state !== 'ready') return null;
   const current = getLearningContext(itemId);
   if (!current?.context.questionText.trim()) return null;
-  const { answer, solution, mistake } = insight.insight;
+  const { answer, solution } = insight.insight;
   const uncertain = hasInsightUncertainty(insight.insight.uncertain);
-  const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, mistake, current.context.questionText])).digest('hex');
-  return { hash, answer, solution, mistake, uncertain, context: current.context };
+  const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, current.context.questionText])).digest('hex');
+  return { hash, answer, solution, uncertain, context: current.context };
 }
 
 function latestRow(itemId: string, hash: string): Row | null {
@@ -110,7 +112,6 @@ function remainingToday(): number {
 function failureMessage(error: string | null): string {
   switch (error) {
     case 'answer_mismatch': return '讲解的答案和 AI 解答对不上，没有生成。';
-    case 'challenge_wrong': return '小挑战的答案没通过验算，没有生成。';
     case 'invalid_script': return 'AI 写的脚本没通过校验，没有生成。';
     case 'too_long': return '脚本太长了，没有生成。';
     case 'rate_limited': return '生成讲解视频太频繁了，过一会儿再试。';
@@ -175,7 +176,7 @@ function failRow(row: Row, error: string, exhaustAuto = false): void {
   } catch { /* 题目已不在 */ }
 }
 
-/** 逐句配音：最多 2 句并行，每句最多再重试 2 次；按句子顺序返回。 */
+/** 逐句配音：最多 TTS_CONCURRENCY 句并行，每句最多再重试 2 次；按句子顺序返回。 */
 async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Promise<SynthesizedAudio>): Promise<Array<{ lineId: string; mime: string; audio: Buffer }>> {
   const results: Array<{ lineId: string; mime: string; audio: Buffer }> = new Array(lines.length);
   let next = 0;
@@ -196,16 +197,6 @@ async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Prom
   return results;
 }
 
-/** 小挑战独立验算的结果形状；其他形状一律算验算失败（invalid_json），不能当成「通过」。 */
-interface ChallengeCheck { solved: string; correct: boolean; reason: string }
-function parseChallengeCheck(value: unknown): ChallengeCheck {
-  const v = value as Partial<ChallengeCheck> | null;
-  if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.solved !== 'string' || typeof v.correct !== 'boolean' || typeof v.reason !== 'string') {
-    throw new AiError('invalid_json', '小挑战验算结果形状不合法');
-  }
-  return { solved: v.solved, correct: v.correct, reason: v.reason };
-}
-
 async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: string) => Promise<SynthesizedAudio>): Promise<void> {
   const itemId = row.item_id;
   const db = getDb();
@@ -213,7 +204,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
   const capped = attemptCap(itemId);
   if (capped) { failRow(row, capped, true); return; }
   db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
-  const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution, mistake: basis.mistake });
+  const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution });
   try {
     const basis = basisOf(itemId);
     // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
@@ -230,43 +221,15 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
     let script = validated.script;
     if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
     if (estimateSeconds(script) > MAX_SECONDS) {
-      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 120 秒，请精简到 120 秒以内后重新输出完整 JSON。'], background: true });
+      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true });
       validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) { failRow(row, 'invalid_script'); return; }
       script = validated.script;
       if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
       if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
     }
-    script = appendEnding(script);
-
-    // 验算和配音并行开始：验算不通过就丢掉这批配音，不额外拖慢生成。
-    const checkAndVoice = async (s: ExplainerScript): Promise<{ check: ChallengeCheck; audio: Array<{ lineId: string; mime: string; audio: Buffer }> }> => {
-      const challenge = s.scenes.find((scene): scene is Extract<ExplainerScene, { type: 'challenge' }> => scene.type === 'challenge')!;
-      const request: ChallengeCheckRequest = { subject: basis.context.subject, questionText: basis.context.questionText, challenge: { question: challenge.question, answer: challenge.answer, work: challenge.work }, background: true };
-      const checkTask = provider.checkChallenge(request);
-      const audioTask = synthesizeAll(s.lines, tts);
-      // 一路先拒绝时，另一路的迟到拒绝不能变成 unhandledRejection。
-      checkTask.catch(() => undefined);
-      audioTask.catch(() => undefined);
-      const [raw, audio] = await Promise.all([checkTask, audioTask]);
-      return { check: parseChallengeCheck(raw.value), audio };
-    };
-
     db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
-    let outcome = await checkAndVoice(script);
-    if (!outcome.check.correct) {
-      // 小挑战答案不对：丢掉这批配音，只要一道「解法相同、只改数字」的新变式题（仅此一次），重新走校验和验算。
-      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: [`小挑战的答案经独立验算不对（验算得到：${outcome.check.solved}）。请换一道和原题解法完全相同、只改数字的变式题，并重新算对答案。`], background: true });
-      validated = validateExplainerScript(normalizeExplainerScript(result.value));
-      if (!validated.ok) { failRow(row, 'invalid_script'); return; }
-      script = validated.script;
-      if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
-      if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
-      script = appendEnding(script);
-      outcome = await checkAndVoice(script);
-      if (!outcome.check.correct) { failRow(row, 'challenge_wrong'); return; }
-    }
-    const audio = outcome.audio;
+    const audio = await synthesizeAll(script.lines, tts);
     const day = beijingDay();
     // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
     const current = basisOf(itemId);

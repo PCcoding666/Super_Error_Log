@@ -1,6 +1,6 @@
 /**
  * issue #206 独立补充回归测试（整合层，不与 itemExplainer.test.ts / Caps / Challenge 重复）：
- * - 同一天两道题各自播放自己的音频（e1 文本相同，用每道题不同的配音字节分辨归属）；
+ * - 同一天两道题各自播放自己的音频（s1 文本相同，用每道题不同的配音字节分辨归属）；
  * - 生成过程中题目被删：不留 item_explainer_audio 行，drainExplainerQueue 不抛错；
  * - 音频路由拒绝路径穿越和怪 id，且不会读到别的题的音频。
  * 合成学习记录 + 确定性模型/配音桩（配音字节带每题前缀），不调真实模型、不连网络、不读 .env 与 data/。
@@ -12,7 +12,7 @@ import path from 'node:path';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
-import type { AnswerPhotoRequest, ChallengeCheckRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
+import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
@@ -68,15 +68,12 @@ class StubExplainer implements ExplainerProvider {
     this.beforeReturn?.(request);
     return { value: this.fallback, run: { stage: 'explainer' as const, ...RUN } };
   }
-  async checkChallenge(request: ChallengeCheckRequest) {
-    return { value: { solved: request.challenge.answer, correct: true, reason: 'stub' }, run: { stage: 'explainer_check' as const, ...RUN } };
-  }
 }
 
 let VALID_SCRIPT: ExplainerScript;
 let insightStub: StubInsight;
 let explainerStub: StubExplainer;
-/** 配音字节前缀：生成哪道题就换成哪道题的标记，这样即使 e1 文本相同，字节也能区分归属。 */
+/** 配音字节前缀：生成哪道题就换成哪道题的标记，这样即使 s1 文本相同，字节也能区分归属。 */
 let ttsTag = 'A';
 const ttsStub = async (text: string) => ({ mime: 'audio/wav', audio: Buffer.from(`${ttsTag}|${text}`) });
 
@@ -89,7 +86,7 @@ beforeAll(async () => {
   ensureStudentProfile();
   const mock = new MockAiProvider();
   const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
-  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's', mistake: null }, background: true })).value as ExplainerScript;
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true })).value as ExplainerScript;
   scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
     inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
     recognizeQuestion: async () => { throw new Error('unused'); },
@@ -159,7 +156,7 @@ function rawGet(pathname: string): Promise<{ status: number; bytes: Buffer }> {
 }
 
 describe('同一天两道题：各自播放自己的音频', () => {
-  it('e1 文本相同，但两道题返回的字节不同且各带自己的前缀', async () => {
+  it('s1 文本相同，但两道题返回的字节不同且各带自己的前缀', async () => {
     const first = seed('第一道题：握手问题。');
     const second = seed('第二道题：还是握手问题。');
     await readyInsight(first);
@@ -177,15 +174,15 @@ describe('同一天两道题：各自播放自己的音频', () => {
     expect(stateA.state).toBe('ready');
     expect(stateB.state).toBe('ready');
     if (stateA.state !== 'ready' || stateB.state !== 'ready') return;
-    const e1Say = lineSay(stateA.script, 'e1');
-    expect(lineSay(stateB.script, 'e1')).toBe(e1Say); // 系统结尾相同，靠配音字节区分
+    const s1Say = lineSay(stateA.script, 's1');
+    expect(lineSay(stateB.script, 's1')).toBe(s1Say); // 两道题这一句文本相同，靠配音字节区分
 
-    const a = await fetchAudio(first, 'e1');
-    const b = await fetchAudio(second, 'e1');
+    const a = await fetchAudio(first, 's1');
+    const b = await fetchAudio(second, 's1');
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
-    expect(a.bytes).toEqual(Buffer.from(`A|${e1Say}`));
-    expect(b.bytes).toEqual(Buffer.from(`B|${e1Say}`));
+    expect(a.bytes).toEqual(Buffer.from(`A|${s1Say}`));
+    expect(b.bytes).toEqual(Buffer.from(`B|${s1Say}`));
     expect(a.bytes.equals(b.bytes)).toBe(false);
   });
 });
@@ -205,7 +202,7 @@ describe('生成过程中题目被删', () => {
 });
 
 describe('音频路由：路径穿越与怪 id', () => {
-  it('.. / e1.mp3 / E1 / a123 都 404，且 A 的 e1 不会读到 B 的音频', async () => {
+  it('.. / s1.mp3 / S1 / a123 都 404，且 A 的 s1 不会读到 B 的音频', async () => {
     const first = seed('第一道题。');
     const second = seed('第二道题。');
     await readyInsight(first);
@@ -216,23 +213,23 @@ describe('音频路由：路径穿越与怪 id', () => {
     const stateA = explainerState(first);
     expect(stateA.state).toBe('ready');
     if (stateA.state !== 'ready') return;
-    const e1Say = lineSay(stateA.script, 'e1');
+    const s1Say = lineSay(stateA.script, 's1');
 
     // 字面 .. / %2e%2e 用原始 HTTP 请求发送（fetch 的 URL 解析会把它们规范化掉）。
     for (const encoded of ['..', '%2e%2e']) {
       const result = await rawGet(`/s/api/items/${first}/explainer/audio/${encoded}`);
       expect(result.status, `lineId=${encoded}`).toBe(404);
     }
-    for (const bad of ['e1.mp3', 'E1', 'a123', '%2e%2e%2f%2e%2e%2fexplainer']) {
+    for (const bad of ['s1.mp3', 'S1', 'a123', '%2e%2e%2f%2e%2e%2fexplainer']) {
       const result = await fetchAudio(first, bad);
       expect(result.status, `lineId=${bad}`).toBe(404);
     }
 
-    const own = await fetchAudio(first, 'e1');
+    const own = await fetchAudio(first, 's1');
     expect(own.status).toBe(200);
-    expect(own.bytes).toEqual(Buffer.from(`A|${e1Say}`));
-    const other = await fetchAudio(second, 'e1');
-    expect(other.bytes).toEqual(Buffer.from(`B|${e1Say}`));
+    expect(own.bytes).toEqual(Buffer.from(`A|${s1Say}`));
+    const other = await fetchAudio(second, 's1');
+    expect(other.bytes).toEqual(Buffer.from(`B|${s1Say}`));
     expect(own.bytes.equals(other.bytes)).toBe(false);
   });
 });

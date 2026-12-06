@@ -186,6 +186,8 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
         <div className="xp-scaler" ref={scalerRef}>
           <div className="xp-stage" ref={stageRef} />
         </div>
+        {/* 没在播时舞台中间给一个大的播放提示（iOS 必须点一下才能出声；开头卡片还是空的，不提示学生会以为卡住了）。点舞台任意处都能播放。 */}
+        {phase === 'ready' && !playing ? <div className="xp-start" aria-hidden="true" data-testid="explainer-start-cue"><IonIcon icon={playOutline} /></div> : null}
         {phase === 'loading' ? <div className="xp-overlay"><IonSpinner name="crescent" /><span>正在加载讲解…</span></div> : null}
         {phase === 'error' ? <div className="xp-overlay"><span>讲解加载失败，稍后再试。</span></div> : null}
       </div>

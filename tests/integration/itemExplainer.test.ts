@@ -8,7 +8,7 @@ import path from 'node:path';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
-import type { AnswerPhotoRequest, ChallengeCheckRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
+import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
@@ -70,10 +70,6 @@ class StubExplainer implements ExplainerProvider {
     const value = this.queue.length ? this.queue.shift() : this.fallback;
     return { value, run: { stage: 'explainer' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
   }
-  /** 验算桩：默认认可给出的答案（本文件不考验算分支，见 itemExplainerChallenge.test.ts）。 */
-  async checkChallenge(request: ChallengeCheckRequest) {
-    return { value: { solved: request.challenge.answer, correct: true, reason: 'stub' }, run: { stage: 'explainer_check' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
-  }
 }
 
 let VALID_SCRIPT: ExplainerScript;
@@ -94,7 +90,7 @@ beforeAll(async () => {
   ensureStudentProfile();
   const mock = new MockAiProvider();
   const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
-  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's', mistake: null }, background: true })).value as ExplainerScript;
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true })).value as ExplainerScript;
   scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
     inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
     recognizeQuestion: async () => { throw new Error('unused'); },
@@ -162,7 +158,7 @@ describe('讲解视频：AI 解答的「拿不准」字段', () => {
     expect(requestExplainer(item).state).toBe('queued');
     await drainExplainerQueue();
     expect(explainerState(item).state).toBe('ready');
-    expect(explainerAudio(item, 'e1')).not.toBeNull();
+    expect(explainerAudio(item, 'q1')).not.toBeNull();
     expect(explainerStub.calls).toHaveLength(1);
   });
 
@@ -219,7 +215,8 @@ describe('讲解视频：完整管线（需求 5）', () => {
     const audits = getDb().prepare("SELECT name, entity_type, entity_id FROM audit_event WHERE name LIKE 'item_explainer_%' AND entity_id = ?").all(item);
     expect(audits).toEqual([{ name: 'item_explainer_ready', entity_type: 'item', entity_id: item }]);
     if (state.state !== 'ready') return;
-    expect(state.script.lines.length).toBeGreaterThanOrEqual(11);
+    // 存的就是模型写的脚本本身：系统不再追加「3 天后」结尾或别的内容。
+    expect(state.script).toEqual(VALID_SCRIPT);
     for (const line of state.script.lines) {
       const clip = explainerAudio(item, line.id);
       expect(clip, `line ${line.id}`).not.toBeNull();
@@ -367,7 +364,6 @@ describe('讲解视频：Codex 审查发现的问题（#208）', () => {
         if (first) { first = false; await gate; }
         return explainerStub.writeExplainerScript(request);
       },
-      checkChallenge: request => explainerStub.checkChallenge(request),
     };
     stopExplainer();
     stopExplainer = startExplainerQueue({ busy: () => busy, provider: gated, tts: ttsStub, intervalMs: 0 });

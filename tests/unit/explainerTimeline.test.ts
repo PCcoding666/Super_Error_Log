@@ -1,40 +1,40 @@
 /**
- * 讲解视频时间轴（纯函数）：句间 0.2 s、场景边界多 0.35 s、pause 句后 3 + 0.55 s、开头 0.45 s、结尾 +2.4 s；
+ * 讲解视频时间轴（纯函数）：句间 0.2 s、场景边界多 0.35 s、开头 0.45 s、结尾 +2.4 s，讲解不停顿；
  * lineAt(t) 与 seek 到句子中间时 playbackPlan 的 when/offset。不碰 DOM、不碰音频设备。
  */
 import { describe, expect, it } from 'vitest';
 import { atTime, buildTimeline, lineAt, playbackPlan, wordTime } from '../../client/src/explainer/timeline.js';
 import type { ExplainerScript } from '../../src/explainer/script.js';
 
-/** 四个场景各一句：question(h1) → steps(g1) → challenge(x1, pause) → ending(e1)。 */
+/** 四个场景各一句：question(h1) → steps(g1) → steps(x1) → options(e1)。 */
 function script(): ExplainerScript {
   return {
     version: 1, title: 't', answer: 'x=4',
     lines: [
       { id: 'h1', say: '一', sub: '一' },
       { id: 'g1', say: '二', sub: '二' },
-      { id: 'x1', say: '三', sub: '三', pause: 3 },
+      { id: 'x1', say: '三', sub: '三' },
       { id: 'e1', say: '四', sub: '四' },
     ],
     scenes: [
       { type: 'question', from: 'h1', stem: '题' },
       { type: 'steps', from: 'g1', rows: [{ tex: 'x=4', at: { line: 'g1' } }] },
-      { type: 'challenge', from: 'x1', question: 'q', answer: 'a', at: { line: 'x1' } },
-      { type: 'ending', from: 'e1', prompt: 'p' },
+      { type: 'steps', from: 'x1', rows: [{ tex: 'x=4', at: { line: 'x1' } }] },
+      { type: 'options', from: 'e1', items: [{ label: 'A', text: 'a', ok: true, reason: 'r', at: { line: 'e1' } }] },
     ],
   };
 }
 
 describe('buildTimeline：与 make.mjs「2. 时间轴」同一套规则', () => {
-  it('第一句 0.45 s；同场景句间 0.2 s；场景第一句前多 0.35 s；pause 句后 3 + 0.55 s；总时长结尾 +2.4 s', () => {
+  it('第一句 0.45 s；同场景句间 0.2 s；场景第一句前多 0.35 s；没有停顿；总时长结尾 +2.4 s', () => {
     const tl = buildTimeline(script(), [1, 1, 1, 1]);
     expect(tl.lines.map(l => [l.start, l.end])).toEqual([
       [0.45, 1.45],   // h1：开头 0.45
       [2.0, 3.0],     // g1：1.45 + 0.2 + 0.35（场景边界）
       [3.55, 4.55],   // x1：3.0 + 0.2 + 0.35（场景边界）
-      [8.45, 9.45],   // e1：4.55 + 3.55（pause）+ 0.35（场景边界）
+      [5.1, 6.1],     // e1：4.55 + 0.2 + 0.35（场景边界）
     ]);
-    expect(tl.total).toBe(12.05); // 9.45 + 0.2 + 2.4
+    expect(tl.total).toBe(8.7); // 6.1 + 0.2 + 2.4
   });
 
   it('同一场景内的两句之间只有 0.2 s，没有场景加时', () => {
@@ -62,7 +62,7 @@ describe('lineAt / playbackPlan：seek 到任意时刻', () => {
     expect(lineAt(tl, 3.0)).toBeNull();     // end 不含
     expect(lineAt(tl, 1.5)).toBeNull();     // 句间
     expect(lineAt(tl, 0)).toBeNull();
-    expect(lineAt(tl, 6)).toBeNull();       // pause 里
+    expect(lineAt(tl, 4.8)).toBeNull();     // 场景间隙
     expect(lineAt(tl, tl.total)).toBeNull();
   });
 
@@ -71,7 +71,7 @@ describe('lineAt / playbackPlan：seek 到任意时刻', () => {
       { lineId: 'h1', when: 0.45, offset: 0 },
       { lineId: 'g1', when: 2.0, offset: 0 },
       { lineId: 'x1', when: 3.55, offset: 0 },
-      { lineId: 'e1', when: 8.45, offset: 0 },
+      { lineId: 'e1', when: 5.1, offset: 0 },
     ]);
   });
 
@@ -79,24 +79,24 @@ describe('lineAt / playbackPlan：seek 到任意时刻', () => {
     expect(playbackPlan(tl, 2.5)).toEqual([
       { lineId: 'g1', when: 0, offset: 0.5 },
       { lineId: 'x1', when: 1.05, offset: 0 },
-      { lineId: 'e1', when: 5.95, offset: 0 },
+      { lineId: 'e1', when: 2.6, offset: 0 },
     ]);
   });
 
-  it('seek 到句间 / pause：不排已念完的，下一句从头播', () => {
+  it('seek 到句间 / 场景间隙：不排已念完的，下一句从头播', () => {
     expect(playbackPlan(tl, 1.5)).toEqual([
       { lineId: 'g1', when: 0.5, offset: 0 },
       { lineId: 'x1', when: 2.05, offset: 0 },
-      { lineId: 'e1', when: 6.95, offset: 0 },
+      { lineId: 'e1', when: 3.6, offset: 0 },
     ]);
-    expect(playbackPlan(tl, 6)).toEqual([
-      { lineId: 'e1', when: 2.45, offset: 0 },
+    expect(playbackPlan(tl, 4.8)).toEqual([
+      { lineId: 'e1', when: 0.3, offset: 0 },
     ]);
   });
 
   it('seek 到结尾之后：什么都不排', () => {
     expect(playbackPlan(tl, tl.total)).toEqual([]);
-    expect(playbackPlan(tl, 9.45)).toEqual([]); // 最后一句 end 之后
+    expect(playbackPlan(tl, 6.1)).toEqual([]); // 最后一句 end 之后
   });
 });
 
