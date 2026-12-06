@@ -522,7 +522,8 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
     // #217：练习模块「即将推出」，不再链去旧练习页；已收录的题回单页应用的详情页。
     : q.itemId ? { title: '查看这道题', key: 'view-item', href: `/s/q/${q.itemId}` }
     : !offerInclusion ? null
-    : included === true ? { title: '补拍题目', key: 'capture', href: `/s/capture?questionId=${q.id}` }
+    // #217：补拍入口会被重定向到录入页并丢掉题目上下文，已移除。
+    : included === true ? null
     : inclusion('收录到错题本', true);
   const caption = unplaced ? '没认出题号。对照原图，在下面把它归到对应的题。'
     : included === false ? '已取消后续推荐，原材料和练习历史仍保留。'
@@ -545,10 +546,9 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
         {unplaced ? null : <p className="meta-line muted" data-testid="material-question-status">{status}</p>}
         {legacy ? <p className="hint">这道旧题的学习转写沿用原识别版本；后来补充的页在这里独立保留。原题文字修正会同步到原材料转写。</p> : null}
         {offerInclusion ? <form id="inclusion-form" method="post" action={`/s/materials/questions/${q.id}/inclusion`}><Hidden namespace={namespace} revision={q.revision} /></form> : null}
-        {stemMissing && !unplaced && primary?.key !== 'capture' ? (
+        {stemMissing && !unplaced ? (
           <div className="inset-group">
-            <p className="group-pad">还没找到这道题的题目，拍到题目后才能练习。</p>
-            <NavRow href={`/s/capture?questionId=${q.id}`}>补拍题目</NavRow>
+            <p className="group-pad">还没找到这道题的题目。</p>
           </div>
         ) : null}
         <MaterialBlock title="题目" fragments={q.stem} note={f => f.check !== 'passed' ? '识别还有不确定处，请对照原图。' : ''} />
@@ -558,8 +558,6 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
         <MaterialBlock title={unplaced ? '这段内容' : '其他材料'} fragments={others} note={f => roleNames[f.role]} />
 
         <ToolGroup title="补充或调整材料" id="adjust" open={unplaced}>
-          <NavRow href={`/s/capture?questionId=${q.id}`}>补充材料</NavRow>
-          {q.attempts.map((a, i) => <NavRow key={a.id} href={`/s/capture?questionId=${q.id}&attemptId=${a.id}`}>补充第 {i + 1} 次作答</NavRow>)}
           {materials.length ? (
             <form method="post" action="/s/materials/links">
               <Hidden namespace={namespace} revision={revision} />

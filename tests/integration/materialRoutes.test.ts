@@ -287,8 +287,8 @@ it('saves inclusion intent with owner/namespace/CAS boundaries and read-only mat
  expect((await fetch(f.base+`/materials/questions/${q}/inclusion`,{method:'POST',headers:{...f.headers,origin:'https://foreign.example'},body:JSON.stringify({included:true,expectedRevision:1})})).status).toBe(403);
  const saved=await f.post(`/materials/questions/${q}/inclusion`,{included:true,expectedRevision:1});expect(saved.status).toBe(200);expect(await saved.json()).toEqual({itemId:null,revision:2});
  expect((await f.post(`/materials/questions/${q}/inclusion`,{included:false,expectedRevision:1})).status).toBe(409);
- const before=f.db.prepare('SELECT total_changes() n').get();const html=await (await fetch(f.base+`/materials/questions/${q}`)).text();expect(html).toContain('收录意愿已保存');// The task now is the missing stem: one primary action, no navigation-only rows.
- expect(html).toContain('aria-label="补拍题目" data-testid="next-step-primary"');expect(html).not.toContain('今天先到这里');expect(html).not.toContain('返回材料');
+ const before=f.db.prepare('SELECT total_changes() n').get();const html=await (await fetch(f.base+`/materials/questions/${q}`)).text();expect(html).toContain('收录意愿已保存');// #217: no 补拍/补充 links (they would redirect to /s/new and lose the question); no primary action, no navigation-only rows.
+ expect(html).not.toContain('补拍题目');expect(html).not.toContain('补充材料');expect(html).not.toContain('/s/capture?questionId=');expect(html).not.toContain('data-testid="next-step-primary"');expect(html).not.toContain('今天先到这里');expect(html).not.toContain('返回材料');
  expect(f.db.prepare('SELECT total_changes() n').get()).toEqual(before);expect(f.db.prepare('SELECT * FROM error_item').all()).toHaveLength(0);
 });
 
