@@ -292,7 +292,8 @@ export function PairPage(props: { code: string; clientId: string; inAppBrowser: 
 export function InstallPage(props: { invitation?: boolean } = {}): ReactNode {
   const bar: BarModel = { caption: '', primary: { title: '回到错题本', key: 'goHome', href: '/s/' }, secondary: [] };
   return (
-    <Page title="放到主屏幕" bar={bar}>
+    // #217：返回指向单页应用的设置页；不再显示旧设置齿轮。
+    <Page title="放到主屏幕" back={{ href: '/s/me', label: '设置' }} showSettings={false} bar={bar}>
       <h1>放到主屏幕</h1>
       <p className="lead">放到主屏幕以后，错题本一点就开，不用每次找网址。要在浏览器里做：微信里打开的，先点右上角「…」→「在浏览器打开」（iPhone 上叫「在 Safari 中打开」）。</p>
       <section className="card" data-testid="install-ios">
@@ -349,7 +350,7 @@ const BUSY_NOTES: Record<BusyReason, string> = {
 export function BusyPage(props: { retryAfterSeconds: number; reason: BusyReason }): ReactNode {
   const bar: BarModel = { caption: `大约 ${Math.max(1, Math.ceil(props.retryAfterSeconds / 60))} 分钟后再试`, primary: { title: '过一会儿再试', key: 'retry', href: '/s/' }, secondary: [] };
   return (
-    <Page title="服务器有点忙" back={null} showSettings={props.reason === 'connected'} bar={bar}>
+    <Page title="服务器有点忙" back={null} showSettings={false} bar={bar}>
       <h1>服务器有点忙</h1>
       <section className="card">
         <p>现在来的请求太多了，过一会儿再点下面的按钮。</p>
@@ -362,7 +363,8 @@ export function BusyPage(props: { retryAfterSeconds: number; reason: BusyReason 
 export function ErrorPage(props: { title: string; detail: string; reason?: string | null }): ReactNode {
   const bar: BarModel = { caption: '', primary: { title: '回到错题本', key: 'goHome', href: '/s/' }, secondary: [] };
   return (
-    <Page title={props.title} bar={bar}>
+    // #217：错误页也可能被直接打开；返回指向单页应用，不再显示旧设置齿轮。
+    <Page title={props.title} back={{ href: '/s/', label: '错题本' }} showSettings={false} bar={bar}>
       <h1>{props.title}</h1>
       <section className="card" role="alert" data-testid="problem">
         <p>{props.detail}</p>

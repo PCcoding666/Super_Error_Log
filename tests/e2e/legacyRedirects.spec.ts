@@ -1,0 +1,98 @@
+/**
+ * Issue #217：旧服务端页面不再出现。真实邀请码网关 + 材料夹具（合成照片、mock 模型）：
+ * - /s/me → 我的邀请码（/s/account，服务端渲染）→ 返回 → 回到单页应用 /s/me；
+ * - 题目详情 → 查看材料与批改来源（/s/materials/questions/:id）→ 返回 → 回到 /s/q/<id>；
+ * - 直接访问旧错题本 /s/items → 落在单页应用错题本（SPA 独有的 test id）。
+ */
+import crypto from 'node:crypto';
+import sharp from 'sharp';
+import { expect, test, type Page } from '@playwright/test';
+import { materialGateway, type MaterialGateway } from '../helpers/materialGateway.js';
+
+test.use({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
+test.setTimeout(120000);
+
+/** 登录并选学段，然后上传一张带批改叉的合成照片：第 1 题自动收录成错题。 */
+async function enterWithFiledItem(page: Page, g: MaterialGateway): Promise<void> {
+  await page.goto(g.base + '/s/');
+  await page.getByLabel('12 位邀请码').fill(g.codes[0]!);
+  await page.getByRole('button', { name: '进入我的错题本' }).click();
+  await expect(page.getByRole('heading', { name: '你现在读初中还是高中？' })).toBeVisible();
+  await page.getByRole('button', { name: '初中', exact: true }).click();
+  await expect(page.getByTestId('empty-notebook')).toBeVisible();
+  const session = await (await page.request.get(g.base + '/s/materials/session')).json();
+  const capture = await (await page.request.post(g.base + '/s/materials/captures', {
+    headers: { accept: 'application/json', 'x-draft-namespace': session.draftNamespace },
+    data: { requestId: crypto.randomUUID() },
+  })).json();
+  const photo = await sharp({ create: { width: 240, height: 320, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+  const uploaded = await page.request.post(g.base + '/s/materials/uploads', {
+    headers: { accept: 'application/json', 'x-draft-namespace': session.draftNamespace, 'x-upload-id': crypto.randomUUID() },
+    multipart: { captureId: capture.id, hints: '{}', photo: { name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer: photo } },
+  });
+  expect(uploaded.status()).toBe(200);
+  await expect.poll(async () => (await g.snapshot()).material_job!.every(j => j.state === 'succeeded'), { timeout: 30000 }).toBe(true);
+}
+
+test('我的邀请码页的返回回到单页应用设置页', async ({ page }) => {
+  const g = await materialGateway();
+  try {
+    await enterWithFiledItem(page, g);
+    await page.goto(g.base + '/s/me');
+    await expect(page.getByTestId('settings-my-invite')).toBeVisible();
+    await page.getByTestId('settings-my-invite').click();
+    await page.waitForURL(/\/s\/account$/);
+    // 服务端渲染的邀请码页：没有旧标签栏，返回指向单页应用。
+    await expect(page.getByTestId('root-tabs')).toHaveCount(0);
+    await expect(page.getByTestId('back-link')).toHaveAttribute('href', '/s/me');
+    await page.getByTestId('back-link').click();
+    await page.waitForURL(/\/s\/me$/);
+    await expect(page.getByTestId('settings-my-invite')).toBeVisible();
+  } finally { await g.close(); }
+});
+
+test('查看材料与批改来源的返回回到单页应用题目详情', async ({ page }) => {
+  const g = await materialGateway({ pages: [{ parts: [
+    { role: 'question', number: '1', text: '1. Solve x + 1 = 3' },
+    { role: 'student_work', number: '1', text: 'x = 3' },
+    { role: 'teacher_mark', number: '1', text: '×' },
+  ] }] });
+  try {
+    await enterWithFiledItem(page, g);
+    await page.goto(g.base + '/s/');
+    await expect(page.getByTestId('item-card')).toHaveCount(1);
+    await page.getByTestId('item-card').first().click();
+    await page.waitForURL(/\/s\/q\/itm_/);
+    const itemUrl = new URL(page.url()).pathname;
+    await expect(page.getByTestId('question-text')).toContainText('Solve x + 1');
+    await page.getByTestId('item-more').click();
+    await page.getByRole('link', { name: '查看材料与批改来源' }).click();
+    await page.waitForURL(/\/s\/materials\/questions\//);
+    // 服务端渲染的材料页：返回指向这道错题的单页应用详情页。
+    await expect(page.getByTestId('root-tabs')).toHaveCount(0);
+    await expect(page.getByTestId('back-link')).toHaveAttribute('href', itemUrl);
+    await page.getByTestId('back-link').click();
+    await page.waitForURL(new RegExp(itemUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$'));
+    await expect(page.getByTestId('question-text')).toContainText('Solve x + 1');
+  } finally { await g.close(); }
+});
+
+test('直接访问旧错题本 /s/items 落在单页应用错题本', async ({ page }) => {
+  const g = await materialGateway({ pages: [{ parts: [
+    { role: 'question', number: '1', text: '1. Solve x + 1 = 3' },
+    { role: 'student_work', number: '1', text: 'x = 3' },
+    { role: 'teacher_mark', number: '1', text: '×' },
+  ] }] });
+  try {
+    await enterWithFiledItem(page, g);
+    await page.goto(g.base + '/s/items');
+    await page.waitForURL(/\/s\/$/);
+    // SPA 独有的卡片（旧服务端错题本没有这个 test id）。
+    await expect(page.getByTestId('item-card')).toHaveCount(1);
+    await expect(page.getByTestId('root-tabs')).toHaveCount(0);
+    // 旧设置页同样落到单页应用设置页。
+    await page.goto(g.base + '/s/settings');
+    await page.waitForURL(/\/s\/me$/);
+    await expect(page.getByTestId('settings-my-invite')).toBeVisible();
+  } finally { await g.close(); }
+});
