@@ -130,8 +130,9 @@ describe('intake finish plan (requirement 1)', () => {
         candidate('q-unknown-g'),
       ])],
     );
+    // #216: every verdict is addable, so the right pick stays in the plan too.
     expect(plan).toEqual([
-      { photoId: 'photo-chem-lab1', ids: ['q-kept-a', 'q-partial-e', 'q-confirm-f', 'q-unknown-g'] },
+      { photoId: 'photo-chem-lab1', ids: ['q-kept-a', 'q-right-d', 'q-partial-e', 'q-confirm-f', 'q-unknown-g'] },
     ]);
   });
 
@@ -164,7 +165,8 @@ describe('intake finish plan (requirement 1)', () => {
         ]),
       ],
     );
-    expect(plan).toEqual([{ photoId: 'photo-physics-mix', ids: ['q-mix-c'] }]);
+    // #216: the right pick is addable now; only the fully-submitted photo drops out.
+    expect(plan).toEqual([{ photoId: 'photo-physics-mix', ids: ['q-mix-b', 'q-mix-c'] }]);
   });
 });
 

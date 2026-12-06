@@ -308,9 +308,10 @@ async function intakeFixture() {
 it('lists subject, first stem sentence and inclusion marks, and includes a whole page or ticked questions in one step',async()=>{
  const f=await intakeFixture();
  const a=f.question('1','1. 计算 1+1（6分）。写出过程。'),b=f.question('2','2. 解方程 x+2=5。'),c=f.question('3','3. 求 2+2。');const marked=f.question('4','4. 求 3+3（4分）','-2');
- expect(f.store.getQuestion(marked)!.itemId).toBeTruthy();
+ // #216: the "-2" deduction no longer files itself; all four questions wait for a pick.
+ expect(f.store.getQuestion(marked)!.itemId).toBeNull();
  const html=await(await fetch(f.base+'/materials')).text();
- expect(html).toContain('照片 1：本页还有 3 道没收录');expect(html).toContain('数学 · 计算 1+1（6分）。');expect(html).toContain('>已收录<');expect(html).toContain('>未收录<');
+ expect(html).toContain('照片 1：本页还有 4 道没收录');expect(html).toContain('数学 · 计算 1+1（6分）。');expect(html).toContain('>未收录<');
  expect(html).toContain('data-poll="4"');expect(html).toContain('正在整理 1 张照片');
  const rev=(id:string)=>`${id}:${f.store.getQuestion(id)!.revision}`;
  // A stale pick (revision changed after the page was rendered) is skipped rather than guessed.
@@ -318,9 +319,10 @@ it('lists subject, first stem sentence and inclusion marks, and includes a whole
  const ticked=await f.form('/materials/inclusions',[['namespace',f.namespace],['pick',rev(b)],['pick',stale]]);
  expect(ticked.status).toBe(303);expect(ticked.headers.get('location')).toBe('/s/materials?included=1&skipped=1');
  expect(f.store.getQuestion(b)!.itemId).toBeTruthy();expect(f.store.getQuestion(c)!.itemId).toBeNull();
- const done=await(await fetch(f.base+'/materials?included=1&skipped=1')).text();expect(done).toContain('已收进错题本 1 道。');expect(done).toContain('去错题本看看');expect(done).toContain('有 1 道刚刚有变化');
- const page=await f.form('/materials/inclusions',[['allOf',f.assetId],[`page_${f.assetId}`,rev(a)],[`page_${f.assetId}`,rev(c)]]);
- expect(page.headers.get('location')).toBe('/s/materials?included=2&skipped=0');
+ const done=await(await fetch(f.base+'/materials?included=1&skipped=1')).text();expect(done).toContain('已收进错题本 1 道。');expect(done).toContain('去错题本看看');expect(done).toContain('有 1 道刚刚有变化');expect(done).toContain('>已收录<');
+ // #216: the marked question is part of the page batch now; one tap files all three remaining picks.
+ const page=await f.form('/materials/inclusions',[['allOf',f.assetId],[`page_${f.assetId}`,rev(a)],[`page_${f.assetId}`,rev(c)],[`page_${f.assetId}`,rev(marked)]]);
+ expect(page.headers.get('location')).toBe('/s/materials?included=3&skipped=0');
  expect(f.db.prepare('SELECT count(*) n FROM error_item').get()).toEqual({n:4});
  expect(await(await fetch(f.base+'/materials')).text()).not.toContain('没收录');
  expect((await f.form('/materials/inclusions',[['pick','not a pick']])).status).toBe(400);
@@ -329,7 +331,7 @@ it('lists subject, first stem sentence and inclusion marks, and includes a whole
  expect(single.headers.get('location')).toBe(`/s/materials/questions/${one}?included=1`);
  expect(await(await fetch(f.base+single.headers.get('location')!.slice(2))).text()).toContain('已收进错题本。');
 });
-it('lists questions in number order, keeps ticked ones out of the batch list and folds unnumbered material into one line per photo',async()=>{
+it('lists questions in number order, offers ticked ones in the batch list too (#216) and folds unnumbered material into one line per photo',async()=>{
  const f=await intakeFixture();
  const ten=f.question('10','10. 求 10+1。'),two=f.question('2','2. 求 2+1。','√'),one=f.question('1','1. 求 1+1。','× 漏了单位');
  const hash=(f.db.prepare('SELECT s.content_hash h FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.id=?').get(f.assetId) as {h:string}).h;
@@ -337,7 +339,8 @@ it('lists questions in number order, keeps ticked ones out of the batch list and
  const loose=['×','符号！'].map(text=>{const id=f.store.createQuestion({number:null,subject:'数学'}).id,fragmentId=`mfr_${randomUUID().slice(0,8)}`;
   f.store.putFragment({assetId:f.assetId,fragmentId,revision:1,box:{x:0,y:0,width:1,height:1},sourceHash:hash,role:'teacher_mark',text,number:null,subpart:null,page:1,order:0,requiresDiagram:false,check:'passed',uncertainties:[]});
   f.store.linkFragment(fragmentId,1,{questionId:id,attemptId:null});return id;});
- expect(f.store.getQuestion(one)!.itemId).toBeTruthy();
+ // #216: the cross no longer files by itself; the question is offered like the rest.
+ expect(f.store.getQuestion(one)!.itemId).toBeNull();
  f.db.prepare("UPDATE material_job SET state='succeeded' WHERE kind='extract'").run();
  const html=await(await fetch(f.base+'/materials')).text();
  const order=[...html.matchAll(/href="\/s\/materials\/questions\/([^"#]+)"><span class="row-text">第 /g)].map(m=>m[1]);
@@ -346,7 +349,8 @@ it('lists questions in number order, keeps ticked ones out of the batch list and
  expect(html).not.toContain('待确定题号');
  expect(html).toContain('这张照片还有 2 段内容没对上题号（老师批改 2）');
  for(const id of loose)expect(html).toContain(`href="/s/materials/questions/${id}#adjust"`);
- expect(html).toContain('照片 1：本页还有 1 道没收录');
+ // #216: the ticked question is offered too (not preselected), so all three numbered questions wait.
+ expect(html).toContain('照片 1：本页还有 3 道没收录');
  expect(html).toContain('>老师判对<');
  expect(html).toContain('aria-label="收录勾选的题" data-testid="next-step-primary"');
  expect(html).not.toContain('aria-label="继续拍照" data-testid="next-step-primary"');

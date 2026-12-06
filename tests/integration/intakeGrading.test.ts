@@ -203,13 +203,16 @@ it('grades an unmarked page after extract, preselects wrong items, and files not
   const before = await intake();
   const photo = before.photos.find(item => item.id === saved.assetId)!;
   expect(before.busy).toBe(true);
-  expect(photo.questions).toHaveLength(1);
-  expect(photo.questions[0]!.excerpt).toContain('STEM-CROSS');
-  expect(photo.candidates.map(candidate => candidate.excerpt)).toEqual(expect.arrayContaining(['STEM-WRONG', 'STEM-RIGHT', 'STEM-PARTIAL', 'STEM-BLANK', 'STEM-FAILED', 'STEM-DIAGRAM', 'STEM-CUT']));
-  expect(photo.candidates.some(candidate => candidate.excerpt.includes('STEM-TICK') || candidate.excerpt.includes('STEM-CROSS'))).toBe(false);
-  expect(photo.candidates.every(candidate => candidate.verdict === 'confirm' && candidate.preselected === false)).toBe(true);
+  // #216: the teacher cross no longer files itself — nothing is in the notebook before a pick.
+  expect(photo.questions).toHaveLength(0);
+  expect(photo.candidates.map(candidate => candidate.excerpt)).toEqual(expect.arrayContaining(['STEM-WRONG', 'STEM-RIGHT', 'STEM-PARTIAL', 'STEM-BLANK', 'STEM-FAILED', 'STEM-DIAGRAM', 'STEM-CUT', 'STEM-CROSS', 'STEM-TICK']));
+  // #216: the ticked row is offered (right, not preselected) instead of hidden; the cross is preselected.
+  const earlyByExcerpt = new Map(photo.candidates.map(candidate => [candidate.excerpt, candidate]));
+  expect(earlyByExcerpt.get('STEM-TICK')).toMatchObject({ verdict: 'right', preselected: false });
+  expect(earlyByExcerpt.get('STEM-CROSS')).toMatchObject({ verdict: 'wrong', preselected: true });
+  expect(photo.candidates.filter(candidate => !['STEM-TICK', 'STEM-CROSS'].includes(candidate.excerpt)).every(candidate => candidate.verdict === 'confirm' && candidate.preselected === false)).toBe(true);
   expect(readIntakeProgress(store).get(saved.assetId)?.selected).toEqual([]);
-  expect((db.prepare('SELECT count(*) n FROM error_item').get() as { n: number }).n).toBe(1);
+  expect((db.prepare('SELECT count(*) n FROM error_item').get() as { n: number }).n).toBe(0);
   openGrades();
   const gradeIds = (db.prepare("SELECT id FROM material_job WHERE kind='grade'").all() as { id: string }[]).map(row => row.id);
   for (const id of gradeIds) expect((await settled(rt.jobs, id)).state).toBe('succeeded');
@@ -227,7 +230,8 @@ it('grades an unmarked page after extract, preselects wrong items, and files not
   expect(storedGrades.map(grade => grade.result).sort()).toEqual(['correct', 'incorrect', 'partial']);
   expect(readIntakeProgress(store).get(saved.assetId)?.selected).toEqual([]);
   flushIntakeSelections(store, saved.assetId);
-  expect((db.prepare('SELECT count(*) n FROM error_item').get() as { n: number }).n).toBe(1);
+  // #216: no selection was saved, so nothing is filed — not even the crossed question.
+  expect((db.prepare('SELECT count(*) n FROM error_item').get() as { n: number }).n).toBe(0);
   const wrong = byExcerpt.get('STEM-WRONG')!;
   for (const candidate of graded.candidates) expect(`${candidate.label}\n${candidate.excerpt}`).not.toMatch(/做错|做对|请确认|部分做错/);
   const detail = await fetch(`${base}/s/api/intake/candidates/${wrong.id.split(':')[0]}?revision=${wrong.id.split(':')[1]}`, { headers: { accept: 'application/json' } });
@@ -258,7 +262,8 @@ it('grades an unmarked page after extract, preselects wrong items, and files not
   expect(questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-PARTIAL')))?.itemId).toBeNull();
   expect(questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))?.itemId).toBeNull();
   expect(markedRight(questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))!)).toBe(true);
-  expect(notYetIncluded(store).flatMap(group => group.questions).some(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))).toBe(false);
+  // #216: the ticked question stays offered until the student files or removes it.
+  expect(notYetIncluded(store).flatMap(group => group.questions).some(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))).toBe(true);
   const low = questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-PARTIAL')))!;
   expect(requestGrades(store, rt.jobs, { requestId: randomUUID(), questionIds: [low.id] }).jobs).toEqual([]);
 });
@@ -283,7 +288,8 @@ it('does not let an intake grade override a teacher mark or file a verified stem
   };
   const crossed = make('1', 'STEM-CROSS', '×');
   const ticked = make('2', 'STEM-TICK', '√');
-  expect(store.getQuestion(crossed.id)!.itemId).toBeTruthy();
+  // #216: even a verified cross no longer files by itself; every question waits for an explicit pick.
+  expect(store.getQuestion(crossed.id)!.itemId).toBeNull();
   expect(store.getQuestion(ticked.id)!.itemId).toBeNull();
   const insert = (question: { id: string; attempt: string; work: Fragment }, source: 'intake' | undefined, result: Grade['result']) => {
     const grade: Grade = {
@@ -299,14 +305,20 @@ it('does not let an intake grade override a teacher mark or file a verified stem
   syncMaterialLearning(store);
   expect(store.getQuestion(ticked.id)!.itemId).toBeNull();
   expect(markedRight(store.getQuestion(ticked.id)!)).toBe(true);
-  expect(notYetIncluded(store).flatMap(group => group.questions).map(question => question.id)).not.toContain(ticked.id);
+  // #216: a ticked question is offered too (verdict right, not preselected) instead of being hidden.
+  expect(notYetIncluded(store).flatMap(group => group.questions).map(question => question.id)).toContain(ticked.id);
   expect(intakeVerdict(readQuestion(store, ticked.id)!)).toEqual({ verdict: 'right', preselected: false });
   expect(intakeVerdict(readQuestion(store, crossed.id)!)).toEqual({ verdict: 'wrong', preselected: true });
-  expect(store.getQuestion(crossed.id)!.itemId).toBeTruthy();
+  expect(store.getQuestion(crossed.id)!.itemId).toBeNull();
   insert(ticked, undefined, 'incorrect');
   syncMaterialLearning(store);
-  expect(store.getQuestion(ticked.id)!.itemId).toBeTruthy();
+  // #216: a workspace grade no longer files; only an explicit pick does. The teacher tick still wins
+  // the displayed verdict (marks win over grades), while markedRight acknowledges the workspace grade.
+  expect(store.getQuestion(ticked.id)!.itemId).toBeNull();
   expect(markedRight(store.getQuestion(ticked.id)!)).toBe(false);
+  expect(intakeVerdict(readQuestion(store, ticked.id)!)).toEqual({ verdict: 'right', preselected: false });
+  expect(includeQuestions(store, [{ questionId: ticked.id, revision: store.getQuestion(ticked.id)!.revision }])).toEqual({ included: 1, skipped: 0 });
+  expect(store.getQuestion(ticked.id)!.itemId).toBeTruthy();
 });
 
 it('leaves confirm when grading is rate-limited and still finishes extract', async () => {
@@ -342,7 +354,7 @@ it('leaves confirm when grading is rate-limited and still finishes extract', asy
   expect(intakeVerdict(store.listQuestions().find(item => item.number === '2'))).toEqual({ verdict: 'confirm', preselected: false });
 });
 
-it('keeps workspace grading strict and lets a later workspace grade auto-file', async () => {
+it('keeps workspace grading strict; a workspace grade suggests wrong but only an explicit pick files', async () => {
   const { store } = setup();
   const rt = await runtime(store);
   rt.jobs.register('grade', (id, signal) => gradeQuestion(store, gradingProvider(), id, signal));
@@ -369,7 +381,10 @@ it('keeps workspace grading strict and lets a later workspace grade auto-file', 
   const graded = readQuestion(store, ready)!;
   expect(graded.grades[0]!.result).toBe('incorrect');
   expect(graded.grades[0]!.source).toBeUndefined();
-  expect(graded.itemId).toBeTruthy();
+  // #216: the workspace grade no longer files the question; an explicit inclusion does.
+  expect(graded.itemId).toBeNull();
+  expect(includeQuestions(store, [{ questionId: ready, revision: graded.revision }])).toEqual({ included: 1, skipped: 0 });
+  expect(readQuestion(store, ready)!.itemId).toBeTruthy();
   expect(readQuestion(store, low)!.itemId).toBeNull();
   const intake = requestIntakeGrades(store, rt.jobs, asset);
   expect(intake).toBeUndefined();

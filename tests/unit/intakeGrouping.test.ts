@@ -249,6 +249,25 @@ describe('intake status line', () => {
     expect(intakeStatusText(statusInput({ busy: true }))).toBe('AI 正在找题');
   });
 
+  it('#216: unfiled wrong rows say 加入 is still needed; 已加入错题本 only describes filed rows', () => {
+    // Nothing filed yet, two recognised-wrong rows waiting for a pick.
+    expect(intakeStatusText(statusInput({ found: 0, pendingWrong: 2, expanded: 1 })))
+      .toBe('2 道错题勾选后点「加入」才会进错题本');
+    // Filed rows keep the old copy; the delete tail stays only when nothing is pending.
+    expect(intakeStatusText(statusInput({ found: 1, pendingWrong: 0, expanded: 1 })))
+      .toBe('找到 1 道，已加入错题本 · 不相关的可以删掉');
+    // Both: the filed part and the pending part, no delete tail.
+    expect(intakeStatusText(statusInput({ found: 1, pendingWrong: 2, expanded: 1 })))
+      .toBe('找到 1 道，已加入错题本 · 2 道错题勾选后点「加入」才会进错题本');
+    // Counts combine with the pending part too.
+    expect(intakeStatusText(statusInput({ counts: { failed: 1, finding: 0 }, found: 0, pendingWrong: 3, expanded: 2 })))
+      .toBe('1 张没整理成功 · 3 道错题勾选后点「加入」才会进错题本');
+    // Busy keeps counts only; the day-filter texts are unchanged.
+    expect(intakeStatusText(statusInput({ counts: { failed: 0, finding: 1 }, busy: true, pendingWrong: 3, expanded: 2 })))
+      .toBe('1 张正在找题');
+    expect(intakeStatusText(statusInput({ dayFilter: true, dayTotal: 2, pendingWrong: 3 }))).toBe('这一天上传了 2 张');
+  });
+
   it('keeps the uploading and loading texts unchanged', () => {
     expect(intakeStatusText(statusInput({ pendingUploads: 2, uploadsRemaining: 1, counts: { failed: 3, finding: 2 } })))
       .toBe('正在上传 · 还剩 1 张');

@@ -31,12 +31,13 @@ describe('intake finish plan and button label', () => {
     expect(finishPlanCount(intakeFinishPlan(picks({ p1: [] }), [photo('p1', [])]))).toBe(0);
   });
 
-  it('plan-excludes-already-submitted-right-and-vanished-candidates', () => {
+  // #216: a right pick is addable now (every verdict is offered), so only submitted and vanished ids drop out.
+  it('plan-excludes-already-submitted-and-vanished-candidates-but-keeps-a-right-pick', () => {
     const plan = intakeFinishPlan(picks({ p1: ['saved', 'right', 'keep', 'gone'] }), [
       photo('p1', [{ id: 'saved', submitted: true }, { id: 'right', verdict: 'right' }, { id: 'keep', verdict: 'wrong' }]),
     ]);
-    expect(plan).toEqual([{ photoId: 'p1', ids: ['keep'] }]);
-    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入 1 道并完成');
+    expect(plan).toEqual([{ photoId: 'p1', ids: ['right', 'keep'] }]);
+    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入 2 道并完成');
     // A photo whose every pick is already submitted drops out of the plan entirely.
     expect(intakeFinishPlan(picks({ p1: ['saved'] }), [photo('p1', [{ id: 'saved', submitted: true }])])).toEqual([]);
   });

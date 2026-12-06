@@ -13,7 +13,7 @@ import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
 import { assembledQuestionTexts } from '../../src/materials/answerSheet.js';
-import { questionIntakeVerdict } from '../../src/materials/learning.js';
+import { includeQuestions, questionIntakeVerdict } from '../../src/materials/learning.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import { AdmissionController } from '../../src/mobile/admission.js';
@@ -133,7 +133,7 @@ describe('answer sheet joined to paper subparts', () => {
     expect(buildIntakeGroups(f.store, questions, [], new Map()).some(group => group.candidates.some(candidate => candidate.excerpt === '题干不在上传的页面里'))).toBe(true);
   });
 
-  it('still auto-files a cross on a same-page worksheet', async () => {
+  it('#216: a cross on a same-page worksheet is offered preselected; only an explicit pick files it', async () => {
     const f = await fixture();
     const paper = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 'one.jpg', bytes: await f.jpeg('#fff'), hints: { captureMode: 'single' } });
     const stem = fragment(f.uploads, paper.assetId, 'question', '1. 合成单页题干。', '1', null, 0);
@@ -141,8 +141,12 @@ describe('answer sheet joined to paper subparts', () => {
     await extractMaterial(f.store, { extract: async () => extraction(paper.assetId, [stem, mark], 1) }, paper.job.id, new AbortController().signal);
     const questions = f.store.listQuestions();
     expect(questions).toHaveLength(1);
-    expect(questions[0]!.itemId).toBeTruthy();
+    // #216: the cross no longer files by itself; the question waits, preselected, for the student.
+    expect(questions[0]!.itemId).toBeNull();
     expect(questions[0]!.teacherMarks.map(item => item.text)).toEqual(['×']);
-    expect(buildIntakeGroups(f.store, questions, [], new Map())).toEqual([]);
+    expect(questionIntakeVerdict(f.store, questions[0]!)).toEqual({ verdict: 'wrong', preselected: true });
+    expect(includeQuestions(f.store, [{ questionId: questions[0]!.id, revision: questions[0]!.revision }])).toEqual({ included: 1, skipped: 0 });
+    expect(f.store.getQuestion(questions[0]!.id)!.itemId).toBeTruthy();
+    expect(buildIntakeGroups(f.store, f.store.listQuestions(), [], new Map())).toEqual([]);
   });
 });

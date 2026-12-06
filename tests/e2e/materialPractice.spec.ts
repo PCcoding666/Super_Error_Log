@@ -27,9 +27,14 @@ test('material questions: capture -> include -> practice -> per-item result -> p
     await expect(page.getByText('照片已保存，可以先离开', { exact: true })).toBeVisible({ timeout: 30000 });
     await settled(g);
 
-    // Marked questions are included automatically; the unmarked one is included by the student.
-    expect((await g.snapshot()).error_item).toHaveLength(2);
+    // #216: nothing files itself any more; the student includes the two marked questions explicitly,
+    // then the unmarked one through its question page.
+    expect((await g.snapshot()).error_item).toHaveLength(0);
     await page.goto(g.base + '/s/materials');
+    await page.getByRole('checkbox', { name: /第 1 题/ }).check();
+    await page.getByRole('checkbox', { name: /第 2 题/ }).check();
+    await page.getByRole('button', { name: '收录勾选的题' }).click();
+    await expect.poll(async () => (await g.snapshot()).error_item!.length).toBe(2);
     await page.getByRole('link', { name: '第 3 题', exact: true }).click();
     await page.getByRole('button', { name: '收录到错题本', exact: true }).click();
     await expect.poll(async () => (await g.snapshot()).error_item!.length).toBe(3);
