@@ -133,7 +133,8 @@ function fastQuestion(value: unknown, seen: Set<string>): FastQuestion {
 }
 /** Pure structure validation of one fast page. Any rule failure rejects the whole page (non-retryable). */
 export function validateFastPage(value: unknown): FastPage {
-  const v = rec(value);
+  // qwen3.8-27b sometimes wraps the whole page in a one-element array (#218). Unwrap exactly that shape only.
+  const v = rec(Array.isArray(value) && value.length === 1 && value[0] !== null && typeof value[0] === 'object' && !Array.isArray(value[0]) ? value[0] : value);
   if (!Array.isArray(v.questions) || v.questions.length > 64) return fail();
   const p = v.page === undefined || v.page === null ? {} : rec(v.page);
   const page = { subject: nullableText(p.subject), title: nullableText(p.title), printedPage: positiveIntOrNull(p.printedPage), printedCode: nullableText(p.printedCode) };

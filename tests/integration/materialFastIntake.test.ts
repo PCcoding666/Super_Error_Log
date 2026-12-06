@@ -122,6 +122,17 @@ describe('fast intake call counts and progress', () => {
     expect(result.document).toEqual({ subject: '数学', title: 'Synthetic fast page', page: 1, printedCode: 'FAST-1', date: null });
   });
 
+  it('a page wrapped in a one-element array is accepted by the first call (#218)', async () => {
+    flag('1');
+    const f = await local((body, res) => { send(res, [fastPage()]); });
+    const keys: string[] = [];
+    const provider = createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: async (key, invoke) => { keys.push(key); return direct(key, invoke); } });
+    const result = await provider.extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(f.requests).toHaveLength(1);
+    expect(keys).toEqual(['material-v1:1:fast']);
+    expect(result.fragments.find(item => item.role === 'question')).toMatchObject({ number: '4', text: '计算 4×5', check: 'passed' });
+  });
+
   it('invalid first response then valid second: exactly two calls with keys fast and fast:2', async () => {
     flag('1');
     let calls = 0;
