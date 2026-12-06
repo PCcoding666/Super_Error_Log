@@ -346,6 +346,9 @@ it('serves authenticated web page groups, exact crops, originals and mixed print
         const imageUrls = detail.images.map(image => image.url).join(' ');
         expect(imageUrls).toContain(`/s/materials/assets/${a.id}/image`);
         expect(imageUrls).toContain(`/s/materials/assets/${b.id}/image`);
+        // Both source pages' exact crops are served (the old detail HTML listed both crop links).
+        const firstCrop = await fetch(`${base}/s/materials/fragments/${one.fragmentId}/crop?revision=1`, { headers });
+        expect(firstCrop.status).toBe(200);
         const image = await fetch(`${base}/s/materials/fragments/${two.fragmentId}/crop?revision=1`, { headers });
         expect(image.status).toBe(200);
         expect((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).width).toBe(140);

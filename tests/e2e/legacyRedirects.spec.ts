@@ -12,7 +12,8 @@ import { materialGateway, type MaterialGateway } from '../helpers/materialGatewa
 test.use({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
 test.setTimeout(120000);
 
-/** 登录并选学段，然后上传一张带批改叉的合成照片：第 1 题自动收录成错题。 */
+/** Log in, pick a stage, upload a synthetic photo with a teacher cross, then file the crossed question
+ *  with one explicit pick through the SPA intake API (since #222 nothing files itself). */
 async function enterWithFiledItem(page: Page, g: MaterialGateway): Promise<void> {
   await page.goto(g.base + '/s/');
   await page.getByLabel('12 位邀请码').fill(g.codes[0]!);
@@ -32,6 +33,18 @@ async function enterWithFiledItem(page: Page, g: MaterialGateway): Promise<void>
   });
   expect(uploaded.status()).toBe(200);
   await expect.poll(async () => (await g.snapshot()).material_job!.every(j => j.state === 'succeeded'), { timeout: 30000 }).toBe(true);
+  // Since #222 even the crossed question waits for an explicit pick: file it through the SPA intake API.
+  const assetId = (await g.snapshot()).material_asset![0]!.id;
+  const intake = await (await page.request.get(g.base + '/s/api/intake', { headers: { accept: 'application/json' } })).json() as { photos: Array<{ id: string; candidates: Array<{ id: string; verdict: string }> }> };
+  const wrong = intake.photos.find(photo => photo.id === assetId)?.candidates.find(candidate => candidate.verdict === 'wrong');
+  if (wrong) {
+    const selected = await page.request.post(g.base + `/s/api/intake/photos/${assetId}/select`, {
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'x-draft-namespace': session.draftNamespace },
+      data: { ids: [wrong.id] },
+    });
+    expect(selected.status()).toBe(200);
+    expect(await selected.json()).toMatchObject({ included: 1 });
+  }
 }
 
 test('我的邀请码页的返回回到单页应用设置页', async ({ page }) => {

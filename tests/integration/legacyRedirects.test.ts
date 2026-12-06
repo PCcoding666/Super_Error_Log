@@ -48,7 +48,8 @@ class Browser {
   }
 }
 
-/** 第 1 题有批改叉（自动收录，item_id 已建）；第 2 题全对（未收录）。 */
+/** Question 1 carries a teacher cross: since #222 nothing files itself, so the fixture files it with one
+ *  explicit pick through the SPA intake API (item_id created). Question 2 is all correct (left unfiled). */
 async function setup() {
   const g = await materialGateway({ pages: [{ parts: [
     { role: 'question', number: '1', text: '1. Solve x + 1 = 3' },
@@ -69,6 +70,14 @@ async function setup() {
   form.append('hints', '{}');
   expect((await browser.request('/s/materials/uploads', { method: 'POST', headers: { accept: 'application/json', 'x-upload-id': crypto.randomUUID() }, body: form })).status).toBe(200);
   await expect.poll(async () => (await g.snapshot()).material_job!.every(j => j.state === 'succeeded'), { timeout: 20000 }).toBe(true);
+  // Since #222 even the crossed question waits for an explicit pick: file exactly it through the SPA intake API.
+  const assetId = (await g.snapshot()).material_asset![0]!.id;
+  const intake = await (await browser.request('/s/api/intake', { headers: { accept: 'application/json' } })).json() as { photos: Array<{ id: string; candidates: Array<{ id: string; verdict: string }> }> };
+  const wrong = intake.photos.find(photo => photo.id === assetId)?.candidates.find(candidate => candidate.verdict === 'wrong');
+  expect(wrong).toBeTruthy();
+  const selected = await browser.json(`/s/api/intake/photos/${assetId}/select`, { ids: [wrong!.id] });
+  expect(selected.status).toBe(200);
+  expect(await selected.json()).toMatchObject({ included: 1 });
   const snapshot = await g.snapshot();
   // 哪道题已收录（建立了错题）走 JSON 接口反查：materialUrl 正是 /s/materials/questions/<questionId>。
   const notebook = await (await browser.request('/s/api/notebook', { headers: { accept: 'application/json' } })).json();
