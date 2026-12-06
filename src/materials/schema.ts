@@ -114,6 +114,17 @@ export function migrateMaterials(db: DatabaseSync): void {
       FOREIGN KEY(owner_id,asset_id) REFERENCES material_asset(owner_id,id)
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_material_job_request ON material_job(owner_id,request_id,kind,COALESCE(question_id,''),COALESCE(asset_id,''));
+    CREATE TABLE IF NOT EXISTS material_background_verify (
+      id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES material_workspace(owner_id),
+      asset_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision > 0),
+      state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','running','succeeded','failed','superseded')),
+      execution_json TEXT NOT NULL DEFAULT '{"stages":{},"retryRequestIds":[]}',
+      error TEXT, summary_json TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(owner_id,asset_id,revision),
+      FOREIGN KEY(owner_id,asset_id) REFERENCES material_asset(owner_id,id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_material_background_verify_state ON material_background_verify(owner_id,state);
     CREATE TABLE IF NOT EXISTS material_item_link (
       owner_id TEXT NOT NULL, question_id TEXT NOT NULL, item_id TEXT NOT NULL REFERENCES error_item(id),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(owner_id,question_id), UNIQUE(item_id),

@@ -13,6 +13,9 @@ import { MaterialProviderError, type MaterialSource } from './provider.js';
 
 /** Only the exact value `1` enables fast intake. Read per extract so a flag flip never strands a running job. */
 export function intakeFastModeEnabled(): boolean { return process.env.SEL_INTAKE_FAST_MODE === '1'; }
+/** Background verification lane (#215): only the exact value `1` enables it, and only while fast intake is on.
+ * Read per enqueue/run so a flag flip never strands a running job. Off = no rows, no scheduling. */
+export function intakeBackgroundVerifyEnabled(): boolean { return process.env.SEL_INTAKE_BACKGROUND_VERIFY === '1' && intakeFastModeEnabled(); }
 /** One call carries the whole page's transcription; it needs more output room than a region read. */
 export const FAST_MAX_TOKENS = 12_288;
 /** Models round an edge a hair past 0..1: clamp that much, reject anything further out. */
