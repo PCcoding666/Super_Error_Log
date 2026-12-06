@@ -40,6 +40,68 @@ export const FAST_SCHEMA = {
   warnings: ['string'],
 };
 
+/**
+ * Real JSON Schema for the fast page (#220), sent as `response_format: json_schema` with `strict: true` so the
+ * API enforces the structure FAST_SCHEMA only describes in prose. Strict mode needs every property in `required`
+ * and closed objects; "may be absent" is expressed as nullable types or arrays the model may leave empty, the
+ * shapes validateFastPage tolerates. Value rules (0..1 ranges, positive area, lengths, duplicates) stay with the
+ * validator and are deliberately not encoded here.
+ */
+const FAST_BOX_JSON_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['x', 'y', 'width', 'height'],
+  properties: { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' } },
+};
+/** A work/redMark box may be null: the validator falls back to the question box. */
+const FAST_OPTIONAL_BOX_JSON_SCHEMA = { ...FAST_BOX_JSON_SCHEMA, type: ['object', 'null'] };
+export const FAST_JSON_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['page', 'questions', 'warnings'],
+  properties: {
+    page: {
+      type: ['object', 'null'], additionalProperties: false, required: ['subject', 'title', 'printedPage', 'printedCode'],
+      properties: {
+        subject: { type: ['string', 'null'] }, title: { type: ['string', 'null'] },
+        printedPage: { type: ['integer', 'null'] }, printedCode: { type: ['string', 'null'] },
+      },
+    },
+    questions: {
+      type: 'array', items: {
+        type: 'object', additionalProperties: false,
+        required: ['number', 'continuesFromPrevious', 'box', 'text', 'figures', 'chapter', 'knowledgePoints', 'work', 'redMarks', 'printedAnswer'],
+        properties: {
+          number: { type: 'string' },
+          // null means false, exactly what boolOrFalse accepts.
+          continuesFromPrevious: { type: ['boolean', 'null'] },
+          box: FAST_BOX_JSON_SCHEMA,
+          text: { type: 'string' },
+          figures: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['box'], properties: { box: FAST_BOX_JSON_SCHEMA } } },
+          chapter: { type: ['string', 'null'] },
+          knowledgePoints: { type: 'array', items: { type: 'string' } },
+          work: {
+            type: 'array', items: {
+              type: 'object', additionalProperties: false, required: ['subpart', 'kind', 'text', 'box'],
+              properties: {
+                subpart: { type: ['string', 'null'] }, kind: { type: 'string', enum: ['answer', 'correction'] },
+                text: { type: 'string' }, box: FAST_OPTIONAL_BOX_JSON_SCHEMA,
+              },
+            },
+          },
+          redMarks: {
+            type: 'array', items: {
+              type: 'object', additionalProperties: false, required: ['subpart', 'kind', 'text', 'box'],
+              properties: {
+                subpart: { type: ['string', 'null'] }, kind: { type: 'string', enum: [...TEACHER_MARK_KINDS] },
+                text: { type: ['string', 'null'] }, box: FAST_OPTIONAL_BOX_JSON_SCHEMA,
+              },
+            },
+          },
+          printedAnswer: { type: ['string', 'null'] },
+        },
+      },
+    },
+    warnings: { type: 'array', items: { type: 'string' } },
+  },
+};
+
 export type FastWork = { subpart: string | null; kind: 'answer' | 'correction'; text: string; box: Box };
 export type FastRedMark = { subpart: string | null; kind: TeacherMarkKind; text: string | null; box: Box };
 export type FastQuestion = {

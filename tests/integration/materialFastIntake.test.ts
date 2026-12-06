@@ -15,6 +15,7 @@ import { MaterialUploads } from '../../src/materials/uploads.js';
 import { registerMaterialExtraction } from '../../src/materials/extraction.js';
 import { includeQuestions, questionIntakeVerdict, setQuestionIncluded, syncMaterialLearning } from '../../src/materials/learning.js';
 import { createMaterialProvider, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { FAST_JSON_SCHEMA } from '../../src/materials/fastExtract.js';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
@@ -50,7 +51,9 @@ function fastPage() {
     warnings: [],
   };
 }
-type Request = { model: string; messages: { role: string; content: string | { type: string; text?: string }[] }[]; max_tokens: number };
+type Request = { model: string; messages: { role: string; content: string | { type: string; text?: string }[] }[]; max_tokens: number; response_format?: { type: string; json_schema?: { name: string; strict: boolean; schema: unknown } } };
+/** The exact response_format the fast branch must send (#220). */
+const fastResponseFormat = { type: 'json_schema', json_schema: { name: 'fast_page', strict: true, schema: FAST_JSON_SCHEMA } };
 function context(body: Request): { operation: string; candidate?: { key: string } } {
   const content = body.messages.find(m => m.role === 'user')!.content as { type: string; text?: string }[];
   return JSON.parse(content.find(p => p.type === 'text')!.text!);
@@ -120,6 +123,49 @@ describe('fast intake call counts and progress', () => {
     expect(result.fragments.every(item => item.check === 'passed')).toBe(true);
     expect(result.fragments.find(item => item.role === 'teacher_mark')).toMatchObject({ text: '×', markKind: 'cross', number: '4' });
     expect(result.document).toEqual({ subject: '数学', title: 'Synthetic fast page', page: 1, printedCode: 'FAST-1', date: null });
+  });
+
+  it('the fast request body carries the strict json_schema format and the flow produces the same result (#220)', async () => {
+    flag('1');
+    const f = await local((body, res) => send(res, context(body).operation === 'fast' ? fastPage() : legacyResponse(body)));
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(f.requests).toHaveLength(1);
+    expect(f.requests[0]!.response_format).toEqual(fastResponseFormat);
+    expect(result.fragments.find(item => item.role === 'question')).toMatchObject({ number: '4', text: '计算 4×5', check: 'passed' });
+    expect(result.fragments.find(item => item.role === 'teacher_mark')).toMatchObject({ text: '×', markKind: 'cross', number: '4' });
+    expect(result.document).toEqual({ subject: '数学', title: 'Synthetic fast page', page: 1, printedCode: 'FAST-1', date: null });
+  });
+
+  it('the fast:2 structural retry carries the same json_schema format (#220)', async () => {
+    flag('1');
+    let calls = 0;
+    const f = await local((_body, res) => { calls++; send(res, calls === 1 ? { questions: 'not-an-array' } : fastPage()); });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(f.requests).toHaveLength(2);
+    for (const body of f.requests) expect(body.response_format).toEqual(fastResponseFormat);
+    expect(result.fragments.find(item => item.role === 'question')).toMatchObject({ number: '4', text: '计算 4×5', check: 'passed' });
+  });
+
+  it('legacy locate/read/verify requests keep json_object with the flag off (#220)', async () => {
+    flag('0');
+    const f = await local((body, res) => send(res, legacyResponse(body)));
+    await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(f.requests.map(body => context(body).operation)).toEqual(['locate', 'read', 'verify']);
+    for (const body of f.requests) expect(body.response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('a multi-page set with the flag on keeps json_object on every request (#220)', async () => {
+    flag('1');
+    const f = await local((body, res) => {
+      if (context(body).operation === 'locate-set') { send(res, { pages: [{ assetId: source.assetId, document, candidates: [candidate], warnings: [] }] }); return; }
+      send(res, legacyResponse(body));
+    });
+    await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({
+      assetId: source.assetId, revision: 1, bytes: await image(), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2 },
+      pages: [{ assetId: 'paper', pageIndex: 1, pageKind: 'paper', bytes: await image() }, { assetId: source.assetId, pageIndex: 2, pageKind: null, bytes: await image() }],
+    }, new AbortController().signal);
+    expect(f.requests.map(body => context(body).operation)).toEqual(['locate-set', 'read', 'verify']);
+    for (const body of f.requests) expect(body.response_format).toEqual({ type: 'json_object' });
   });
 
   it('a page wrapped in a one-element array is accepted by the first call (#218)', async () => {
