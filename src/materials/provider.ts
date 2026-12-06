@@ -1,13 +1,13 @@
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
-import { ChatClient, MAX_INPUT_TOKEN_RESERVATION, assertEndpoint, checkStageResult, reserveImageTokens, type ChatOptions, type Message, type ModelStage, type StageResult, type StageRun } from '../ai/chatClient.js';
+import { ChatClient, MAX_INPUT_TOKEN_RESERVATION, assertEndpoint, checkStageResult, reserveImageTokens, type ChatOptions, type ChatResponseFormat, type Message, type ModelStage, type StageResult, type StageRun } from '../ai/chatClient.js';
 import { AiError } from '../ai/errors.js';
 import { cropPhoto, normalizePhoto, validateBox, type Box } from '../media/images.js';
 import { canonicalMarkText, markDecidesOutcome, TEACHER_MARK_KINDS } from './markText.js';
 import { assignUniqueSideDiagramNumbers, mergeOptionOnlyFragments } from './regionPolicy.js';
 import { unsupportedSubject } from './subjects.js';
-import { FAST_INSTRUCTION, FAST_MAX_TOKENS, FAST_SCHEMA, intakeFastModeEnabled, mapFastPage, mockFastPage, validateFastPage, type FastPage } from './fastExtract.js';
+import { FAST_INSTRUCTION, FAST_JSON_SCHEMA, FAST_MAX_TOKENS, FAST_SCHEMA, intakeFastModeEnabled, mapFastPage, mockFastPage, validateFastPage, type FastPage } from './fastExtract.js';
 import type { CaptureHints, CapturePageKind, DocumentClues, Extraction, Fragment, MaterialRole, Grade, ReferenceAnswer } from './contracts.js';
 
 /** One saved page of a multi-page submission. Coordinates in the model output stay on the current page. */
@@ -467,10 +467,10 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
       const runs: Extraction['runs'] = [];
       const promptVersion = multi ? MULTI_PAGE_REVISION : PROMPT_REVISION;
       const submission = multi ? { captureMode: 'multi' as const, pageIndex: input.hints.pageIndex ?? null, pageCount: input.hints.pageCount ?? null, pageKind: input.hints.pageKind ?? null, instruction: MULTI_PAGE_READ_NOTE } : undefined;
-      const invoke = async <T>(stage: ModelStage, key: string, operation: string, payload: Record<string, unknown>, images: Buffer[], validate: (value: unknown) => T, labels?: string[], echo: MaterialSource = source, timeoutMs?: number, maxTokens?: number): Promise<T> => {
+      const invoke = async <T>(stage: ModelStage, key: string, operation: string, payload: Record<string, unknown>, images: Buffer[], validate: (value: unknown) => T, labels?: string[], echo: MaterialSource = source, timeoutMs?: number, maxTokens?: number, responseFormat?: ChatResponseFormat): Promise<T> => {
         const result = await binding.request<StageResult<T>>(`${VERSION}:${source.revision}:${key}`, async (requestSignal, beforeRequest) => {
           const combined = AbortSignal.any([signal, requestSignal]); combined.throwIfAborted();
-          const client = new ChatClient({ ...options.chat!, ...(timeoutMs ? { timeoutMs } : {}), ...(maxTokens ? { maxTokens } : {}), bailianOnly: options.mode === 'bailian' || options.chat!.bailianOnly, signal: combined, beforeRequest: requestHook(options, beforeRequest) });
+          const client = new ChatClient({ ...options.chat!, ...(timeoutMs ? { timeoutMs } : {}), ...(maxTokens ? { maxTokens } : {}), ...(responseFormat ? { responseFormat } : {}), bailianOnly: options.mode === 'bailian' || options.chat!.bailianOnly, signal: combined, beforeRequest: requestHook(options, beforeRequest) });
           const content: { type: string; text?: string; image_url?: { url: string } }[] = [{ type: 'text', text: JSON.stringify({ operation, source: echo, ...payload }) }];
           images.forEach((item, index) => {
             const label = labels?.[index];
@@ -585,6 +585,8 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
           // One call returns the whole page; a structure failure gets exactly one more call, then the
           // extract fails non-retryably with nothing published or persisted (#209).
           const payload = { hints: input.hints, instruction: FAST_INSTRUCTION, schema: FAST_SCHEMA };
+          // #220: only this stage constrains the answer with a real JSON Schema; every other stage keeps json_object.
+          const fastFormat: ChatResponseFormat = { type: 'json_schema', json_schema: { name: 'fast_page', strict: true, schema: FAST_JSON_SCHEMA } };
           // The whole boundary check runs inside the call, so a page the mapper or validateMaterialExtraction would
           // reject is an invalid_output of that call: it is not checkpointed as succeeded and it gets the fast:2 sample.
           const fastExtraction = (fastPage: FastPage): Extraction => {
@@ -597,13 +599,13 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
           const checked = (value: unknown): FastPage => { const fastPage = validateFastPage(value); fastExtraction(fastPage); return fastPage; };
           let page: FastPage;
           try {
-            page = await invoke('material_fast', 'fast', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS);
+            page = await invoke('material_fast', 'fast', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS, fastFormat);
           } catch (error) {
             if (signal.aborted) throw error;
             const classified = classify(error);
             // Timeouts and rate limits keep the job-level retry; only a structure rejection is retried here.
             if (classified.code !== 'invalid_output' || classified.retryable) throw error;
-            page = await invoke('material_fast', 'fast:2', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS);
+            page = await invoke('material_fast', 'fast:2', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS, fastFormat);
           }
           const extraction = fastExtraction(page);
           signal.throwIfAborted();
