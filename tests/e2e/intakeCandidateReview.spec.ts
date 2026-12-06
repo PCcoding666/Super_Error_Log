@@ -81,6 +81,13 @@ test('students can select one source page and review an unsaved candidate withou
     const pageA = page.locator('section.intake-photo', { hasText: 'PAGE-A-ONE' });
     const pageB = page.locator('section.intake-photo', { hasText: 'PAGE-B-ONE' });
     const saved = page.locator('section.intake-photo', { hasText: 'PAGE-C-AUTO' });
+    // #216: page C's cross no longer files itself — it is offered, preselected. File it explicitly
+    // so the rest of this test still exercises the filed-row presentation.
+    await expect(saved.getByTestId('pick-candidate')).toHaveCount(1, { timeout: 20_000 });
+    await expect(saved.getByTestId('pick-checkbox')).toBeChecked();
+    await saved.getByTestId('pick-submit').click();
+    await expect(saved.getByTestId('intake-question')).toHaveCount(1, { timeout: 20_000 });
+    selectPosts.length = 0;
     await expect(pageA.getByTestId('pick-candidate')).toHaveCount(2);
     await expect(pageB.getByTestId('pick-candidate')).toHaveCount(4);
     await expect(saved.getByTestId('pick-page')).toHaveCount(0);

@@ -1,4 +1,4 @@
-/** P0-4 / P0-5: relaxed automatic inclusion, the batch "not yet included" list, and other subjects. Synthetic data only. */
+/** P0-4 / P0-5, updated for #216: explicit inclusion only (no automatic filing), the batch "not yet included" list, and other subjects. Synthetic data only. */
 import { describe, expect, it, vi } from 'vitest';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
@@ -59,38 +59,44 @@ describe('teacher marks that mean "not full marks"', () => {
   });
 });
 
-describe('automatic inclusion and the batch list', () => {
-  it('includes half ticks, circles, "-6" and a bare score below the printed full marks; keeps uncertain marks out', () => {
+describe('explicit inclusion and the batch list (#216)', () => {
+  it('offers half ticks, circles, "-6" and a bare score below the printed full marks; nothing files itself', () => {
     const f = fixture();
     const auto = ['√/', '○', '-6', '3/5'].map(m => f.question('求 x 的值。', [m]));
     const bare = f.question('20.（8分）解方程。', ['5']);
     const full = f.question('20.（8分）解方程。', ['8']);
     const unsure = f.question('求 y。', ['-6'], { uncertainties: ['blurry'] });
     const plain = f.question('求 z。');
-    for (const id of [...auto, bare]) expect(f.store.getQuestion(id)!.itemId, id).toBeTruthy();
-    for (const id of [full, unsure, plain]) expect(f.store.getQuestion(id)!.itemId, id).toBeNull();
+    // #216: the old automatic filing is gone — every readable question waits for an explicit pick.
+    for (const id of [...auto, bare, full, unsure, plain]) expect(f.store.getQuestion(id)!.itemId, id).toBeNull();
     const groups = notYetIncluded(f.store).filter(g => g.assetId === f.asset);
     expect(groups).toHaveLength(1);
-    expect(groups[0]!.questions.map(q => q.id).sort()).toEqual([full, unsure, plain].sort());
+    expect(groups[0]!.questions.map(q => q.id).sort()).toEqual([...auto, bare, full, unsure, plain].sort());
+    expect(materialIntakeSummary(f.store)).toEqual({ pending: 8, failed: 0, processing: 0 });
+    // Only what the student picks is filed.
+    expect(includeQuestions(f.store, [...auto, bare].map(id => ({ questionId: id, revision: f.store.getQuestion(id)!.revision })))).toEqual({ included: 5, skipped: 0 });
+    for (const id of [...auto, bare]) expect(f.store.getQuestion(id)!.itemId, id).toBeTruthy();
     expect(materialIntakeSummary(f.store)).toEqual({ pending: 3, failed: 0, processing: 0 });
   });
-  it('includes「× 漏了 x≤5」by itself and stops offering questions the teacher ticked', () => {
+  it('offers「× 漏了 x≤5」and teacher-ticked questions alike; only an explicit pick files', () => {
     const f = fixture();
     const before = materialIntakeSummary(f.store).pending;
     const commented = f.question('4. 解不等式组。', ['× 漏了 x≤5']);
     const ticked = f.question('5. 计算 sin30°+cos60°。', ['√']);
     const unsureTick = f.question('6. 求 y。', ['√'], { uncertainties: ['blurry'] });
     const plain = f.question('7. 求 z。');
-    expect(f.store.getQuestion(commented)!.itemId).toBeTruthy();
-    expect(f.store.getQuestion(ticked)!.itemId).toBeNull();
+    // #216: neither the cross nor the tick files anything by itself any more.
+    for (const id of [commented, ticked, unsureTick, plain]) expect(f.store.getQuestion(id)!.itemId, id).toBeNull();
     expect(markedRight(f.store.getQuestion(ticked)!)).toBe(true);
     expect(markedRight(f.store.getQuestion(unsureTick)!)).toBe(false);
     expect(markedRight(f.store.getQuestion(plain)!)).toBe(false);
+    // #216: ticked (right) questions are offered too instead of being hidden from the batch list.
     const groups = notYetIncluded(f.store).filter(g => g.assetId === f.asset);
-    expect(groups.flatMap(g => g.questions.map(q => q.id)).sort()).toEqual([unsureTick, plain].sort());
-    expect(materialIntakeSummary(f.store).pending - before).toBe(2);
+    expect(groups.flatMap(g => g.questions.map(q => q.id)).sort()).toEqual([commented, ticked, unsureTick, plain].sort());
+    expect(materialIntakeSummary(f.store).pending - before).toBe(4);
     // A ticked question can still be included by hand.
     expect(includeQuestions(f.store, [{ questionId: ticked, revision: f.store.getQuestion(ticked)!.revision }])).toEqual({ included: 1, skipped: 0 });
+    expect(f.store.getQuestion(ticked)!.itemId).toBeTruthy();
   });
   it('lists questions by paper and printed number (2 before 10), then photo; unnumbered last', () => {
     const f = fixture();
@@ -141,8 +147,10 @@ describe('automatic inclusion and the batch list', () => {
     const keep = f.question('KEEP-CANDIDATE 求 a。');
     const drop = f.question('DROP-CANDIDATE 求 b。');
     const filed = f.question('FILED 求 c。', ['×']);
-    expect(f.store.getQuestion(filed)!.itemId).toBeTruthy();
     const rev = (id: string) => f.store.getQuestion(id)!.revision;
+    // #216: the cross no longer files by itself; file it explicitly so the exclusion rules below still apply.
+    expect(includeQuestions(f.store, [{ questionId: filed, revision: rev(filed) }])).toEqual({ included: 1, skipped: 0 });
+    expect(f.store.getQuestion(filed)!.itemId).toBeTruthy();
     const before = (f.db.prepare('SELECT count(*) n FROM error_item').get() as { n: number }).n;
     expect(excludeQuestions(f.store, [
       { questionId: drop, revision: rev(drop) },

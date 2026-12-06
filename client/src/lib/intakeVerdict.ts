@@ -13,9 +13,9 @@ export function isFocusVerdict(verdict: IntakeVerdict | null): boolean {
   return verdict === 'wrong' || verdict === 'partial';
 }
 
-/** Right answers stay visible and are not offered for the notebook. */
-export function canAddCandidate(verdict: IntakeVerdict | null): boolean {
-  return verdict !== 'right';
+/** #216: every question is offered until it is filed — wrong, right or undecided. The student decides. */
+export function canAddCandidate(_verdict: IntakeVerdict | null): boolean {
+  return true;
 }
 
 /** In-progress copy only. A finished row stays blank; a verdict is not written onto the row. */
@@ -26,9 +26,11 @@ export function processLabel(status: string | undefined): string | null {
 }
 
 /** A same-page worksheet. A card that has joined marks uses `groupNote` instead. */
-export function pageNote(hasProgress: boolean, hasFocus: boolean): string {
+export function pageNote(hasProgress: boolean, hasFocus: boolean, hasRight = false): string {
   if (hasFocus) return '做错的题排在前面，勾上就能加入错题本。';
   if (hasProgress) return '可以先看图勾出做错的题，整理完成后加入错题本。';
+  // #216: a page whose rows the teacher ticked is not a page without marks.
+  if (hasRight) return '老师判为对的题也能勾上加入错题本。';
   return '这页没有批改痕迹，勾出做错的题';
 }
 
@@ -76,11 +78,30 @@ export function focusScrollPlan(ids: readonly string[], seen: ReadonlySet<string
   return { target: remember.find(id => !seen.has(id)) ?? null, remember };
 }
 
-/** Honor a server preselection until the student toggles that row. Right rows are never preselected onto the add path. */
+/** Honor a server preselection until the student toggles that row. Right rows are offered but never preselected. */
 export function shouldPreselect(
   candidate: { id?: string; verdict?: unknown; preselected?: unknown; submitted?: boolean },
   touched: boolean,
 ): boolean {
   if (touched || candidate.submitted === true || candidate.preselected !== true) return false;
-  return canAddCandidate(readVerdict(candidate.verdict));
+  return readVerdict(candidate.verdict) !== 'right';
+}
+
+export interface VerdictGroups<T> {
+  /** Recognised as wrong: verdict wrong or partial, in printed order. */
+  wrong: OrderedCandidate<T>[];
+  /** Everything else: right, confirm or no verdict, in printed order. */
+  other: OrderedCandidate<T>[];
+}
+
+/** #216: split the offered rows into 「识别为错题」 and 「其他题」, keeping printed order inside each group. */
+export function verdictGroups<T extends { id: string; verdict?: unknown }>(candidates: readonly T[]): VerdictGroups<T> {
+  const ordered = orderCandidates(candidates);
+  return { wrong: ordered.filter(row => row.focus), other: ordered.filter(row => !row.focus) };
+}
+
+/** Headings and the divider only appear once the page has a decided verdict (wrong/partial/right).
+ * While nothing is decided yet — an in-progress photo or an unmarked page — the flat list stays as it was. */
+export function showsVerdictGroups<T>(groups: VerdictGroups<T>): boolean {
+  return groups.wrong.length > 0 || groups.other.some(row => row.verdict === 'right');
 }

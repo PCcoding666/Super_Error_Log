@@ -13,6 +13,9 @@ import { MaterialProviderError, type MaterialSource } from './provider.js';
 
 /** Only the exact value `1` enables fast intake. Read per extract so a flag flip never strands a running job. */
 export function intakeFastModeEnabled(): boolean { return process.env.SEL_INTAKE_FAST_MODE === '1'; }
+/** Background verification lane (#215): only the exact value `1` enables it, and only while fast intake is on.
+ * Read per enqueue/run so a flag flip never strands a running job. Off = no rows, no scheduling. */
+export function intakeBackgroundVerifyEnabled(): boolean { return process.env.SEL_INTAKE_BACKGROUND_VERIFY === '1' && intakeFastModeEnabled(); }
 /** One call carries the whole page's transcription; it needs more output room than a region read. */
 export const FAST_MAX_TOKENS = 12_288;
 /** Models round an edge a hair past 0..1: clamp that much, reject anything further out. */
@@ -133,7 +136,8 @@ function fastQuestion(value: unknown, seen: Set<string>): FastQuestion {
 }
 /** Pure structure validation of one fast page. Any rule failure rejects the whole page (non-retryable). */
 export function validateFastPage(value: unknown): FastPage {
-  const v = rec(value);
+  // qwen3.8-27b sometimes wraps the whole page in a one-element array (#218). Unwrap exactly that shape only.
+  const v = rec(Array.isArray(value) && value.length === 1 && value[0] !== null && typeof value[0] === 'object' && !Array.isArray(value[0]) ? value[0] : value);
   if (!Array.isArray(v.questions) || v.questions.length > 64) return fail();
   const p = v.page === undefined || v.page === null ? {} : rec(v.page);
   const page = { subject: nullableText(p.subject), title: nullableText(p.title), printedPage: positiveIntOrNull(p.printedPage), printedCode: nullableText(p.printedCode) };
