@@ -619,7 +619,7 @@ export function IntakePage(): ReactNode {
           <IonItemOptions side="end"><IonItemOption color="danger" data-testid="question-swipe-delete" onClick={() => beginQuestionDelete(question.id)}>删除</IonItemOption></IonItemOptions>
         </IonItemSliding>)}
         {photo.candidates.length ? <>
-          <IonItem lines="full" className="intake-note"><IonLabel className="ion-text-wrap"><p data-testid="intake-page-note">{pageNote(!!photo.progress, hasFocus)}</p></IonLabel></IonItem>
+          <IonItem lines="full" className="intake-note"><IonLabel className="ion-text-wrap"><p data-testid="intake-page-note">{pageNote(!!photo.progress, hasFocus, photo.candidates.some(candidate => readVerdict(candidate.verdict) === 'right'))}</p></IonLabel></IonItem>
           <div className="intake-candidates">
             {renderCandidateGroups(photo.candidates, () => photo.id, () => photo)}
           </div>

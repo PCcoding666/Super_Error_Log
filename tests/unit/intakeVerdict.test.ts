@@ -109,6 +109,10 @@ describe('intake verdict presentation', () => {
     expect(pageNote(false, false)).toContain('勾出做错的题');
     expect(pageNote(true, false)).toContain('勾出做错的题');
     expect(pageNote(false, true)).toContain('排在前面');
+    // #216 review: an all-ticked page is not described as having no marks.
+    expect(pageNote(false, false, true)).toBe('老师判为对的题也能勾上加入错题本。');
+    expect(pageNote(false, false, true)).not.toContain('没有批改痕迹');
+    expect(pageNote(false, true, true)).toContain('排在前面');
     expect(processLabel('preliminary')).toBe('可以先看图勾选');
     expect(processLabel('verifying')).toBe('还在整理，可以先勾选');
     expect(processLabel('needs_review')).toBeNull();

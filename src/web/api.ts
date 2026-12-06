@@ -512,7 +512,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       // #216: recognised-wrong rows wait for an explicit pick; the photo line must not pretend they are filed.
       const focusCount = candidates.filter(candidate => candidate.verdict === 'wrong' || candidate.verdict === 'partial').length;
       const statusText = state === 'located' ? '已找到题目 · 可以先勾选' : state === 'enriching' ? '正在识别和校验 · 可以先勾选' : state === 'finding' ? 'AI 正在找题' : state === 'failed' ? '没整理成功' : state === 'unsupported' ? `${other}：${UNSUPPORTED_SUBJECT_MESSAGE}`
-        : state === 'needsPick' ? (focusCount ? '勾选后点「加入」才会进错题本' : '没有批改痕迹 · 勾出做错的题') : questions.length ? `找到 ${questions.length} 道${correct ? ` · ${correct} 道打了 √` : ''}` : correct ? `${correct} 道都打了 √，没有错题` : '没有新增错题';
+        : state === 'needsPick' ? (focusCount ? '勾选后点「加入」才会进错题本' : correct ? `${correct} 道打了 √ · 想加入的题勾上` : '没有批改痕迹 · 勾出做错的题') : questions.length ? `找到 ${questions.length} 道${correct ? ` · ${correct} 道打了 √` : ''}` : correct ? `${correct} 道都打了 √，没有错题` : '没有新增错题';
       return {
         id: asset.id, number: span - offset - index, takenAt: asset.created_at.includes('T') ? asset.created_at : asset.created_at.replace(' ', 'T') + 'Z',
         thumb: assetImageUrl(asset.id, asset.content_hash, 'thumb'), full: assetImageUrl(asset.id, null, null), state, statusText, questions, candidates, ...(preview ? { progress: photoProgress(preview) } : {}),

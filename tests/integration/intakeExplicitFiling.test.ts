@@ -172,3 +172,33 @@ it('an item filed before #216 (no inclusion row) stays filed, listed and removab
   expect(excludeQuestions(store, [{ questionId: question, revision: store.getQuestion(question)!.revision }])).toEqual({ excluded: [], skipped: [question] });
   expect(questionIncluded(store, question)).toBe(true);
 });
+
+it('an all-ticked page says how many are ticked, never "no marks" (#216 review)', async () => {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys=ON'); db.exec(SCHEMA_SQL); migrateMaterials(db);
+  db.exec("INSERT INTO student_profile(id,nickname,created_at) VALUES ('a','Synthetic','2026-11-21')");
+  cleanups.push(() => db.close());
+  const store = new MaterialStore(db, 'a');
+  const rt = await runtime(store);
+  const base = await apiBase(store, rt);
+  const bytes = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#fff' } }).png().toBuffer();
+  const saved = await rt.uploads.save({ captureId: store.createCapture(randomUUID()).id, uploadId: randomUUID(), filename: 'synthetic.png', bytes, hints: {} });
+  const source = rt.uploads.source(saved.assetId);
+  const revision = (db.prepare('SELECT revision FROM material_asset WHERE id=?').get(saved.assetId) as { revision: number }).revision;
+  const fragments = [
+    piece(saved.assetId, source.sourceHash, 'question', 'TICKED-A 计算 4+4。', '1'),
+    piece(saved.assetId, source.sourceHash, 'teacher_mark', '√', '1'),
+    piece(saved.assetId, source.sourceHash, 'question', 'TICKED-B 计算 5+5。', '2'),
+    piece(saved.assetId, source.sourceHash, 'teacher_mark', '√', '2'),
+  ];
+  const extraction: Extraction = { assetId: saved.assetId, revision, document: { title: 'Synthetic worksheet', subject: '数学', date: null, printedCode: null, page: 1 }, fragments, warnings: [], runs: [] };
+  const boundary: MaterialProvider = { extract: async (_input, signal) => { signal.throwIfAborted(); return extraction; } };
+  rt.jobs.register('extract', (id, signal) => extractMaterial(store, boundary, id, signal, undefined, rt.jobs));
+  await rt.jobs.resume();
+  await expect.poll(() => (db.prepare('SELECT state FROM material_job WHERE id=?').get(saved.job.id) as { state: string }).state, { timeout: 5_000 }).toBe('succeeded');
+  const response = await fetch(`${base}/s/api/intake`, { headers: { accept: 'application/json' } });
+  const photo = ((await response.json()) as Intake).photos.find(item => item.id === saved.assetId)!;
+  expect(photo.candidates.map(candidate => candidate.verdict)).toEqual(['right', 'right']);
+  expect(photo.statusText).toBe('2 道打了 √ · 想加入的题勾上');
+  expect(photo.statusText).not.toContain('没有批改痕迹');
+});
