@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import { JUNIOR_CATALOG } from './juniorCatalog.js';
+import { matchPepChapter } from './pepTextbook.js';
 import { isStage, STAGE_REQUIRED_MESSAGE } from './stages.js';
 
 export { STAGE_REQUIRED_MESSAGE, STAGES, isStage, stageChoices, type Stage } from './stages.js';
@@ -24,6 +25,9 @@ export function chapterOf(subject: string, chapter: string | null, tags: string[
     const text = (chapter ?? '').trim();
     return text ? text.slice(0, 100) : '未分类';
   }
+  // A 人教版 textbook chapter written by fast intake (#209) is already a textbook category: shown as is.
+  const textbook = chapter ? matchPepChapter(subject, chapter) : null;
+  if (textbook && textbook.title === chapter?.trim()) return textbook.title;
   const topics = JUNIOR_CATALOG.find(entry => entry.name === subject)?.topics ?? [];
   const label = (key: string, name: string): string => {
     const parent = PARENT[key];
