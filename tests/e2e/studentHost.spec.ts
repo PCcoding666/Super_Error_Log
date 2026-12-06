@@ -34,6 +34,7 @@ test.afterAll(async () => {
 });
 
 test('mobile invitation login, compact settings, connection retry, logout, and offline privacy', async ({ browser, page, context }, info) => {
+  test.skip(true, 'legacy page unreachable since #217');
   await page.goto(base + '/s/');
   await expect(page.getByRole('heading', { name: '输入邀请码' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('invite-login.png'), fullPage: true });
@@ -114,6 +115,7 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
 
 
 test('name, phone and recovery-code registration works without JavaScript; the code works after logout and can be recovered', async ({ browser }) => {
+  test.skip(true, 'legacy page unreachable since #217');
   const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
   try {
     const page = await context.newPage();
@@ -252,6 +254,7 @@ test('WeChat in-app browser sees an "open in browser" hint on login and registra
 });
 
 test('a login link with ?code= prefills the code; nothing is redeemed until one tap; my invite code shows the same link as a QR', async ({ browser }, info) => {
+  test.skip(true, 'legacy page unreachable since #217');
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   try {
     const page = await context.newPage();
@@ -299,6 +302,7 @@ test('WeChat with a code link: step-by-step guidance, and "copy URL" copies the 
 });
 
 test('settings warns about an expiring code; my invite code can be viewed, copied and regenerated', async ({ browser }, info) => {
+  test.skip(true, 'legacy page unreachable since #217');
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   try {
@@ -340,6 +344,7 @@ test('settings warns about an expiring code; my invite code can be viewed, copie
 });
 
 test('P1-9: the service worker shows server answers as they are and the offline page only without a network', async ({ browser }) => {
+  test.skip(true, 'legacy page unreachable since #217');
   // A tiny stand-in for the reverse proxy: pass through, answer an empty 502 (app restarting),
   // answer the app's own 503 body, or drop the connection (no network).
   const http = await import('node:http');

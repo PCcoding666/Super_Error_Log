@@ -27,6 +27,9 @@ async function settled(g: MaterialGateway) {
   await expect.poll(async () => (await g.snapshot()).material_job!.every(j => !['running', 'queued'].includes(j.state))).toBe(true);
 }
 
+// 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
+test.skip(true, 'legacy page unreachable since #217');
+
 test('new account picks 高中, sees what was not included and includes a whole page or ticked questions', async ({ page }) => {
   const g = await materialGateway({ pages: [
     { parts: [

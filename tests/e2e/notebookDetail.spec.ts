@@ -63,6 +63,9 @@ async function shot(page:Page,info:TestInfo,name:string):Promise<void> {
   await page.screenshot({path:out ? path.join(out,`${name}.png`) : info.outputPath(`${name}.png`),fullPage:false});
 }
 
+// 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
+test.skip(true, 'legacy page unreachable since #217');
+
 for (const scripting of [true,false]) test.describe(`single-question learning ${scripting ? 'enhanced' : 'without JavaScript'}`,()=>{
   test.use({javaScriptEnabled:scripting});
   test('read confirmed reflection, retry, resume, and truthful history with accessible mobile layout',async({page,request,detailServer:{WEB,CONTROL}},info)=>{

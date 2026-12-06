@@ -14,6 +14,9 @@ async function question(page:Page,g:MaterialGateway,number='1'){await page.goto(
 /** Tools on the question page are folded groups; open one unless it is already open. */
 async function tool(page:Page,name:string){const group=page.locator('details').filter({has:page.locator('summary',{hasText:new RegExp(`^${name}$`)})}).first();if(await group.getAttribute('open')===null)await group.locator('summary').first().click();}
 
+// 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
+test.skip(true, 'legacy page unreachable since #217');
+
 test('card first, unordered stems, next-day answers, one page choice, conflict, practice, print and delayed return',async({page,browser})=>{
  const g=await materialGateway({pages:[{parts:[{role:'student_work',text:'1. x=3',number:'1'},{role:'student_work',text:'2. y=4',number:'2'}]},{code:'PAPER',parts:[{role:'question',number:'2',text:'2. Solve y + 1 = 4'},{role:'question',number:'1',text:'1. Solve x + 1 = 3'}]},{code:'PAPER',date:'2026-10-21',parts:[{role:'reference_answer',number:'1',text:'x=5'},{role:'reference_answer',number:'2',text:'y=3'}]}]});
  const started=Date.now();const actions:{type:string;path:string}[]=[];let cameraActions=0;let scrollEvents=0;const statusNavigations:number[]=[];

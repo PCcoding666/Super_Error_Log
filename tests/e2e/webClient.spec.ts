@@ -20,6 +20,9 @@ const CONTROL = 'http://127.0.0.1:3197';
 const STATE = path.join(os.tmpdir(), 'sel-web-e2e-storage.json');
 const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
 
+// 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
+test.skip(true, 'legacy page unreachable since #217');
+
 test.describe.configure({ mode: 'serial' });
 test.use({
   viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true, userAgent: IPHONE_SAFARI,

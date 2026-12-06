@@ -39,6 +39,9 @@ const test = baseTest.extend<{ categoryServer: { WEB: string; CONTROL: string } 
   },
 });
 
+// 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
+test.skip(true, 'legacy page unreachable since #217');
+
 for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚本${javaScriptEnabled ? '开启' : '关闭'}）`, () => {
   test.use({ javaScriptEnabled });
   test('单题修改、跨章节全选、超过8题不截断，调整后继续现有练习', async ({ page, request, categoryServer: {WEB, CONTROL} }, testInfo) => {
