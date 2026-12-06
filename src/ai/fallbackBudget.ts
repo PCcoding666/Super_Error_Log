@@ -152,7 +152,8 @@ function reserve(context: FallbackContext, limits: FallbackLimits): Reservation 
   const id = crypto.randomUUID();
   const dir = fallbackLedgerDir();
   const background = context.background === true;
-  const operation = `${context.operation}${background ? BACKGROUND_OPERATION_SUFFIX : ''}`.slice(0, 60);
+  // Truncate the name before adding the lane suffix, so a long operation can never lose it.
+  const operation = background ? `${context.operation.slice(0, 60 - BACKGROUND_OPERATION_SUFFIX.length)}${BACKGROUND_OPERATION_SUFFIX}` : context.operation.slice(0, 60);
   if (!dir && process.env.SEL_STUDENT_WORKER === '1') {
     // 学生 worker 必须用全机共享的账本；拿不到就不花钱（fail closed），并留下可告警的记录。
     logEvent('sel_ai_fallback_blocked', context, null, limits, 'ledger_dir_missing');

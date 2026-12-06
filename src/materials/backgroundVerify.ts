@@ -82,6 +82,8 @@ export function applyBackgroundCorrections(store: MaterialStore, assetId: string
       if (matches.length !== 1) { summary.skipped += 1; continue; }
       const verified = matches[0]!;
       if (verified.check !== 'passed' || verified.uncertainties.length > 0) { summary.skipped += 1; continue; }
+      // A blank read can still verify as passed when the model omits coverage/textMatches: never blank a stem.
+      if (!verified.text.trim()) { summary.skipped += 1; continue; }
       if (normalizedStem(verified.text) === normalizedStem(fastQuestion.text)) { summary.skipped += 1; continue; }
       const current = latestFragment(store, fastQuestion.fragmentId);
       if (!current || current.text !== fastQuestion.text) { summary.skipped += 1; continue; }
@@ -195,6 +197,8 @@ export class BackgroundVerify {
       return work.finally(() => { if (this.active === work) this.active = null; });
     });
     if (queued === 'queued') this.runningId = row.id;
+    // The scheduler is paused (admission/RSS): try again on our own clock instead of waiting for the watchdog.
+    else if (queued === 'stopped') this.scheduleRetry(this.gateRetryDelayMs);
   }
 
   private scheduleRetry(delayMs: number): void {
@@ -321,5 +325,8 @@ export class BackgroundVerify {
 /** Stage key prefix helper shared with the extract trigger. */
 export function fastStageSucceeded(execution: MaterialExecution, revision: number): boolean {
   const prefix = `${MATERIAL_VERSION}:${revision}`;
+  // A retry after the fast flag was turned off reruns the legacy flow on the same revision and overwrites the
+  // stored result, while the old fast checkpoint stays: a succeeded locate means the persisted result is legacy.
+  if (execution.stages[`${prefix}:locate`]?.state === 'succeeded') return false;
   return execution.stages[`${prefix}:fast`]?.state === 'succeeded' || execution.stages[`${prefix}:fast:2`]?.state === 'succeeded';
 }

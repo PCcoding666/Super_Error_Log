@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { MaterialStore } from '../../src/materials/store.js';
-import { applyBackgroundCorrections } from '../../src/materials/backgroundVerify.js';
+import { applyBackgroundCorrections, fastStageSucceeded } from '../../src/materials/backgroundVerify.js';
 import { syncMaterialLearning, setQuestionIncluded } from '../../src/materials/learning.js';
 import { readQuestion } from '../../src/materials/queries.js';
 import { insightState } from '../../src/v2/insightService.js';
@@ -97,6 +97,21 @@ describe('background verification merge rule', () => {
     const summary = applyBackgroundCorrections(f.store, f.asset, 1, f.legacy([f.legacyFragment({ uncertainties: ['missing_diagram'] })]));
     expect(summary).toMatchObject({ corrected: 0, skipped: 1 });
     expect(stemText(f.store, f.question)).toBe(FAST_TEXT);
+  });
+
+  it.each(['', '   \n '])('never blanks a stem: a passed legacy read with empty text %j is skipped (review #215)', text => {
+    const f = fixture();
+    const summary = applyBackgroundCorrections(f.store, f.asset, 1, f.legacy([f.legacyFragment({ text })]));
+    expect(summary).toMatchObject({ corrected: 0, skipped: 1 });
+    expect(stemText(f.store, f.question)).toBe(FAST_TEXT);
+  });
+
+  it('a stored result is fast only while no legacy locate succeeded on the same revision (flag flip retry, review #215)', () => {
+    const done = { round: 1, attempts: 1, state: 'succeeded' as const, result: {} };
+    expect(fastStageSucceeded({ stages: { 'material-v1:1:fast': done }, retryRequestIds: [] } as never, 1)).toBe(true);
+    expect(fastStageSucceeded({ stages: { 'material-v1:1:fast:2': done }, retryRequestIds: [] } as never, 1)).toBe(true);
+    expect(fastStageSucceeded({ stages: { 'material-v1:1:fast': done, 'material-v1:1:locate': done }, retryRequestIds: [] } as never, 1)).toBe(false);
+    expect(fastStageSucceeded({ stages: { 'material-v1:1:fast': done }, retryRequestIds: [] } as never, 2)).toBe(false);
   });
 
   it('skips when the texts differ only in whitespace (normalization compares trim + collapsed runs)', () => {

@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatClient, type BeforeRequestInfo, type ChatOptions } from '../../src/ai/chatClient.js';
 import { AiError } from '../../src/ai/errors.js';
-import { BackgroundFallbackBlockedError, FALLBACK_BLOCKED_MESSAGE, FALLBACK_LEDGER_FILE, readFallbackToday, setFallbackClockForTests } from '../../src/ai/fallbackBudget.js';
+import { BackgroundFallbackBlockedError, FALLBACK_BLOCKED_MESSAGE, FALLBACK_LEDGER_FILE, readFallbackToday, setFallbackClockForTests, withFallbackBudget } from '../../src/ai/fallbackBudget.js';
 
 /**
  * #215: the Token Plan → pay-as-you-go failover is ONE stage attempt (beforeRequest is told so),
@@ -54,6 +54,14 @@ describe('failover is one attempt (#215)', () => {
 });
 
 describe('background fallback budget is separate from the foreground', () => {
+  it('a long operation name keeps the @background suffix and never counts against the foreground (review #215)', async () => {
+    const long = 'x'.repeat(58);
+    await withFallbackBudget({ operation: long, primaryError: 'rate_limited', background: true }, async () => 'done', blocked => blocked);
+    await withFallbackBudget({ operation: 'y'.repeat(70), primaryError: 'rate_limited' }, async () => 'done', blocked => blocked);
+    expect(ledgerRows().map(row => row.operation)).toEqual([`${'x'.repeat(49)}@background`, 'y'.repeat(60)]);
+    expect(readFallbackToday(ledger)!.calls).toBe(1);
+  });
+
   it('tags background rows @background and keeps the foreground tally unchanged', async () => {
     vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => String(url).startsWith(primary) ? quota() : ok()));
     await new ChatClient(options({ background: true })).call('followup', msg);
