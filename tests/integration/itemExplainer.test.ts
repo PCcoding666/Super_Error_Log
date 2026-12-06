@@ -299,7 +299,9 @@ describe('讲解视频：独立审查发现的问题（#206）', () => {
     await drainInsightQueue();
     const insert = getDb().prepare('INSERT INTO item_explainer (id, item_id, basis_hash, status, attempts, ready_day, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)');
     items.slice(0, 4).forEach((item, i) => insert.run(`exp_ready_${i}`, item, `h${i}`, 'ready', 0, beijingToday(), now(), now()));
-    insert.run('exp_retry_4', items[4]!, 'h4', 'failed', 1, null, now(), now());
+    // 等自动再试的那条用真实请求建（内容指纹要对得上当前解答；对不上的是过期条目，不占额度），再标成失败过一次。
+    expect(requestExplainer(items[4]!).state).toBe('queued');
+    getDb().prepare("UPDATE item_explainer SET status = 'failed', attempts = 1 WHERE item_id = ?").run(items[4]!);
     const blocked = requestExplainer(items[5]!) as { state: string; remainingToday: number };
     expect(blocked.state).toBe('limit');
     expect(blocked.remainingToday).toBe(0);

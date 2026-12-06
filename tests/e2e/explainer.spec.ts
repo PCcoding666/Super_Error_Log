@@ -122,6 +122,25 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   await page.waitForTimeout(1200);
   expect(await page.getByTestId('explainer-time').textContent()).toBe(frozen);
 
+  // 切到后台（切 App、锁屏，iOS 会挂起音频）：马上暂停、停在中途，舞台重新出现播放提示；回来后点播放接着播。
+  await page.getByTestId('explainer-replay').click(); // 从头播（mock 讲解全长约 5 秒）
+  await expect(page.getByTestId('explainer-start-cue')).toBeHidden();
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByTestId('explainer-start-cue')).toBeVisible({ timeout: 1000 });
+  await expect(page.getByTestId('explainer-toggle')).toHaveAttribute('aria-label', '播放');
+  const [at, total] = (await page.getByTestId('explainer-time').textContent())!.split(' / ');
+  expect(at).not.toBe(total); // 是暂停在中途，不是已经播完
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.getByTestId('explainer-toggle').click(); // 接着播
+  await expect(page.getByTestId('explainer-start-cue')).toBeHidden();
+  await page.getByTestId('explainer-toggle').click(); // 暂停
+
   // 关闭：回到详情页，播放按钮还在。
   await page.getByTestId('explainer-close').click();
   await expect(page.getByTestId('explainer-player')).toBeHidden();

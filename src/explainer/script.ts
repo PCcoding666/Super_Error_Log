@@ -342,8 +342,10 @@ function plainAnswer(s: string): string {
   for (let i = 0; i < 6; i += 1) {
     const before = t;
     t = t.replace(/\\(?:text|textrm|mathrm|mathbf|mathit|operatorname|boldsymbol)\s*\{([^{}]*)\}/g, '$1');
-    t = t.replace(/\\sqrt\s*\{([^{}]*)\}/g, (_, x: string) => `√${group(x)}`);
-    t = t.replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/g, (_, a: string, b: string) => `${group(a)}/${group(b)}`);
+    // 参数可以带花括号，也可以是单个数字/字母（\frac12、\sqrt2 是常见简写；独立审查发现原先认不出，讲解永远对不上）。
+    t = t.replace(/\\sqrt\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))/g, (_, x?: string, y?: string) => `√${group(x ?? y ?? '')}`);
+    t = t.replace(/\\[dt]?frac\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))/g,
+      (_, a1?: string, a2?: string, b1?: string, b2?: string) => `${group(a1 ?? a2 ?? '')}/${group(b1 ?? b2 ?? '')}`);
     t = t.replace(/\^\s*\{([^{}]*)\}/g, (_, x: string) => `^${group(x)}`);
     if (t === before) break;
   }
@@ -354,15 +356,16 @@ function plainAnswer(s: string): string {
 }
 
 /**
- * 答案归一化：先把 LaTeX 化成普通写法（plainAnswer），再 NFKC、小写，各种减号统一成「-」，再去掉空白和其他标点/符号。
- * 运算符号和括号会改变意思，必须保留：- + × ÷ * ^ ( ) [ ] { } . ± √ / = < > ≤ ≥ ≠（独立补测试、独立审查和 Codex 审查发现旧版把
- * -1 和 1、1.5 和 15、a<2 和 a≤2、1/2+3 和 1/(2+3)、23 和 2^3 判成一致）。
+ * 答案归一化：先把 LaTeX 化成普通写法（plainAnswer），再 NFKC、小写，各种减号统一成「-」，「、」当逗号，再去掉空白和其他标点/符号。
+ * 会改变意思的符号必须保留：- + × ÷ * ^ ( ) [ ] { } . ± √ / = < > ≤ ≥ ≠ % : ° , ;（独立补测试、独立审查和 Codex 审查发现旧版把
+ * -1 和 1、1.5 和 15、a<2 和 a≤2、1/2+3 和 1/(2+3)、23 和 2^3、50 和 50%、12 和 1:2、30 和 30°、(1,2) 和 (12) 判成一致）。
  */
 function normalizeAnswer(s: string): string {
-  return plainAnswer(s).normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/[^\p{L}\p{N}\-+*×÷^()[\]{}±√/.=<>≤≥≠]/gu, '');
+  return plainAnswer(s).normalize('NFKC').toLowerCase().replace(/[−–—‐]/g, '-').replace(/、/g, ',').replace(/∶/g, ':')
+    .replace(/[^\p{L}\p{N}\-+*×÷^()[\]{}±√/.=<>≤≥≠%:°,;]/gu, '');
 }
-/** 「完整词」的边界：前后紧挨着这些字符就不算完整词（12 不算 120 的一部分，1 不算 -1 的一部分）。 */
-const TOKEN_BOUNDARY = /[0-9a-z.\-+*×÷^()[\]{}±√/]/;
+/** 「完整词」的边界：前后紧挨着这些字符就不算完整词（12 不算 120 的一部分，1 不算 -1 的一部分，50 不算 50% 的一部分）。 */
+const TOKEN_BOUNDARY = /[0-9a-z.\-+*×÷^()[\]{}±√/%°]/;
 /** 选项写法：「B」「BD」「选 B」「B 选项」「A．果糖……」都取出选项字母；其他写法返回 null。 */
 function optionLetters(normalized: string, allowTail: boolean): string | null {
   const m = normalized.match(allowTail ? /^([a-h]{1,4})(?:\.|$)/ : /^(?:选)?([a-h]{1,4})(?:选项|项)?$/);
@@ -372,7 +375,8 @@ function optionLetters(normalized: string, allowTail: boolean): string | null {
 /**
  * 脚本答案是否与 AI 解答答案一致。
  * 归一化后相等即一致；解答答案是选项（「B」「BD」「A．选项内容」）时按字母集合比较；
- * 否则只有当解答答案把脚本答案作为「完整词」包含（前后字符都不在 TOKEN_BOUNDARY 里）才一致。
+ * 否则只有当解答答案把脚本答案作为「完整词」包含（前后字符都不在 TOKEN_BOUNDARY 里），并且解答答案剩下的部分没有数字、没有「或」
+ * 才一致：x=-3 只写 -3 可以；x=2或x=-2 只写 x=2、a=2,b=3 只写 a=2 都是不完整的答案（独立审查发现原先判成一致）。
  */
 export function answersMatch(scriptAnswer: string, insightAnswer: string): boolean {
   const a = normalizeAnswer(scriptAnswer);
@@ -390,7 +394,8 @@ export function answersMatch(scriptAnswer: string, insightAnswer: string): boole
   while (idx !== -1) {
     const before = idx > 0 ? b[idx - 1]! : '';
     const after = idx + a.length < b.length ? b[idx + a.length]! : '';
-    if (!TOKEN_BOUNDARY.test(before) && !TOKEN_BOUNDARY.test(after)) return true;
+    const rest = b.slice(0, idx) + b.slice(idx + a.length);
+    if (!TOKEN_BOUNDARY.test(before) && !TOKEN_BOUNDARY.test(after) && !/[0-9]|或/.test(rest)) return true;
     idx = b.indexOf(a, idx + 1);
   }
   return false;

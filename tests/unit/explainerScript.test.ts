@@ -272,6 +272,35 @@ describe('answersMatch：AI 解答答案是 LaTeX（2026-12-07 模拟器验收�
   ])('(%s, %s) → %s', (script, insight, expected) => { expect(answersMatch(script, insight)).toBe(expected); });
 });
 
+describe('answersMatch：百分号、比号、度数、逗号、多解和简写 LaTeX（2026-12-07 Qoder 独立审查发现）', () => {
+  it.each([
+    // 符号不能丢：50 和 50%、12 和 1:2、30 和 30°、(1,2) 和 (12) 是不同的答案。
+    ['50', '50%', false],
+    ['50%', '50%', true],
+    ['12', '1:2', false],
+    ['1:2', '1∶2', true],
+    ['1:2', '1：2', true],
+    ['1,2', '12', false],
+    ['(1,2)', '(12)', false],
+    ['(1, 2)', '(1，2)', true],
+    ['30', '30°', false],
+    // 多解、多个量：只写其中一个是不完整的答案。
+    ['x=2', 'x=2或x=-2', false],
+    ['2', 'x=2或x=-2', false],
+    ['x=2 或 x=-2', '$x=2$ 或 $x=-2$', true],
+    ['a=2', 'a=2，b=3', false],
+    ['a=2,b=3', 'a=2，b=3', true],
+    ['a=2,b=3', 'a=2、b=3', true],
+    ['x', 'x=2', false],
+    // 不带花括号的 \frac12、\sqrt2 是常见简写。
+    ['1/2', '$\\frac12$', true],
+    ['√2', '$\\sqrt2$', true],
+    ['1/2', '$\\dfrac{1}2$', true],
+    ['2√3/3', '$\\frac{2\\sqrt3}{3}$', true],
+    ['1/3', '$\\frac12$', false],
+  ])('(%s, %s) → %s', (script, insight, expected) => { expect(answersMatch(script, insight)).toBe(expected); });
+});
+
 /** 真实模型（2026-12-02 试写）常见的偏差：嵌套场景、ok 写成对/错、多写 pause、at 指到场景外。 */
 function modelLike(): Record<string, unknown> {
   const s = JSON.parse(JSON.stringify(base())) as Record<string, unknown> & { lines: Array<Record<string, unknown>>; scenes: Array<Record<string, unknown>> };

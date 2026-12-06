@@ -78,9 +78,11 @@ function attemptCap(itemId: string): 'item_rate_limited' | 'day_rate_limited' | 
   return null;
 }
 
-/** 一次后台任务开始调用模型：记一行尝试（失败也计，防反复重试刷模型）。 */
-function recordAttempt(itemId: string): void {
-  getDb().prepare('INSERT INTO item_explainer_attempt (id, item_id, day, created_at) VALUES (?,?,?,?)').run(newId('exa'), itemId, beijingDay(), now());
+/** 一次后台任务开始调用模型：记一行尝试（失败也计，防反复重试刷模型）。返回这行的 id。 */
+function recordAttempt(itemId: string): string {
+  const id = newId('exa');
+  getDb().prepare('INSERT INTO item_explainer_attempt (id, item_id, day, created_at) VALUES (?,?,?,?)').run(id, itemId, beijingDay(), now());
+  return id;
 }
 
 function basisOf(itemId: string): Basis | null {
@@ -104,9 +106,25 @@ function remainingToday(): number {
   const db = getDb();
   // 今天生成好的（后来被新版本替换掉的也算，花费已经发生）。
   const ready = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND e.status IN ('ready','superseded') AND e.ready_day = ?").get(studentId, beijingDay()) as { n: number }).n;
-  // 还在路上的：排队、生成中，以及失败后等自动再试的（学生端也显示成「排着」）。漏算后者会让当天超过上限（独立审查发现）。
-  const active = (db.prepare("SELECT COUNT(*) AS n FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND (e.status IN ('queued','generating') OR (e.status = 'failed' AND e.attempts < ?))").get(studentId, AUTO_ATTEMPTS) as { n: number }).n;
+  // 还在路上的（见 liveActiveRows）。漏算等自动再试的会让当天超过上限；多算过期的会永久占一个名额（两次独立审查发现）。
+  const active = liveActiveRows().length;
   return Math.max(0, config.explainerDailyLimit - ready - active);
+}
+
+/**
+ * 还在路上的讲解：排队、生成中，以及失败后等自动再试的（学生端显示成「排着」），并且是当前内容版本的最新一条、解答还是这个版本。
+ * 改题后解答重新生成又失败了的那条不算（Qoder 独立审查发现：它会一直排着，每天永久占掉一个名额，学生又看不到）。
+ */
+function liveActiveRows(): Row[] {
+  const studentId = ensureStudentProfile().id;
+  const rows = getDb().prepare("SELECT e.* FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND (e.status IN ('queued','generating') OR (e.status = 'failed' AND e.attempts < ?))")
+    .all(studentId, AUTO_ATTEMPTS) as unknown as Row[];
+  return rows.filter(row => {
+    const latest = latestRow(row.item_id, row.basis_hash);
+    if (!latest || latest.id !== row.id) return false;
+    const basis = basisOf(row.item_id);
+    return !!basis && basis.hash === row.basis_hash;
+  });
 }
 
 function failureMessage(error: string | null): string {
@@ -176,24 +194,30 @@ function failRow(row: Row, error: string, exhaustAuto = false): void {
   } catch { /* 题目已不在 */ }
 }
 
-/** 逐句配音：最多 TTS_CONCURRENCY 句并行，每句最多再重试 2 次；按句子顺序返回。 */
+/**
+ * 逐句配音：最多 TTS_CONCURRENCY 句并行，每句最多再重试 2 次；按句子顺序返回。
+ * 有一句重试完还失败，其他并行的不再开始新的配音请求，等手上的做完再报错（Qoder 独立审查发现：原先其余几路会把剩下的句子
+ * 全配完，白花钱，还和下一条讲解的配音叠在一起超并发）。
+ */
 async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Promise<SynthesizedAudio>): Promise<Array<{ lineId: string; mime: string; audio: Buffer }>> {
   const results: Array<{ lineId: string; mime: string; audio: Buffer }> = new Array(lines.length);
-  let next = 0;
+  const state: { next: number; failed: boolean; error: unknown } = { next: 0, failed: false, error: null };
   const worker = async (): Promise<void> => {
-    while (next < lines.length) {
-      const i = next; next += 1;
+    while (!state.failed && state.next < lines.length) {
+      const i = state.next; state.next += 1;
       const line = lines[i]!;
       let lastError: unknown = null;
       for (let attempt = 0; attempt <= TTS_RETRIES; attempt += 1) {
         if (attempt > 0) await new Promise(resolve => setTimeout(resolve, ttsRetryDelayMs * attempt));
+        if (state.failed) return;
         try { const { mime, audio } = await tts(line.say); results[i] = { lineId: line.id, mime, audio }; lastError = null; break; }
         catch (error) { lastError = error; }
       }
-      if (lastError) throw lastError;
+      if (lastError !== null && !state.failed) { state.failed = true; state.error = lastError; }
     }
   };
   await Promise.all(Array.from({ length: Math.min(TTS_CONCURRENCY, lines.length) }, () => worker()));
+  if (state.failed) throw state.error;
   return results;
 }
 
@@ -205,12 +229,13 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
   if (capped) { failRow(row, capped, true); return; }
   db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
   const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution });
+  let attemptId: string | null = null;
   try {
     const basis = basisOf(itemId);
     // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
     if (!basis || basis.hash !== row.basis_hash || basis.uncertain) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
 
-    recordAttempt(itemId);
+    attemptId = recordAttempt(itemId);
     let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
     let validated = validateExplainerScript(normalizeExplainerScript(result.value));
     if (!validated.ok) {
@@ -252,9 +277,12 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       throw error;
     }
   } catch (caught) {
-    // 名额让给了前台请求：不算失败、不计次数，排回去等下次空闲再做。
+    // 名额让给了前台请求：不算失败、不计次数（删掉这次记的尝试，Qoder 独立审查发现原先会计入每小时 3 次），排回去等下次空闲再做。
     if (caught instanceof PreemptedError) {
-      try { db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id); } catch { /* 题目已不在 */ }
+      try {
+        if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+        db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+      } catch { /* 题目已不在 */ }
       return;
     }
     failRow(row, caught instanceof AiError ? caught.kind : 'internal');
@@ -322,15 +350,7 @@ export function explainerWorkPending(): boolean {
 export function explainerQueueBusy(): boolean {
   if (busyWith !== null) return true;
   try {
-    const studentId = ensureStudentProfile().id;
-    const rows = getDb().prepare("SELECT e.* FROM item_explainer e JOIN error_item i ON i.id = e.item_id WHERE i.student_id = ? AND (e.status IN ('queued','generating') OR (e.status = 'failed' AND e.attempts < ?))")
-      .all(studentId, AUTO_ATTEMPTS) as unknown as Row[];
-    return rows.some(row => {
-      const latest = latestRow(row.item_id, row.basis_hash);
-      if (!latest || latest.id !== row.id) return false;
-      const basis = basisOf(row.item_id);
-      return !!basis && basis.hash === row.basis_hash;
-    });
+    return liveActiveRows().length > 0;
   } catch { return false; /* 库还没建好 */ }
 }
 

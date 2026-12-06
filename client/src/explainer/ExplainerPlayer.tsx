@@ -134,6 +134,9 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     if (!AC) { setPhase('error'); return; }
     const ctx = new AC();
     ctxRef.current = ctx;
+    // iOS 切后台、锁屏、来电会把音频挂起（interrupted/suspended）：时钟停住，界面却还以为在播。直接暂停，
+    // 回来点播放（在手势里恢复音频）接着播（Qoder 独立审查提出）。只管当前这个 ctx，关掉旧的不影响新的。
+    ctx.onstatechange = () => { if (ctxRef.current === ctx && ctx.state !== 'running') pause(); };
     void (async () => {
       const clips = await loadClips(ctx, audio);
       if (cancelled) return;
@@ -157,6 +160,13 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [contentKey]);
+
+  // 页面切到后台（切 App、锁屏）就暂停：iOS 会挂起音频，回来再点播放接着播。
+  useEffect(() => {
+    const onVisibility = (): void => { if (document.visibilityState === 'hidden') pause(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [pause]);
 
   // 舞台按视口缩放（保持 9:16）。IonModal 的内容在挂载后才进 DOM，所以用回调 ref：视口元素出现时再开始量，
   // 并一直跟着视口尺寸变（弹层动画、横竖屏切换）。视口还没有尺寸时不缩放。
