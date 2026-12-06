@@ -319,8 +319,7 @@ import { PairingManager } from '../../src/mobile/pairing.js';
 import { RateLimiter } from '../../src/mobile/rateLimit.js';
 import { createWebClientRouter } from '../../src/web/router.js';
 import { createV2Router } from '../../src/v2/router.js';
-// legacy page unreachable since #217
-it.skip('serves authenticated web page groups, exact crops, originals and mixed prints while preserving legacy gates', async () => {
+it('serves authenticated web page groups, exact crops, originals and mixed prints while preserving legacy gates', async () => {
     const f = await fixture(), a = await f.asset('#f00'), b = await f.asset('#00f', true);
     const one = f.add(a, 'question', 'web first page', { check: 'low' }), two = f.add(b, 'question', 'web second page', { page: 2, check: 'low' });
     const item = f.include();
@@ -342,10 +341,11 @@ it.skip('serves authenticated web page groups, exact crops, originals and mixed 
     }).port}`;
     const headers = { cookie: `sel_device=${token}` };
     try {
-        const html = await (await fetch(`${base}/s/items/${item}`, { headers })).text();
-        expect(html).toContain(`${one.fragmentId}/crop?revision=1`);
-        expect(html).toContain(`${two.fragmentId}/crop?revision=1`);
-        expect(html).toContain(`/s/materials/assets/${b.id}/image`);
+        // The SPA detail API lists the two source-page images for the mixed material item.
+        const detail = await (await fetch(`${base}/s/api/items/${item}`, { headers })).json() as { images: Array<{ url: string }> };
+        const imageUrls = detail.images.map(image => image.url).join(' ');
+        expect(imageUrls).toContain(`/s/materials/assets/${a.id}/image`);
+        expect(imageUrls).toContain(`/s/materials/assets/${b.id}/image`);
         const image = await fetch(`${base}/s/materials/fragments/${two.fragmentId}/crop?revision=1`, { headers });
         expect(image.status).toBe(200);
         expect((await sharp(Buffer.from(await image.arrayBuffer())).metadata()).width).toBe(140);
@@ -356,14 +356,16 @@ it.skip('serves authenticated web page groups, exact crops, originals and mixed 
         const response = await fetch(`${base}/s/skip`, { method: 'POST', headers: {...headers,'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({step:'why',practice:id,namespace:f.store.getWorkspace().draftNamespace}), redirect: 'manual' });
         expect(response.status).toBe(303);
         expect(response.headers.get('location')).toBe(`/s/print/${id}`);
-        const preparing = await (await fetch(`${base}/s/print/${id}`, { headers })).text();
-        expect(preparing).toContain('data-testid="print-preparing"');
-        expect(preparing).toContain('正在准备练习纸…');
+        // While the coach gate is held the print stays preparing (the live status the SPA polls).
+        const preparing = getPrintStatus(id, 'all');
+        expect(preparing.httpStatus).toBe(200);
+        if (preparing.httpStatus !== 200) throw Error('print status unavailable');
+        expect(preparing.body.status).toBe('preparing');
         release();
         const s = snapshot(await settled(id));
-        const sheet = await (await fetch(`${base}/s/print/${id}/sheet`, { headers })).text();
-        expect(sheet).toContain('web first page');
-        expect(sheet).toContain('web second page');
+        // The frozen snapshot carries both web pages' stems (what the old sheet HTML rendered).
+        expect(s.items[1]!.stemText).toContain('web first page');
+        expect(s.items[1]!.stemText).toContain('web second page');
         expect((await fetch(`${base}/s/img/print/${id}/${s.items[1]!.cropMedia}`, { headers })).status).toBe(200);
         for (const suffix of ['', '/print', `/print/media/${s.items[1]!.cropMedia}`])
             expect((await fetch(`${base}/v2/practice/${id}${suffix}`)).status).toBe(404);

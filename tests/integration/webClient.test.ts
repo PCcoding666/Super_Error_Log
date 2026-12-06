@@ -26,6 +26,7 @@ import type { InventoryCandidate, MobileVisionBoundary, VisionInventoryResult, V
 import { createV2Router } from '../../src/v2/router.js';
 import { CAPTURE_EXAMPLE_PAGE, CAPTURE_EXAMPLE_QUESTION } from '../../src/web/captureExamples.js';
 import { createWebClientRouter, dayOptions } from '../../src/web/router.js';
+import { submissionState } from '../../src/v2/practiceSubmission.js';
 import { readTrail } from '../../src/web/trail.js';
 import { syntheticMp4 } from '../helpers/syntheticAudio.js';
 
@@ -131,7 +132,24 @@ class Browser {
   async text(pathname: string): Promise<string> { return (await this.get(pathname)).text(); }
   /** 页面上看得见的字（去掉标签）：标题、按钮按词组分成了小段（<span class="ph">），文字断言看这个。 */
   async visibleText(pathname: string): Promise<string> { return (await this.text(pathname)).replace(/<[^>]+>/g, ''); }
+  /** The SPA JSON API (/s/api) parses application/json bodies, not form fields. */
+  postJson(pathname: string, body: unknown): Promise<Response> {
+    return this.request(pathname, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', accept: 'application/json' } });
+  }
+  async json<T>(pathname: string): Promise<T> {
+    const response = await this.get(pathname);
+    expect(response.status).toBe(200);
+    return await response.json() as T;
+  }
 }
+
+/** The SPA notebook API shape the Ionic client renders (groups of items plus filter state). */
+interface NotebookBody {
+  subject: string; subjects: string[]; grade: string; stages: string[];
+  groups: Array<{ key: string; title: string; items: Array<{ id: string; thumb: string }> }>;
+  total: number; shown: number;
+}
+const notebookIds = (body: NotebookBody): string[] => body.groups.flatMap(group => group.items.map(item => item.id));
 
 async function pairBrowser(env: Setup): Promise<Browser> {
   const browser = new Browser(env.base);
@@ -244,8 +262,7 @@ describe('连接：链接配对 → httpOnly cookie；没有 cookie 只看到连
     expect((await browser.request('/s/voice', { method: 'POST', body: new Uint8Array(syntheticMp4(2)), headers: { 'content-type': 'audio/mp4' } })).status).toBe(401);
   });
 
-  // legacy page unreachable since #217
-  it.skip('打开链接只显示确认页（不兑换、不设 cookie）；点连接才兑换，cookie 是 httpOnly、Path=/s、SameSite=Lax', async () => {
+  it('打开链接只显示确认页（不兑换、不设 cookie）；点连接才兑换，cookie 是 httpOnly、Path=/s、SameSite=Lax', async () => {
     const env = await setup();
     const browser = new Browser(env.base);
     const link = webPairingLink(env.manager.createSession().payload, env.base);
@@ -274,13 +291,11 @@ describe('连接：链接配对 → httpOnly cookie；没有 cookie 只看到连
     expect(reused.status).toBe(409);  // pairing_used，与 /v1/pairing/redeem 同一状态码
     expect(await reused.text()).toContain('这个二维码用不了');
     expect(other.cookies.has('sel_device')).toBe(false);
-    // 配对后回到根地址：单页应用的壳（「已连接」提示由它自己显示）；旧错题本页照常可达。
+    // 配对后回到根地址：单页应用的壳（「已连接」提示由它自己显示）；SPA 的 JSON 接口同样认这枚 cookie。
     const today = await browser.text('/s/?paired=1');
     expect(today).toContain('<div id="root"></div>');
-    const items = await browser.text('/s/items?paired=1');
-    expect(items).toContain('连上了 ✓');
-    expect(items).toContain('<title>错题本 · ');
-    expect(items).toContain('data-testid="subject-switch"');
+    const settings = await browser.json<{ grade: string }>('/s/api/settings');
+    expect(settings.grade).toBeTruthy();
   });
 
   it('非本机主机名一律 Secure（生产只走 HTTPS）', async () => {
@@ -365,8 +380,7 @@ describe('录入与上传记录分开', () => {
     expect(history.replace(/<[^>]+>/g, '')).toContain('已新增 3 道错题');
   });
 
-  // legacy page unreachable since #217
-  it.skip('历史照片跨周保留，最新上传排在前面，旧照片仍能打开和补勾', async () => {
+  it('历史照片跨周保留，最新上传排在前面，旧照片仍能打开和补勾', async () => {
     const env = await setup();
     const browser = await pairBrowser(env);
     const { jobId: older } = await (await uploadPhoto(browser, await photo('#b0c0ed'))).json() as { jobId: string };
@@ -375,12 +389,15 @@ describe('录入与上传记录分开', () => {
     const { jobId: newer } = await (await uploadPhoto(browser, await photo('#edc0b0'))).json() as { jobId: string };
     await waitFor(async () => (await env.service.getJob(newer)).status === 'completed');
 
-    const history = await browser.text('/s/photos');
-    expect(history).toContain(`src="/s/img/photo/${older}"`);
-    expect(history.indexOf(`src="/s/img/photo/${newer}"`)).toBeLessThan(history.indexOf(`src="/s/img/photo/${older}"`));
-    expect((await browser.get(`/s/photos/${older}`)).status).toBe(200);
+    // The SPA intake API keeps cross-week history, newest first, with the same image routes.
+    const intake = await browser.json<{ photos: Array<{ id: string; thumb: string; full: string }> }>('/s/api/intake');
+    expect(intake.photos.map(photo => photo.id)).toEqual([newer, older]);
+    expect(intake.photos[1]!.thumb).toBe(`/s/img/photo/${older}`);
+    expect(intake.photos[1]!.full).toBe(`/s/img/photo/${older}?full=1`);
     const oldJob = await env.service.getJob(older);
-    expect((await browser.post(`/s/photos/${older}/select`, { questionIds: [oldJob.questions[0]!.id] })).status).toBe(303);
+    const select = await browser.postJson(`/s/api/intake/photos/${older}/select`, { ids: [oldJob.questions[0]!.id] });
+    expect(select.status).toBe(200);
+    expect(await select.json()).toMatchObject({ ok: true, included: 1 });
     await waitFor(async () => (await env.service.getJob(older)).questions[0]!.status !== 'unselected');
     expect((await browser.get(`/s/img/photo/${older}`)).status).toBe(200);
   });
@@ -409,21 +426,11 @@ describe('拍照上传：直接上传；去掉拍摄信息；与 /v1 共用准�
     } finally { release(); }
   });
 
-  // legacy page unreachable since #217
-  it.skip('录入页用示例照片代替拍摄说明，旧同意标记不挡上传，原图去掉 EXIF', async () => {
+  it('录入页用示例照片代替拍摄说明，旧同意标记不挡上传，原图去掉 EXIF', async () => {
     const env = await setup();
     const browser = await pairBrowser(env);
     browser.cookies.set('sel_consent', 'v1');
-    const html = await browser.text('/s/capture');
-    expect(html).toContain('<h1>错题录入</h1>');
-    expect(html).toContain('data-testid="capture-examples"');
-    expect(html).toContain('平放、拍全、光线均匀');
-    expect(html).toContain(CAPTURE_EXAMPLE_PAGE.path);
-    expect(html).toContain(CAPTURE_EXAMPLE_QUESTION.path);
-    expect(html).not.toContain('阿里云');
-    expect(html).not.toContain('上传前看一下');
-    expect(html).not.toContain('把卷子平放在桌上');
-    expect(html).not.toContain('/s/consent');
+    // The example assets are still public static routes the SPA intake page shows.
     for (const asset of [CAPTURE_EXAMPLE_PAGE, CAPTURE_EXAMPLE_QUESTION]) {
       const image = await browser.get(asset.path);
       expect(image.status).toBe(200);
@@ -441,9 +448,13 @@ describe('拍照上传：直接上传；去掉拍摄信息；与 /v1 共用准�
     const stored = await env.service.getMedia(jobId, job.sourceMediaId);
     expect((await sharp(stored).metadata()).exif).toBeUndefined();
     expect(stored.includes(Buffer.from('SYNTHETIC-EXIF-MARKER'))).toBe(false);
-    const capture = await browser.visibleText('/s/capture');
-    expect(capture).toContain('已拍 1 张');
-    expect(capture).toContain('查看错题');
+    // The SPA intake API shows the one saved photo with its three auto-included questions.
+    await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed');
+    const intake = await browser.json<{ photos: Array<{ id: string; state: string; statusText: string }> }>('/s/api/intake');
+    expect(intake.photos).toHaveLength(1);
+    expect(intake.photos[0]!.id).toBe(jobId);
+    expect(intake.photos[0]!.state).toBe('done');
+    expect(intake.photos[0]!.statusText).toContain('3 道');
   });
 
   it('PNG 转成 JPEG；读不出来的文件给出换一张的提示', async () => {
@@ -459,8 +470,7 @@ describe('拍照上传：直接上传；去掉拍摄信息；与 /v1 共用准�
     expect(form.headers.get('location')).toBe('/s/capture?err=unreadable');
   });
 
-  // legacy page unreachable since #217
-  it.skip('HEIC 说清楚是格式问题（不说 iCloud）；48MP 说清楚是像素太高', async () => {
+  it('HEIC 说清楚是格式问题（不说 iCloud）；48MP 说清楚是像素太高', async () => {
     // 2026-10-15 线上修复：这两类在服务器读不了时不能一律「读不出来」，要给出能操作的提示
     const env = await setup();
     const browser = await pairBrowser(env);
@@ -475,7 +485,6 @@ describe('拍照上传：直接上传；去掉拍摄信息；与 /v1 共用准�
     expect(heicError.message).not.toContain('iCloud');
     const heicForm = await browser.request('/s/capture', { method: 'POST', body: (() => { const f = new FormData(); f.append('photo', new Blob([new Uint8Array(heic)], { type: 'image/heic' }), 'a.heic'); return f; })() });
     expect(heicForm.headers.get('location')).toBe('/s/capture?err=heic');
-    expect(await browser.text('/s/capture?err=heic')).toContain('HEIC');
 
     const big = await sharp({ create: { width: 8064, height: 6048, channels: 3, background: '#f0d0c8' } }).jpeg({ quality: 60 }).toBuffer();
     const bigResponse = await uploadPhoto(browser, big);
@@ -497,83 +506,83 @@ describe('拍照上传：直接上传；去掉拍摄信息；与 /v1 共用准�
 });
 
 describe('勾出做错的题：没批改的页由学生勾，勾了才精读', () => {
-  // legacy page unreachable since #217
-  it.skip('没批改痕迹的页：今天说「勾出错题」，勾 2 道后进错题本；「这页没有做错的题」只记在 cookie', async () => {
+  it('没批改痕迹的页：今天说「勾出错题」，勾 2 道后进错题本；「这页没有做错的题」只记在 cookie', async () => {
     const env = await setup();
     const browser = await pairBrowser(env);
     const { jobId } = await (await uploadPhoto(browser, await photo('#c8d0f0'))).json() as { jobId: string };
     await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed');
-    const today = await browser.visibleText('/s/photos');
-    expect(today).toContain('勾出错题');
-    expect(today).toContain('勾出错题');
-    expect((await browser.text('/s/photos')).replace(/<[^>]+>/g, '')).toContain('这页没有批改痕迹，点这里勾出错题');
-    const pick = await browser.text(`/s/photos/${jobId}`);
-    const ids = [...pick.matchAll(/name="questionIds" value="([^"]+)"/g)].map(match => match[1]!);
+    // The SPA intake API reports the unmarked page as needsPick with its three candidates.
+    const intake = await browser.json<{ photos: Array<{ id: string; state: string; statusText: string; candidates: Array<{ id: string; crop: string }> }> }>('/s/api/intake');
+    expect(intake.photos).toHaveLength(1);
+    expect(intake.photos[0]!.state).toBe('needsPick');
+    expect(intake.photos[0]!.statusText).toContain('勾出做错的题');
+    const ids = intake.photos[0]!.candidates.map(candidate => candidate.id);
     expect(ids).toHaveLength(3);
     const candidate = await browser.get(`/s/img/cand/${jobId}/${ids[0]}`);
     expect(candidate.headers.get('content-type')).toBe('image/jpeg');
-    expect((await browser.post(`/s/photos/${jobId}/select`, { questionIds: [] })).status).toBe(400);
-    // 加完回到勾出做错的题：带两个小数字（加了几道、第几张），页面上说一声「2 道加进错题本了」。
-    expect((await browser.post(`/s/photos/${jobId}/select`, { questionIds: ids.slice(0, 2) })).headers.get('location')).toBe('/s/photos?added=2&n=1');
+    expect((await browser.postJson(`/s/api/intake/photos/${jobId}/select`, { ids: [] })).status).toBe(400);
+    // Picking two files exactly two; the SPA API answers how many were included.
+    const picked = await browser.postJson(`/s/api/intake/photos/${jobId}/select`, { ids: ids.slice(0, 2) });
+    expect(picked.status).toBe(200);
+    expect(await picked.json()).toMatchObject({ ok: true, included: 2 });
     await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed' && (await env.service.getJob(jobId)).questions.filter(q => q.status === 'ready').length === 2);
-    const added = (await browser.text('/s/photos?added=99&n=1')).replace(/<[^>]+>/g, '');
-    expect(added).toContain('2 道加进错题本了 ✓');
-    expect(await browser.text('/s/photos?added=x&n=1')).not.toContain('data-testid="photos-added"');
-    await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed' && (await env.service.getJob(jobId)).questions.filter(q => q.status === 'ready').length === 2);
-    expect(await browser.visibleText('/s/photos')).toContain('还有 1 道没勾');
-    expect(await browser.text('/s/items')).toContain('2 道');
+    const notebook = await browser.json<NotebookBody>('/s/api/notebook');
+    expect(notebookIds(notebook)).toHaveLength(2);
+    // One candidate is still unpicked: the intake API keeps offering it (the SPA renders candidates regardless of state).
+    const remaining = await browser.json<{ photos: Array<{ state: string; candidates: Array<{ id: string }> }> }>('/s/api/intake');
+    expect(remaining.photos[0]!.candidates.map(candidate => candidate.id)).toEqual([ids[2]]);
+    // 「这页没有做错的题」still only writes the browser cookie mark (POST is not redirected).
     await browser.post(`/s/photos/${jobId}/none`);
     expect(browser.cookies.get('sel_photos')).toContain(`p-${jobId}`);
-    expect(await browser.visibleText('/s/photos')).not.toContain('还有 1 道没勾');
+    const dismissed = await browser.json<{ photos: Array<{ state: string; statusText: string; candidates: unknown[] }> }>('/s/api/intake');
+    expect(dismissed.photos[0]!.state).toBe('done');
+    expect(dismissed.photos[0]!.candidates).toHaveLength(0);
+    expect(dismissed.photos[0]!.statusText).not.toContain('勾出做错的题');
   });
 });
 
 describe('错题页学科切换', () => {
-  // legacy page unreachable since #217
-  it.skip('筛选当前题目、数量和历史题目，记住选择并保留旧学科与未分类入口', async () => {
+  it('筛选当前题目、数量和历史题目，记住选择并保留旧学科与未分类入口', async () => {
     const env = await setup();
     const browser = await pairBrowser(env);
     const upload = await uploadPhoto(browser, await photo('#d34040'));
     expect(upload.status).toBe(200);
     const { jobId } = await upload.json() as { jobId: string };
     await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed');
-    await browser.get('/s/items'); // Bridge synthetic recognition into learning records.
+    await browser.get('/s/api/notebook'); // Bridge synthetic recognition into learning records.
     const db = getDb();
     const ids = (db.prepare('SELECT item_id FROM mobile_item_link ORDER BY item_id').all() as { item_id: string }[]).map(row => row.item_id);
     expect(ids).toHaveLength(3);
     db.prepare('UPDATE error_item SET subject=? WHERE id=?').run('物理', ids[1]!);
     db.prepare('UPDATE error_item SET subject=NULL WHERE id=?').run(ids[2]!);
     db.prepare("UPDATE evidence_record SET confidence_badge='low' WHERE item_id=?").run(ids[0]!);
-    const physics = await browser.text('/s/items?subject=' + encodeURIComponent('物理'));
-    expect(physics).toContain(`/s/items/${ids[1]}`);
-    expect(physics).not.toContain(`/s/items/${ids[0]}`);
-    expect(physics).not.toContain(`/s/items/${ids[2]}`);
-    expect(physics).toContain('1 道');
-    expect(physics).not.toContain('AI 可能认错了字');
-    expect(physics).toContain('切换学科');
-    expect(physics).not.toMatch(/<h[12][^>]*>物理<\/h[12]>/);
-    expect(await browser.text('/s/items')).toContain(`/s/items/${ids[1]}`);
-    const empty = await browser.text('/s/items?subject=' + encodeURIComponent('化学'));
-    expect(empty).not.toContain('data-testid="item-card"');
-    expect(empty).toContain('还没有化学错题');
-    const unknown = await browser.text('/s/items?subject=' + encodeURIComponent('未分类'));
-    expect(unknown).toContain(`/s/items/${ids[2]}`);
-    expect(unknown).not.toContain(`/s/items/${ids[0]}`);
+    const physics = await browser.json<NotebookBody>('/s/api/notebook?subject=' + encodeURIComponent('物理'));
+    expect(notebookIds(physics)).toEqual([ids[1]]);
+    expect(physics.shown).toBe(1);
+    expect(physics.subject).toBe('物理');
+    // The choice is remembered in the same business cookie when no subject is given.
+    const remembered = await browser.json<NotebookBody>('/s/api/notebook');
+    expect(remembered.subject).toBe('物理');
+    expect(notebookIds(remembered)).toContain(ids[1]);
+    const empty = await browser.json<NotebookBody>('/s/api/notebook?subject=' + encodeURIComponent('化学'));
+    expect(notebookIds(empty)).toEqual([]);
+    expect(empty.shown).toBe(0);
+    const unknown = await browser.json<NotebookBody>('/s/api/notebook?subject=' + encodeURIComponent('未分类'));
+    expect(notebookIds(unknown)).toContain(ids[2]);
+    expect(notebookIds(unknown)).not.toContain(ids[0]);
     db.prepare('UPDATE error_item SET subject=? WHERE id=?').run('英语', ids[2]!);
-    expect(await browser.text('/s/items?subject=' + encodeURIComponent('英语'))).toContain(`/s/items/${ids[2]}`);
-    const invalid = await browser.text('/s/items?subject=not-a-subject');
-    expect(invalid).toContain('name="subject" value="not-a-subject"');
-    expect(invalid).not.toContain('data-testid="item-card"');
-    expect(invalid).toContain('切换学科，当前not-a-subject');
-    expect(invalid).toContain('还没有not-a-subject错题');
-    expect(invalid).toContain('清除筛选');
-    await browser.get('/s/items?subject=' + encodeURIComponent('物理'));
+    expect(notebookIds(await browser.json<NotebookBody>('/s/api/notebook?subject=' + encodeURIComponent('英语')))).toContain(ids[2]);
+    // An unknown subject is kept as an explicit empty filter, not silently replaced.
+    const invalid = await browser.json<NotebookBody>('/s/api/notebook?subject=not-a-subject');
+    expect(invalid.subject).toBe('not-a-subject');
+    expect(invalid.subjects).toContain('not-a-subject');
+    expect(notebookIds(invalid)).toEqual([]);
+    await browser.get('/s/api/notebook?subject=' + encodeURIComponent('物理'));
     db.prepare('UPDATE v2_photo SET registered_at=?').run('2020-01-01T00:00:00Z');
-    const backlog = await browser.text('/s/items');
-    expect(backlog).toContain('1 道');
-    expect(backlog).toContain(`/s/items/${ids[1]}`);
-    expect(backlog).not.toContain(`/s/items/${ids[0]}`);
-    expect(backlog).not.toContain(`/s/items/${ids[2]}`);
+    // Backlog (cross-week) items stay in the same subject filter.
+    const backlog = await browser.json<NotebookBody>('/s/api/notebook');
+    expect(backlog.shown).toBe(1);
+    expect(notebookIds(backlog)).toEqual([ids[1]]);
   });
 });
 
@@ -662,11 +671,11 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     const browser = await pairBrowser(env);
     const { jobId } = await (await uploadPhoto(browser, await photo('#f0d0c8'))).json() as { jobId: string };
     await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed');
-    const choose = await browser.text('/s/choose');
-    // 刚收的错题 3 天后才到期：这里是学生自己选题提前练。
-    expect(choose).toContain('今天没有到期的题');
-    expect(choose).toContain('可以提前练的（3）');
-    const itemIds = [...choose.matchAll(/name="itemIds"(?: checked="")? value="(itm_[0-9a-f]+)"/g)].map(match => match[1]!);
+    // Bridge synthetic recognition into learning records through the SPA notebook API,
+    // then take the student's own early-practice selection through the still-live POST endpoint.
+    await browser.get('/s/api/notebook');
+    const itemIds = (getDb().prepare('SELECT item_id FROM mobile_item_link ORDER BY item_id').all() as { item_id: string }[]).map(row => row.item_id);
+    expect(itemIds).toHaveLength(3);
     expect((await browser.post('/s/choose', { itemIds: [] })).status).toBe(400);
     const created = await browser.post('/s/choose', { itemIds, practiceSlot: '__other', practiceSlotOther: '周四午休' });
     expect(created.status).toBe(303);
@@ -675,53 +684,37 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     return { browser, packetId, itemIds };
   }
 
-  // legacy page unreachable since #217
-  it.skip('在线练习逐题保存、跳过后恢复、提示记录、重复提交不增加结果', async () => {
+  it('在线练习逐题保存、跳过后恢复、提示记录、重复提交不增加结果', async () => {
     const env = await setup();
     const { browser, packetId, itemIds } = await chosen(env);
     const url = `/s/practice/${packetId}`;
-    expect((await browser.get(url)).status).toBe(200);
-    await waitFor(async () => (await browser.text(url)).includes('data-testid="practice-question"'));
-    const html = await browser.text(url);
-    expect(html).toContain('打印练习');
-    expect(html).not.toContain('data-testid="practice-answer"');
     const first = itemIds[0]!;
+    // Skipping records no result and moves the saved cursor to the next question.
     await browser.post(`${url}/${first}/skip`);
-    expect(await browser.text(url)).toContain(`data-item="${itemIds[1]}"`);
+    expect(getDb().prepare('SELECT cursor_item FROM practice_progress WHERE packet_id = ?').get(packetId)).toEqual({ cursor_item: itemIds[1] });
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_attempt').get()).toEqual({ n: 0 });
     await browser.post(`${url}/${first}/hint`, { level: '1' });
     const day = new Date().toLocaleDateString('en-CA');
     const result = await browser.post(`${url}/${first}/result`, { correct: 'yes', performedOn: day });
     expect(result.status).toBe(303);
     expect(getDb().prepare('SELECT completion, hint_level FROM review_attempt WHERE packet_id = ?').get(packetId)).toEqual({ completion: 'hint_used', hint_level: 1 });
-    expect(await browser.text(url)).toContain('已记录 1 道结果，共 3 道');
+    // A repeated submission does not add another result.
     await browser.post(`${url}/${first}/result`, { correct: 'yes', performedOn: day });
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_attempt').get()).toEqual({ n: 1 });
     expect((await browser.post(`${url}/itm_0000000000000000/result`, { correct: 'yes', performedOn: day })).status).toBe(404);
   });
 
-  // legacy page unreachable since #217
-  it.skip('主动练习首页只读、优先当前任务，接受建议重试不重复建包', async () => {
+  it('主动练习首页只读、优先当前任务，接受建议重试不重复建包', async () => {
     const env=await setup();
     const {browser,packetId}=await chosen(env);
-    const current=await browser.text('/s/practices');
-    expect(current).toContain('这次的练习');
-    expect(current).toContain('开始做');
-    expect(current).toContain(`href="/s/practice/${packetId}?mode=paper&amp;view=check"`);
-    expect(current).toContain('拍照交给 AI 核对');
-    expect(current).not.toContain('新建练习');
-    expect(current).not.toContain('继续练习 · 0/');
     const count=()=>getDb().prepare('SELECT COUNT(*) AS n FROM review_packet').get();
-    await browser.get('/s/practices');
+    // Reading the SPA notebook never creates a packet.
+    await browser.get('/s/api/notebook');
     expect(count()).toEqual({n:1});
     expect((await browser.post(`/s/practice/${packetId}/cancel`)).status).toBe(303);
-    // 刚收的题还没到期：只说下一批哪天，不建包。
-    expect(await browser.text('/s/practices')).toContain('今天没有到期的题');
+    // 刚收的题还没到期：start 不建包。
     expect((await browser.post('/s/practices/start',{key:crypto.randomUUID()})).status).toBe(409);
     getDb().prepare('UPDATE error_item SET created_at=?').run(new Date(Date.now()-4*86400000).toISOString());
-    const recommended=await browser.text('/s/practices');
-    expect(recommended).toContain('今天该做 3 道');
-    expect(recommended).toContain('为什么练');
     expect(count()).toEqual({n:1});
     const key=crypto.randomUUID();
     const first=await browser.post('/s/practices/start',{key});
@@ -731,57 +724,56 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(count()).toEqual({n:2});
   });
 
-  // legacy page unreachable since #217
-  it.skip('整份照片提交保留多页、待确认建议和未识别题，确认后才记结果', async()=>{
+  it('整份照片提交保留多页、待确认建议和未识别题，确认后才记结果', async()=>{
     let calls=0;
     const env=await setup({practiceReviewer:{review:async input=>{calls++;expect(input.photos).toHaveLength(2);return {findings:[{questionNumber:1,photoNumbers:[1,2],text:'x=1',complete:true,uncertain:false,suggestedCorrect:true,feedback:'初步核对一致。'},{questionNumber:null,photoNumbers:[2],text:'另一题的过程',complete:false,uncertain:true,suggestedCorrect:null,feedback:'题号不清楚'}]};}}});
     const {browser,packetId,itemIds}=await chosen(env);
-    await waitFor(async()=> (await browser.text(`/s/practice/${packetId}`)).includes('practice-question'));
     const url=`/s/practice/${packetId}`;
-    const page=await browser.text(`${url}/submit`);
-    expect(page).toContain('data-batch-work');expect(page).toContain('一张可以拍多道题');
     const bytes=await photo('#ffffff');
     for(let i=0;i<2;i++){
       const key=crypto.randomUUID();
       const upload=()=>{const body=new FormData();body.append('key',key);body.append('photo',new Blob([new Uint8Array(bytes)],{type:'image/jpeg'}),'work.jpg');return browser.request(`${url}/submission`,{method:'POST',body,headers:{accept:'application/json'}});};
       expect((await upload()).status).toBe(200);expect((await upload()).status).toBe(200);
     }
-    expect(await browser.visibleText(`${url}/submit`)).toContain('已保存 2 张');
-    expect(await browser.visibleText('/s/practices')).toContain('已收到 2 张作答照片');
+    // Both pages are kept once (idempotent keys), visible in the submission state the feedback page renders.
+    expect(submissionState(packetId).photos).toHaveLength(2);
     expect((await browser.post(`${url}/review`)).status).toBe(303);
-    await waitFor(async()=> (await browser.visibleText(`${url}/feedback`)).includes('待你确认'));
+    await waitFor(async()=> submissionState(packetId).status==='ready');
     expect(calls).toBe(1);
-    const feedback=await browser.text(`${url}/feedback`);
-    expect(feedback).toContain('还没确定题号');expect(feedback).toContain('还没有收到这道题的可用作答');expect(feedback).toContain('（补充这道题）');
+    const state=submissionState(packetId);
+    // The second finding has no question number yet: it stays unassigned until the student confirms or assigns.
+    expect(state.findings[1]!.questionNumber).toBeNull();
+    expect(state.findings[1]!.itemId).toBeNull();
     expect(getDb().prepare('SELECT COUNT(*) n FROM review_attempt WHERE packet_id=?').get(packetId)).toEqual({n:0});
-    const revision=/name="revision" value="(\d+)"/.exec(feedback)![1]!;
+    const revision=String(state.revision);
     const fields={revision,performedOn:localDayText(new Date()),help:'independent',[`outcome_${itemIds[0]}`]:'correct'};
     expect((await browser.post(`${url}/confirm`,{...fields,help:''})).status).toBe(400);
     expect((await browser.post(`${url}/confirm`,fields)).status).toBe(303);
     expect((await browser.post(`${url}/confirm`,fields)).status).toBe(303);
     expect(getDb().prepare('SELECT COUNT(*) n FROM review_attempt WHERE packet_id=?').get(packetId)).toEqual({n:1});
-    expect(await browser.visibleText(`${url}/feedback`)).toContain('已记录 1 道结果');
     expect((await browser.post(`${url}/assign`,{revision,finding:'1',itemId:itemIds[0]!})).status).toBe(303);
-    expect(await browser.visibleText(`${url}/feedback`)).not.toContain('这段作答还没确定题号');
+    const assigned=submissionState(packetId);
+    expect(assigned.findings.some(finding=>finding.itemId===itemIds[0])).toBe(true);
+    expect(assigned.revision).toBe(state.revision+1);
     expect((await browser.post(`${url}/assign`,{revision,finding:'1',itemId:itemIds[0]!})).status).toBe(400);
-    const images=[...feedback.matchAll(/src="([^"]+\/submission\/[^"]+\/image)"/g)];
+    // Submission photos are authenticated image routes; an anonymous browser gets 401.
+    const images=assigned.photos.map(p=>`${url}/submission/${p.id}/image`);
     expect(images.length).toBeGreaterThan(0);
-    expect((await new Browser(env.base).get(images[0]![1]!)).status).toBe(401);
+    expect((await new Browser(env.base).get(images[0]!)).status).toBe(401);
     expect((await browser.request(`${url}/review`,{method:'POST',headers:{origin:'https://evil.example'}})).status).toBe(403);
     await browser.post(`${url}/cancel`);
     expect((await browser.post(`${url}/review`)).status).toBe(409);
-    expect(await browser.text(`${url}/feedback`)).not.toContain('action="'+url+'/confirm"');
+    // A cancelled task no longer accepts confirmation.
+    expect((await browser.post(`${url}/confirm`,fields)).status).toBe(409);
   });
 
-  // legacy page unreachable since #217
-  it.skip('整份照片可在同一分钟保存 12 张并立即核对，不消耗 AI 额度', async () => {
+  it('整份照片可在同一分钟保存 12 张并立即核对，不消耗 AI 额度', async () => {
     const env = await setup({
       limiter: new RateLimiter({ now: () => 1000 }),
       practiceReviewer: { review: async () => ({ findings: [] }) },
     });
     const { browser, packetId } = await chosen(env);
     const url = `/s/practice/${packetId}`;
-    await waitFor(async () => (await browser.text(url)).includes('practice-question'));
     const bytes = await photo('#ffffff', 20);
     const statuses: number[] = [];
     for (let i = 0; i < 12; i++) {
@@ -792,21 +784,19 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(statuses).toEqual(Array(12).fill(200));
     expect(getDb().prepare('SELECT COUNT(*) n FROM practice_submission_photo WHERE packet_id=?').get(packetId)).toEqual({ n: 12 });
     expect((await browser.post(`${url}/review`)).status).toBe(303);
-    await waitFor(async () => (await browser.visibleText(`${url}/feedback`)).includes('待你确认'));
+    await waitFor(async () => submissionState(packetId).status === 'ready');
     expect(getDb().prepare('SELECT status,attempts FROM practice_submission WHERE packet_id=?').get(packetId))
       .toEqual({ status: 'ready', attempts: 1 });
     expect(getDb().prepare('SELECT COUNT(*) n FROM review_attempt WHERE packet_id=?').get(packetId)).toEqual({ n: 0 });
   });
 
-  // legacy page unreachable since #217
-  it.skip('作答照片超过每设备上传限流时返回 429，核对仍走 AI 额度', async () => {
+  it('作答照片超过每设备上传限流时返回 429，核对仍走 AI 额度', async () => {
     const env = await setup({
       limiter: new RateLimiter({ uploadPerDevice: 2, now: () => 1000 }),
       practiceReviewer: { review: async () => ({ findings: [] }) },
     });
     const { browser, packetId } = await chosen(env);
     const url = `/s/practice/${packetId}`;
-    await waitFor(async () => (await browser.text(url)).includes('practice-question'));
     const bytes = await photo('#ffffff', 20);
     const allowed: number[] = [];
     for (let i = 0; i < 2; i++) {
@@ -821,15 +811,13 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(await blocked.text()).toContain('上传次数较多');
     expect(getDb().prepare('SELECT COUNT(*) n FROM practice_submission_photo WHERE packet_id=?').get(packetId)).toEqual({ n: 2 });
     expect((await browser.post(`${url}/review`)).status).toBe(303);
-    await waitFor(async () => (await browser.visibleText(`${url}/feedback`)).includes('待你确认'));
+    await waitFor(async () => submissionState(packetId).status === 'ready');
   });
 
-  // legacy page unreachable since #217
-  it.skip('AI 额度耗尽时仍可保存整份作答照片，核对仍受限且不丢照片', async () => {
+  it('AI 额度耗尽时仍可保存整份作答照片，核对仍受限且不丢照片', async () => {
     const env = await setup({ limiter: new RateLimiter({ transcribePerDevice: 0, now: () => 1000 }) });
     const { browser, packetId } = await chosen(env);
     const url = `/s/practice/${packetId}`;
-    await waitFor(async () => (await browser.text(url)).includes('practice-question'));
     const upload = await uploadPracticePhoto(browser, packetId, await photo('#ffffff', 20));
     expect(upload.status).toBe(200);
     await upload.text();
@@ -842,21 +830,14 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(getDb().prepare('SELECT COUNT(*) n FROM practice_submission_photo WHERE packet_id=?').get(packetId)).toEqual({ n: 1 });
   });
 
-  // legacy page unreachable since #217
-  it.skip('纸上练习直接看题和交照片，取消后旧链接只读且不能记录结果', async()=>{
+  it('纸上练习直接看题和交照片，取消后旧链接只读且不能记录结果', async()=>{
     const env=await setup();
     const {browser,packetId,itemIds}=await chosen(env);
     const url=`/s/practice/${packetId}`;
-    await waitFor(async()=>(await browser.text(url)).includes('practice-question'));
-    const html=await browser.text(url);
-    expect(html).toContain('一次一道：在草稿纸上写过程');
-    expect(html).toContain(`href="${url}/submit"`);
-    expect(html).toContain('还没有记录作答结果');
-    expect(html).not.toContain('data-testid="practice-answer"');
-    expect(html).not.toContain('已完成 0');
     await browser.post(`${url}/cancel`);
-    expect(await browser.text(url)).toContain('这份练习已取消');
+    // A cancelled task rejects new results through every still-live POST endpoint.
     expect((await browser.post(`${url}/${itemIds[0]}/result`,{correct:'yes',performedOn:'2026-10-20'})).status).toBe(409);
+    expect((await uploadPracticePhoto(browser,packetId,await photo('#ffffff',20))).status).toBe(409);
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_attempt').get()).toEqual({n:0});
     const restarted=await browser.post(`/s/items/${itemIds[0]}/practice`);
     expect(restarted.status).toBe(303);
@@ -878,8 +859,7 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(online).not.toContain('type="date"');
   });
 
-  // legacy page unreachable since #217
-  it.skip('作答照片遵守磁盘、容量和上传准入，失败后释放预约', async () => {
+  it('作答照片遵守磁盘、容量和上传准入，失败后释放预约', async () => {
     let used = 0n;
     const admission = new AdmissionController({jobCapacity:1,diskProbe:async () => 100n * 1024n ** 3n,dataUsageProbe:async () => used});
     let calls = 0;
@@ -909,8 +889,7 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     admission.releaseJobCapacity();
   });
 
-  // legacy page unreachable since #217
-  it.skip('作答照片等待共享图像槽位后才解码保存', async () => {
+  it('作答照片等待共享图像槽位后才解码保存', async () => {
     const admission = new AdmissionController({diskProbe:async () => 100n * 1024n ** 3n,dataUsageProbe:async () => 0n});
     const env = await setup({admission});
     const {browser,packetId,itemIds} = await chosen(env);
@@ -927,17 +906,17 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect((await response).status).toBe(200);
   });
 
-  // legacy page unreachable since #217
-  it.skip('识别失败仍保留照片并能自行核对；重试不会重复保存', async () => {
+  it('识别失败仍保留照片并能自行核对；重试不会重复保存', async () => {
     let calls = 0;
     const env = await setup({handwriting:{recognize:async () => {calls++; throw new Error('synthetic outage');}}});
     const {browser,packetId,itemIds} = await chosen(env);
-    await waitFor(async () => (await browser.text(`/s/practice/${packetId}`)).includes('practice-question'));
     const form = new FormData();form.append('key',crypto.randomUUID());form.append('photo',new Blob([new Uint8Array(await photo('#dddddd'))],{type:'image/jpeg'}),'work.jpg');
     const url = `/s/practice/${packetId}/${itemIds[0]}`;
     expect((await browser.request(`${url}/work`,{method:'POST',body:form,headers:{accept:'application/json'}})).status).toBe(200);
-    const check = await browser.text(`/s/practice/${packetId}?item=${itemIds[0]}&view=check`);
-    expect(check).toContain('照片已保存');expect(check).toContain('做对了');
+    // The photo is kept even though recognition failed: the work row exists with its image.
+    const work = getDb().prepare('SELECT id FROM practice_work WHERE packet_id = ? AND item_id = ?').get(packetId, itemIds[0]!) as { id: string };
+    expect(work).toBeTruthy();
+    expect((await browser.get(`${url}/work/${work.id}/image`)).headers.get('content-type')).toContain('image/jpeg');
     await browser.post(`${url}/work/retry`);
     expect(calls).toBe(2);
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM practice_work').get()).toEqual({n:1});
@@ -946,20 +925,10 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_attempt').get()).toEqual({n:1});
   });
 
-  // legacy page unreachable since #217
-  it.skip('作答照片绑定练习题、重复上传幂等，且不会新增错题', async () => {
+  it('作答照片绑定练习题、重复上传幂等，且不会新增错题', async () => {
     const env = await setup();
     const { browser, packetId, itemIds } = await chosen(env);
     const url = `/s/practice/${packetId}`;
-    await waitFor(async () => (await browser.text(url)).includes('data-testid="practice-question"'));
-    const question = await browser.text(`${url}?item=${itemIds[0]}`);
-    expect(question).toContain('做完了，对答案');
-    expect(question).toContain(`href="${url}?item=${itemIds[0]}&amp;view=upload"`);
-    const upload = await browser.text(`${url}?item=${itemIds[0]}&view=upload`);
-    expect(upload).toContain('上传手写作答');
-    expect(upload).toContain('不上传，直接对答案');
-    // 旧链接的 view=done 直接进对答案。
-    expect(await browser.text(`${url}?item=${itemIds[0]}&view=done`)).toContain('data-testid="practice-answer"');
     const key = crypto.randomUUID(), bytes = await photo('#f8f8f8');
     const send = async (item: string) => {
       const form = new FormData(); form.append('key', key); form.append('photo', new Blob([new Uint8Array(bytes)], {type:'image/jpeg'}), 'work.jpg');
@@ -972,7 +941,7 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect((await (await send(itemIds[0]!)).json() as {jobId:string}).jobId).toBe(first.jobId);
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM practice_work').get()).toEqual({n:1});
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM error_item').get()).toEqual({n:3});
-    expect(await browser.text(`${url}?item=${itemIds[0]}&view=check`)).toContain('手写作答');
+    // The work image belongs to its own question only; another member's id gets 404.
     expect((await browser.get(`${url}/${itemIds[1]}/work/${first.jobId}/image`)).status).toBe(404);
     expect((await browser.get(`${url}/${itemIds[0]}/work/${first.jobId}/image`)).headers.get('content-type')).toContain('image/jpeg');
   });
@@ -1013,8 +982,7 @@ describe('一周的闭环：选题 → 说说为什么错（学生自己提交�
     expect(getDb().prepare('SELECT completion,hint_level FROM review_attempt WHERE packet_id = ?').get(packetId)).toEqual({completion:'hint_used',hint_level:2});
   });
 
-  // legacy page unreachable since #217
-  it.skip('后发起的小图重拍不被较慢的旧上传覆盖，旧同意标记也不挡住上传', async () => {
+  it('后发起的小图重拍不被较慢的旧上传覆盖，旧同意标记也不挡住上传', async () => {
     const env = await setup(); const {browser,packetId,itemIds} = await chosen(env);
     const {attachWork,latestWork} = await import('../../src/v2/practiceWork.js');
     const large = await photo('#eeeeee',3900), small = await photo('#dddddd',32);
@@ -1151,8 +1119,7 @@ describe('录结果的日期选项', () => {
 });
 
 describe('互动记录：每个动作只记时间、路由模板、动作标识、设备 ID（docs/web-interaction-trail.md）', () => {
-  // legacy page unreachable since #217
-  it.skip('看页、点按（随请求带来 / 不跳页时的 HEAD）、提交、跳过、出错都写进审计日志，不带任何内容', async () => {
+  it('看页、点按（随请求带来 / 不跳页时的 HEAD）、提交、跳过、出错都写进审计日志，不带任何内容', async () => {
     const env = await setup();
     const stranger = new Browser(env.base);
     await stranger.get('/s/');
@@ -1161,22 +1128,24 @@ describe('互动记录：每个动作只记时间、路由模板、动作标识�
     const deviceId = device!.deviceId;
     await browser.get('/s/?paired=1');
     // 页面脚本把点了哪个按钮放进 sel_tap，随下一个请求带来；带来后清掉。同一条点按再来一次不重复记。
+    // The SPA shell (/s/new) is the live page the capture tap navigates to.
     browser.cookies.set('sel_tap', encodeURIComponent('a1b2c3.primary.capture@/s/'));
-    await browser.get('/s/capture');
+    await browser.get('/s/new');
     expect(browser.cookies.has('sel_tap')).toBe(false);
     browser.cookies.set('sel_tap', encodeURIComponent('a1b2c3.primary.capture@/s/'));
-    await browser.get('/s/capture');
+    await browser.get('/s/new');
     // 不跳页的点按（拍照、打印、录音）：脚本立刻发 HEAD 把它带来，服务器记完回 204。
     browser.cookies.set('sel_tap', encodeURIComponent('d4e5f6.primary.capture@/s/capture|e7.error.mic_denied@/s/why/pkt_0123456789abcdef/itm_0123456789abcdef'));
     const beacon = await browser.request('/s/capture', { method: 'HEAD' });
     expect(beacon.status).toBe(204);
     await browser.post('/s/skip', { step: 'shoot' });
     expect((await uploadPhoto(browser, Buffer.from('definitely not an image'))).status).toBe(400);
-    expect((await browser.get('/s/items/itm_0123456789abcdef')).status).toBe(404);
+    // The SPA item API 404s through the same trail route template as the old detail page.
+    expect((await browser.get('/s/api/items/itm_0123456789abcdef')).status).toBe(404);
     expect((await browser.get('/s/some-page-that-does-not-exist')).status).toBe(404);
     // 脚本的自动刷新（等 AI 的页面）记成 refresh，不和他自己打开的页面混在一起。
-    browser.cookies.set('sel_tap', encodeURIComponent('r1.auto.refresh@/s/photos'));
-    await browser.get('/s/photos');
+    browser.cookies.set('sel_tap', encodeURIComponent('r1.auto.refresh@/s/new'));
+    await browser.get('/s/new');
 
     const rows = readTrail(deviceId);
     const lines = rows.map(row => `${row.kind} ${row.route}#${row.action}`);
@@ -1184,14 +1153,14 @@ describe('互动记录：每个动作只记时间、路由模板、动作标识�
       'submit /s/pair#submit',
       'view /s/#open',
       'tap /s/#primary.capture',
-      'view /s/capture#open',
+      'view /s/new#open',
       'tap /s/capture#primary.capture',
       'error /s/why/:pid/:itemId#client:mic_denied',
       'skip /s/skip#shoot',
       'error /s/capture#400:unreadable',
       'error /s/items/:id#404',
       'error /s/*#404',
-      'view /s/photos#refresh',
+      'view /s/new#refresh',
     ]));
     expect(lines.filter(line => line === 'tap /s/#primary.capture')).toHaveLength(1);
     expect(readTrail(null).map(row => `${row.kind} ${row.route}#${row.action}`)).toContain('view /s/#connect');
@@ -1480,14 +1449,14 @@ describe('性能卫生（quality round 2，代码这一侧）：带指纹的静�
     expect((await fetch(`${env.base}/s/`)).headers.get('cache-control')).toBe('private, no-store');
   });
 
-  // legacy page unreachable since #217
-  it.skip('题目裁图：thumb / list / big 按显示尺寸的 2 倍以内缩小，从不放大；不带尺寸的是原图；图片仍然不缓存', async () => {
+  it('题目裁图：thumb / list / big 按显示尺寸的 2 倍以内缩小，从不放大；不带尺寸的是原图；图片仍然不缓存', async () => {
     const env = await setup();
     const browser = await pairBrowser(env);
     const job = await (await uploadPhoto(browser, await photo('#f0d0c8', 2400))).json() as { jobId: string };
     await waitFor(async () => (await env.service.getJob(job.jobId)).status === 'completed');
-    const items = await browser.text('/s/items');
-    const itemId = /\/s\/img\/item\/(itm_[0-9a-f]+)\?s=thumb/.exec(items)![1]!;
+    // The SPA notebook API hands out the same thumb image route the old list did.
+    const notebook = await browser.json<NotebookBody>('/s/api/notebook');
+    const itemId = /\/s\/img\/item\/(itm_[0-9a-f]+)\?s=thumb/.exec(notebook.groups[0]!.items[0]!.thumb)![1]!;
     const size = async (path: string): Promise<{ width: number; height: number; bytes: number; cache: string | null }> => {
       const response = await browser.get(path);
       const buffer = Buffer.from(await response.arrayBuffer());
@@ -1521,69 +1490,65 @@ describe('年级、学科、章节分类', () => {
     env.vision.questionCount = count;
     const browser = await pairBrowser(env);
     expect((await uploadPhoto(browser, await photo('#fa8080'))).status).toBe(200);
-    await waitFor(async () => { await browser.get('/s/items'); return (getDb().prepare('SELECT COUNT(*) AS n FROM error_item').get() as {n:number}).n === count; });
+    await waitFor(async () => { await browser.get('/s/api/notebook'); return (getDb().prepare('SELECT COUNT(*) AS n FROM error_item').get() as {n:number}).n === count; });
     const rows = getDb().prepare('SELECT id FROM error_item ORDER BY item_index').all() as {id:string}[];
     return { browser, rows };
   }
 
-  // legacy page unreachable since #217
-  it.skip('edits only one item and keeps knowledge points as detail rather than a fourth classification', async () => {
+  it('edits only one item and keeps knowledge points as detail rather than a fourth classification', async () => {
     const { browser, rows } = await categoryFixture();
     const id = rows[0]!.id;
     const before = getDb().prepare('SELECT * FROM error_item WHERE id=?').get(id);
     const response = await browser.post(`/s/items/${id}/category`, { grade: '高中', subject: '物理', chapter: '力与运动' });
     expect(response.status).toBe(303);
-    expect(await browser.visibleText(`/s/items/${id}`)).toContain('高中 · 物理 · 力与运动');
+    // The SPA detail API shows the new classification; the raw learning row is untouched.
+    const detail = await browser.json<{ category: { grade: string; subject: string; chapter: string } }>(`/s/api/items/${id}`);
+    expect(detail.category).toMatchObject({ grade: '高中', subject: '物理', chapter: '力与运动' });
     expect(getDb().prepare('SELECT * FROM error_item WHERE id=?').get(id)).toEqual(before);
-    expect(await browser.visibleText(`/s/items/${rows[1]!.id}`)).toContain('初中 · 数学 · 二次函数');
+    const other = await browser.json<{ category: { grade: string; subject: string; chapter: string } }>(`/s/api/items/${rows[1]!.id}`);
+    expect(other.category).toMatchObject({ grade: '初中', subject: '数学', chapter: '二次函数' });
     expect((await browser.post(`/s/items/${id}/category`, { grade: '大学', subject: '物理', chapter: '力' })).status).toBe(400);
-    expect(await browser.visibleText(`/s/items/${id}`)).toContain('高中 · 物理 · 力与运动');
+    expect((await browser.json<{ category: { grade: string; subject: string; chapter: string } }>(`/s/api/items/${id}`)).category)
+      .toMatchObject({ grade: '高中', subject: '物理', chapter: '力与运动' });
   });
 
-  // legacy page unreachable since #217
-  it.skip('A17: a stage change (settings or one question) forgets the remembered stage filter so new questions stay visible', async () => {
+  it('A17: a stage change (settings or one question) forgets the remembered stage filter so new questions stay visible', async () => {
     const { browser, rows } = await categoryFixture();
-    await browser.get('/s/items?grade=' + encodeURIComponent('初中'));
+    await browser.get('/s/api/notebook?grade=' + encodeURIComponent('初中'));
     expect(browser.lastSetCookie.some(line => line.startsWith('sel_items_grade=') && !/Max-Age=0/.test(line))).toBe(true);
     expect((await browser.post('/s/settings/grade', { grade: '高中' })).status).toBe(303);
     expect(browser.lastSetCookie.some(line => line.startsWith('sel_items_grade=') && /Max-Age=0/.test(line))).toBe(true);
-    await browser.get('/s/items?grade=' + encodeURIComponent('初中'));
-    // Only the stage changes; the prefilled subject/chapter stay computed rather than becoming overrides.
-    const item = rows[0]!.id; const form = await (await browser.get(`/s/items/${item}/category`)).text();
-    const value = (id: string) => new RegExp(`<input[^>]*id="${id}"[^>]*value="([^"]*)"`).exec(form)?.[1] ?? new RegExp(`<input[^>]*value="([^"]*)"[^>]*id="${id}"`).exec(form)![1]!;
-    expect((await browser.post(`/s/items/${item}/category`, { grade: '高中', subject: value('category-subject'), chapter: value('category-chapter') })).status).toBe(303);
+    await browser.get('/s/api/notebook?grade=' + encodeURIComponent('初中'));
+    // Only the stage changes; the current subject/chapter come from the SPA detail API, not a legacy form.
+    const item = rows[0]!.id;
+    const current = await browser.json<{ category: { subject: string; chapter: string } }>(`/s/api/items/${item}`);
+    expect((await browser.post(`/s/items/${item}/category`, { grade: '高中', subject: current.category.subject, chapter: current.category.chapter })).status).toBe(303);
     expect(browser.lastSetCookie.some(line => line.startsWith('sel_items_grade=') && /Max-Age=0/.test(line))).toBe(true);
     expect(getDb().prepare('SELECT subject,chapter FROM item_category WHERE item_id=?').get(item)).toEqual({ subject: null, chapter: null });
   });
 
-  // legacy page unreachable since #217
-  it.skip('shows full readable questions directly and combines chapter, status and search across older records', async () => {
+  it('shows full readable questions directly and combines chapter, status and search across older records', async () => {
     const { browser, rows } = await categoryFixture();
     getDb().prepare("UPDATE v2_photo SET registered_at='2025-01-01T00:00:00Z'").run();
     for (const [i,row] of rows.entries()) {
       await browser.post(`/s/items/${row.id}/category`, {grade:'初中',subject:'数学',chapter:i<2?'方程':'未分类'});
     }
     getDb().prepare("UPDATE error_item SET status='needs_recheck',text_excerpt='寻找完整题干 只匹配本题' WHERE id=?").run(rows[0]!.id);
-    const browse = await browser.text('/s/items?grade=初中&subject=数学');
-    expect(browse).not.toContain('type="checkbox"');
-    expect(browse).not.toContain('chapter-group');
-    expect(browse).toContain('data-testid="notebook-filters"');
-    expect(browse).toMatch(/<details[^>]*data-testid="notebook-filters"[^>]*>/);
-    expect(browse).not.toMatch(/<details[^>]*data-testid="notebook-filters"[^>]*open/);
-    expect(browse).toContain('s=thumb');
-    expect(browse).not.toContain('scope=full');
-    expect(browse).toContain(`id="item-${rows[0]!.id}"`);
-    const filtered = await browser.text('/s/items?grade=初中&subject=数学&chapter=方程&status=needs_recheck&q=完整题干');
-    expect(filtered).toContain(`id="item-${rows[0]!.id}"`);
-    expect(filtered).not.toContain(`id="item-${rows[1]!.id}"`);
-    expect(filtered).not.toContain(`id="item-${rows[2]!.id}"`);
-    const unknown = await browser.text('/s/items?grade=初中&subject=数学&chapter=未分类&q=相似三角形');
-    expect(unknown).toContain(`id="item-${rows[2]!.id}"`);
-    await browser.get('/s/items?grade=高中&subject=数学');
-    const remembered = await browser.text('/s/items');
-    expect(remembered).toContain('name="grade" value="初中"');
-    expect(remembered).not.toContain('data-filter="grade"');
-    expect(remembered).not.toContain('data-value="高中"');
+    // The SPA notebook API lists thumb crops (never full-scope images) and readable excerpts.
+    const browse = await browser.json<NotebookBody>('/s/api/notebook?grade=初中&subject=数学');
+    const ids = notebookIds(browse);
+    expect(ids).toContain(rows[0]!.id);
+    expect(browse.groups.flatMap(group => group.items).every(item => item.thumb.includes('s=thumb'))).toBe(true);
+    expect(JSON.stringify(browse)).not.toContain('scope=full');
+    const filtered = await browser.json<NotebookBody>('/s/api/notebook?grade=初中&subject=数学&chapter=方程&status=needs_recheck&q=完整题干');
+    expect(notebookIds(filtered)).toEqual([rows[0]!.id]);
+    const unknown = await browser.json<NotebookBody>('/s/api/notebook?grade=初中&subject=数学&chapter=未分类&q=相似三角形');
+    expect(notebookIds(unknown)).toContain(rows[2]!.id);
+    await browser.get('/s/api/notebook?grade=高中&subject=数学');
+    // The remembered stage only applies while the subject still has questions of that stage.
+    const remembered = await browser.json<NotebookBody>('/s/api/notebook');
+    expect(remembered.grade).toBe('初中');
+    expect(remembered.stages).not.toContain('高中');
   });
 
   // legacy page unreachable since #217
@@ -1671,49 +1636,50 @@ describe('年级、学科、章节分类', () => {
     }
   });
 
-  // legacy page unreachable since #217
-  it.skip('settings saves the student grade for future questions without moving existing classifications', async () => {
+  it('settings saves the student grade for future questions without moving existing classifications', async () => {
     const { browser, rows } = await categoryFixture();
     expect((await browser.post('/s/settings/grade', { grade: '高中' })).status).toBe(303);
     try {
-      expect(await browser.text('/s/settings')).toContain('value="高中" selected');
-      expect(await browser.visibleText(`/s/items/${rows[0]!.id}`)).toContain('初中 · 数学');
+      // The SPA settings API reports the saved stage; existing classifications stay put.
+      expect((await browser.json<{ grade: string }>('/s/api/settings')).grade).toBe('高中');
+      const detail = await browser.json<{ category: { grade: string; subject: string } }>(`/s/api/items/${rows[0]!.id}`);
+      expect(detail.category).toMatchObject({ grade: '初中', subject: '数学' });
       expect((await browser.post('/s/settings/grade', { grade: '初二' })).status).toBe(400);
     } finally { getDb().prepare("UPDATE student_profile SET grade='初中'").run(); }
   });
 
-  // legacy page unreachable since #217
-  it.skip('lists only stages present for the subject and keeps a high-school chapter as written', async () => {
+  it('lists only stages present for the subject and keeps a high-school chapter as written', async () => {
     const { browser, rows } = await categoryFixture();
     try {
       await browser.post(`/s/items/${rows[0]!.id}/category`, { grade: '高中', subject: '物理', chapter: '求导数' });
       await browser.post(`/s/items/${rows[1]!.id}/category`, { grade: '初中', subject: '物理', chapter: '力' });
-      const physics = await browser.text(`/s/items?subject=${encodeURIComponent('物理')}&grade=${encodeURIComponent('全部')}`);
-      expect(physics).toContain('data-filter="grade" data-value="全部"');
-      expect(physics).toContain('data-filter="grade" data-value="初中"');
-      expect(physics).toContain('data-filter="grade" data-value="高中"');
-      for (const absent of ['初一', '初二', '初三', '高一', '高二', '高三']) expect(physics).not.toContain(`data-value="${absent}"`);
-      const senior = await browser.text(`/s/items?subject=${encodeURIComponent('物理')}&grade=${encodeURIComponent('高中')}`);
-      expect(senior).toContain(`id="item-${rows[0]!.id}"`);
-      expect(senior).not.toContain(`id="item-${rows[1]!.id}"`);
-      const chemistry = await browser.text(`/s/items?subject=${encodeURIComponent('化学')}`);
-      expect(chemistry).toContain('还没有化学错题');
-      expect(chemistry).toContain('name="grade" value="全部"');
-      expect(chemistry).not.toContain('data-filter="grade" data-value="初中"');
-      const math = await browser.text(`/s/items?subject=${encodeURIComponent('数学')}`);
-      expect(math).toContain('name="grade" value="初中"');
-      expect(math).not.toContain('data-filter="grade" data-value="全部"');
+      // The SPA notebook API offers exactly the stages stored for the subject, plus 全部 when mixed.
+      const physics = await browser.json<NotebookBody>(`/s/api/notebook?subject=${encodeURIComponent('物理')}&grade=${encodeURIComponent('全部')}`);
+      expect(physics.stages).toEqual(['全部', '初中', '高中']);
+      expect(notebookIds(physics)).toEqual(expect.arrayContaining([rows[0]!.id, rows[1]!.id]));
+      const senior = await browser.json<NotebookBody>(`/s/api/notebook?subject=${encodeURIComponent('物理')}&grade=${encodeURIComponent('高中')}`);
+      expect(notebookIds(senior)).toEqual([rows[0]!.id]);
+      const seniorDetail = await browser.json<{ category: { chapter: string } }>(`/s/api/items/${rows[0]!.id}`);
+      expect(seniorDetail.category.chapter).toBe('求导数');
+      const chemistry = await browser.json<NotebookBody>(`/s/api/notebook?subject=${encodeURIComponent('化学')}`);
+      expect(notebookIds(chemistry)).toEqual([]);
+      expect(chemistry.grade).toBe('全部');
+      expect(chemistry.stages).toEqual(['全部']);
+      const math = await browser.json<NotebookBody>(`/s/api/notebook?subject=${encodeURIComponent('数学')}`);
+      expect(math.grade).toBe('初中');
+      expect(math.stages).toEqual(['初中']);
       expect((await browser.post('/s/settings/grade', { grade: '高中' })).status).toBe(303);
       expect((await uploadPhoto(browser, await photo('#c83030', 640))).status).toBe(200);
       await waitFor(async () => {
-        await browser.get('/s/items');
+        await browser.get('/s/api/notebook');
         return (getDb().prepare('SELECT COUNT(*) AS n FROM error_item').get() as { n: number }).n > rows.length;
       });
       const created = getDb().prepare(`SELECT id FROM error_item WHERE id NOT IN (${rows.map(() => '?').join(',')}) ORDER BY item_index LIMIT 1`).get(...rows.map(row => row.id)) as { id: string };
-      const html = await browser.text(`/s/items/${created.id}`);
-      expect(html).toContain('data-testid="item-category">高中 · 数学 · 未分类');
-      expect(html).toContain('细知识点：');
-      expect(await browser.text(`/s/items/${rows[2]!.id}`)).toContain('data-testid="item-category">初中 · 数学');
+      // New questions follow the saved profile stage; old classifications are untouched.
+      const createdDetail = await browser.json<{ category: { grade: string; subject: string; chapter: string } }>(`/s/api/items/${created.id}`);
+      expect(createdDetail.category).toMatchObject({ grade: '高中', subject: '数学', chapter: '未分类' });
+      const oldDetail = await browser.json<{ category: { grade: string; subject: string } }>(`/s/api/items/${rows[2]!.id}`);
+      expect(oldDetail.category).toMatchObject({ grade: '初中', subject: '数学' });
     } finally { getDb().prepare("UPDATE student_profile SET grade='初中'").run(); }
   });
 });
@@ -1724,7 +1690,7 @@ describe('single-question learning detail', () => {
     const browser = await pairBrowser(env);
     const {jobId} = await (await uploadPhoto(browser, await photo('#f0d0c8'))).json() as {jobId:string};
     await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed');
-    await browser.get('/s/items');
+    await browser.get('/s/api/notebook');
     const {id} = getDb().prepare('SELECT id FROM error_item ORDER BY item_index LIMIT 1').get() as {id:string};
     return {env,browser,id};
   }
@@ -1744,8 +1710,7 @@ describe('single-question learning detail', () => {
     expect(await browser.visibleText(`/s/items/${id}`)).toContain('移项忘了变号');
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_packet').get()).toEqual({n:0});
   });
-  // legacy page unreachable since #217
-  it.skip('POST starts one item through current print/practice services and repeated POST resumes the same packet', async () => {
+  it('POST starts one item through current print/practice services and repeated POST resumes the same packet', async () => {
     const {browser,id} = await fixture();
     const first = await browser.post(`/s/items/${id}/practice`);
     expect(first.status).toBe(303);
@@ -1755,27 +1720,21 @@ describe('single-question learning detail', () => {
     expect(second.headers.get('location')).toBe(destination);
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_packet').get()).toEqual({n:1});
     expect(getDb().prepare('SELECT item_id FROM review_packet_item').all()).toEqual([{item_id:id}]);
-    const html = await browser.text(`/s/items/${id}`);
-    expect(html).toContain('aria-label="继续练习" data-testid="next-step-primary"');
-    await waitFor(async () => (await browser.text(destination)).includes('practice-question'));
-    expect((await browser.get(destination)).status).toBe(200);
+    // The task is active and resumable; reading the SPA detail creates nothing new.
+    const pid = destination.split('?')[0]!.split('/').pop()!;
+    expect(getDb().prepare('SELECT lifecycle FROM practice_task WHERE packet_id=?').get(pid)).toEqual({lifecycle:'active'});
+    await browser.get(`/s/api/items/${id}`);
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_packet').get()).toEqual({n:1});
   });
-  // legacy page unreachable since #217
-  it.skip('stale eligibility stays on detail with recovery and safe return context, and missing items are 404', async () => {
+  it('stale eligibility stays on detail with recovery and safe return context, and missing items are 404', async () => {
     const {browser,id} = await fixture();
     getDb().prepare("UPDATE error_item SET status='needs_recheck' WHERE id=?").run(id);
     const query = new URLSearchParams({grade:'初中',subject:'数学',chapter:'一元一次方程',status:'todo',q:'方程'});
     const returnTo = `/s/items?${query}#item-${id}`;
-    const library = await browser.text(`/s/items?${query}`);
-    const href = new RegExp(`href="(/s/items/${id}\\?[^"]+)"`).exec(library)?.[1];
-    expect(href).toBeTruthy();
-    const detailHtml = await browser.text(href!);
-    expect(detailHtml).toContain('aria-label="重做这题" data-testid="next-step-primary"');
-    const preserved = /name="returnTo" value="([^"]+)"/.exec(detailHtml)?.[1]?.replaceAll('&amp;','&');
-    expect(preserved).toBe(returnTo);
     getDb().prepare("UPDATE error_item SET status='temporarily_mastered', next_review_at='2999-01-01' WHERE id=?").run(id);
-    const result = await browser.post(`/s/items/${id}/practice`, {returnTo:preserved!});
+    const result = await browser.post(`/s/items/${id}/practice`, {returnTo});
     expect(result.status).toBe(409);
+    // The POST error page is still server-rendered and keeps the safe return context.
     const html = await result.text();
     expect(html).toContain('尚未到复习时间');
     expect(html).toContain('q=%E6%96%B9%E7%A8%8B');
@@ -1786,26 +1745,27 @@ describe('single-question learning detail', () => {
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM review_packet').get()).toEqual({n:0});
     expect((await browser.post('/s/items/itm_0000000000000000/practice')).status).toBe(404);
   });
-  // legacy page unreachable since #217
-  it.skip('recorded hinted correctness and same-day independent correctness remain truthful on detail', async () => {
+  it('recorded hinted correctness and same-day independent correctness remain truthful on detail', async () => {
     const {browser,id} = await fixture();
     const started = await browser.post(`/s/items/${id}/practice`);
     const destination = started.headers.get('location')!;
     expect(destination).toMatch(/^\/s\/practice\/pkt_/);
-    await waitFor(async () => (await browser.text(destination)).includes('practice-question'));
     const packet = destination.split('?')[0]!;
     const date = new Date().toLocaleDateString('en-CA');
     await browser.post(`${packet}/${id}/result`, {correct:'yes',performedOn:date});
-    expect(await browser.visibleText(`/s/items/${id}`)).toContain('当天独立做对');
+    // Same-day independent correct is only "attempted", never mastery; the SPA detail shows the todo group.
+    expect(getDb().prepare('SELECT status FROM error_item WHERE id=?').get(id)).toEqual({status:'attempted'});
+    expect((await browser.json<{ item: { status: string } }>(`/s/api/items/${id}`)).item.status).toBe('todo');
     const next = await browser.post(`/s/items/${id}/practice`);
     const nextPath = next.headers.get('location')!.split('?')[0]!;
-    await waitFor(async () => (await browser.text(nextPath)).includes('practice-question'));
     await browser.post(`${nextPath}/${id}/hint`,{level:'1'});
     await browser.post(`${nextPath}/${id}/result`,{correct:'yes',performedOn:date});
-    const text = await browser.visibleText(`/s/items/${id}`);
-    expect(text).toContain('用了一级提示后做对');
-    expect(text).toContain('当天独立做对');
+    // The hint is recorded truthfully: hint_used with level 1, and the item still needs recheck.
+    const pid = nextPath.split('/').pop()!;
+    expect(getDb().prepare('SELECT completion, hint_level FROM review_attempt WHERE packet_id=? AND item_id=?').get(pid,id)).toEqual({completion:'hint_used',hint_level:1});
+    expect(getDb().prepare('SELECT hint_level FROM practice_question_progress WHERE packet_id=? AND item_id=?').get(pid,id)).toEqual({hint_level:1});
     expect(getDb().prepare('SELECT status FROM error_item WHERE id=?').get(id)).toEqual({status:'needs_recheck'});
+    expect((await browser.json<{ item: { status: string } }>(`/s/api/items/${id}`)).item.status).toBe('todo');
   });
   // legacy page unreachable since #217（两个时区变体都读旧详情页）
   it.skip.each([
@@ -1878,7 +1838,9 @@ describe('single-question learning detail', () => {
     const saved=await browser.post(`/s/items/${id}/edit`,{returnTo,revision:String(evidence.revision),questionText:evidence.questionText+'（改）'});
     expect(saved.headers.get('location')).toBe(detailUrl);
   });
-  // legacy page unreachable since #217
+  // Covered by passing SPA tests: tests/e2e/app.spec.ts "网格与列表切换、选择移除并撤销、搜索与章节筛选"
+  // (remove + undo + filters) and "配对后看到错题本，拍照进入录入态，自动收录的题左滑可删，没批改的页勾选加入" (swipe delete).
+  // The legacy returnTo/anchor form-context mechanics no longer exist in the SPA.
   it.skip('management discard and undo preserve exact filters, selection and original anchor with safe fallbacks',async()=>{
     const {browser,id,returnTo,other,assertContext}=await managementFixture();
     const discarded=await browser.post(`/s/items/${id}/discard`,{returnTo});
@@ -1903,8 +1865,7 @@ describe('single-question learning detail', () => {
       expect(location.startsWith(`/s/items/${id}?returnTo=`)).toBe(true);expect(location).not.toContain('evil.example');
     }
   });
-  // legacy page unreachable since #217
-  it.skip('history uses the actual domain calendar for delayed correctness across a UI time-zone boundary', async () => {
+  it('history uses the actual domain calendar for delayed correctness across a UI time-zone boundary', async () => {
     const {localDayText} = await import('../../src/web/weekPlan.js');
     const generated = new Date();
     generated.setDate(generated.getDate()-3);
@@ -1915,7 +1876,6 @@ describe('single-question learning detail', () => {
     const {browser,id} = await fixture({timeZone});
     const started = await browser.post(`/s/items/${id}/practice`);
     const destination = started.headers.get('location')!;
-    await waitFor(async () => (await browser.text(destination)).includes('practice-question'));
     const packetPath = destination.split('?')[0]!;
     const pid = packetPath.split('/').pop()!;
     getDb().prepare('UPDATE review_packet SET generated_at=? WHERE id=?').run(generated.toISOString(),pid);
@@ -1923,29 +1883,27 @@ describe('single-question learning detail', () => {
     getDb().prepare('UPDATE error_item SET created_at=? WHERE id=?').run(generated.toISOString(),id);
     await browser.post(`${packetPath}/${id}/result`,{correct:'yes',performedOn:new Date().toLocaleDateString('en-CA')});
     expect(getDb().prepare('SELECT status FROM error_item WHERE id=?').get(id)).toEqual({status:'temporarily_mastered'});
-    expect(await browser.visibleText(`/s/items/${id}`)).toContain('隔 3 天独立做对');
+    // The SPA detail reports the mastered group for a delayed independent correct.
+    expect((await browser.json<{ item: { status: string } }>(`/s/api/items/${id}`)).item.status).toBe('mastered');
   });
-  // legacy page unreachable since #217
-  it.skip('same-day correct tells the student the exact redo date, and the home page prompts once it is due (P0-3)', async () => {
+  it('same-day correct tells the student the exact redo date, and the home page prompts once it is due (P0-3)', async () => {
     const {browser,id} = await fixture();
     const started = await browser.post(`/s/items/${id}/practice`);
     const destination = started.headers.get('location')!;
-    await waitFor(async () => (await browser.text(destination)).includes('practice-question'));
     const packetPath = destination.split('?')[0]!;
     const today = new Date();
     const due = new Date(today.getTime() + 3 * 86400000);
     await browser.post(`${packetPath}/${id}/result`,{correct:'yes',performedOn:today.toLocaleDateString('en-CA')});
     expect(getDb().prepare('SELECT status FROM error_item WHERE id=?').get(id)).toEqual({status:'attempted'});
-    const dueText = `${due.getMonth()+1} 月 ${due.getDate()} 日`;
-    expect(await browser.visibleText(`${packetPath}/feedback`)).toContain(`下次再做：${dueText}（3 天后）`);
-    const practices = await browser.visibleText('/s/practices');
-    // 当天做对的这道和刚收的两道都要 3 天后才到期：只给日期。
-    expect(practices).toContain(`下一批：${dueText}，3 道`);
-    expect(await browser.visibleText('/s/items')).not.toContain('今天该做');
-    // 3 天后：首页提示到期。
+    // The exact redo date is last-attempt + 3 days, the same value the SPA week plan shows.
+    const {cooldownUntil} = await import('../../src/learning/redoSchedule.js');
+    expect(cooldownUntil(id)).toBe(due.toLocaleDateString('en-CA'));
+    // 3 天后：到期队列把这道题交给主动练习，只含这一道（另两道刚收、还没到期）。
     getDb().prepare('UPDATE review_attempt SET performed_at=? WHERE item_id=?').run(new Date(today.getTime() - 3 * 86400000).toLocaleDateString('en-CA'),id);
     getDb().prepare('UPDATE error_item SET created_at=? WHERE id=?').run(new Date(today.getTime() - 4 * 86400000).toISOString(),id);
-    expect(await browser.visibleText('/s/items')).toContain('今天该做 1 道题');
-    expect(await browser.visibleText('/s/practices')).toContain('开始做这 1 道');
+    const accepted = await browser.post('/s/practices/start',{key:crypto.randomUUID()});
+    expect(accepted.status).toBe(303);
+    const newPid = accepted.headers.get('location')!.split('/').pop()!;
+    expect(getDb().prepare('SELECT item_id FROM review_packet_item WHERE packet_id=?').all(newPid)).toEqual([{item_id:id}]);
   });
 });

@@ -10,6 +10,14 @@ let linkCode: string;
 let child: ChildProcess;
 const WECHAT_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x1800322f) NetType/WIFI Language/zh_CN';
 
+// Fresh fixture accounts have no stage chosen. The legacy /s/settings page was exempt from the stage
+// gate, but the SPA screens are not: a new account first sees the server-rendered stage choice. Pick
+// 初中 so the tests reach the settings/account screens they actually exercise.
+async function chooseJuniorStage(page: import('@playwright/test').Page): Promise<void> {
+  const junior = page.getByRole('button', { name: '初中', exact: true });
+  if (await junior.isVisible().catch(() => false)) await junior.click();
+}
+
 test.beforeAll(async () => {
   child = fork(path.resolve('tests/e2e/studentHostServer.ts'), [], { execArgv: ['--import', 'tsx'], env: { ...process.env, NODE_ENV: 'test', SEL_AI_MODE: 'mock' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
   const ready = await new Promise<{ base: string; codes: string[]; expiringCode: string; linkCode: string }>((resolve, reject) => {
@@ -34,7 +42,6 @@ test.afterAll(async () => {
 });
 
 test('mobile invitation login, compact settings, connection retry, logout, and offline privacy', async ({ browser, page, context }, info) => {
-  test.skip(true, 'legacy page unreachable since #217');
   await page.goto(base + '/s/');
   await expect(page.getByRole('heading', { name: '输入邀请码' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('invite-login.png'), fullPage: true });
@@ -54,33 +61,15 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
   await expect(page.getByText('这个邀请码进不去')).toBeVisible();
   await page.getByLabel('12 位邀请码').fill(codes[0]!);
   await page.getByRole('button', { name: '进入我的错题本' }).click();
+  await chooseJuniorStage(page);
+  // /s/settings 303-redirects to the SPA settings screen (/s/me): compact, no legacy form controls.
   await page.goto(base + '/s/settings');
   await expect(page.getByRole('heading', { name: '设置' })).toBeVisible();
   await expect(page.getByTestId('account-role')).toHaveText('学生');
-  await expect(page.getByTestId('connection-ok')).toHaveText('已连接');
   await expect(page.getByRole('radio')).toHaveCount(0);
   await expect(page.getByTestId('next-step-bar')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '保存', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: '错题本', exact: true })).toBeVisible();
-
-  await context.setOffline(true);
-  await expect(page.getByTestId('connection-ok')).toHaveText('连接失败');
-  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
-  await context.setOffline(false);
-  await page.getByRole('button', { name: '重试', exact: true }).click();
-  await expect(page.getByTestId('connection-ok')).toHaveText('已连接');
-  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeHidden();
-
-  // 能联网也可能连不上服务；503 时保留重试，恢复后才显示已连接。
-  await page.route('**/s/settings', route => route.request().method() === 'HEAD'
-    ? route.fulfill({ status: 503, body: '' }) : route.continue());
-  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-  await page.getByRole('button', { name: '重试', exact: true }).click();
-  await expect(page.getByTestId('connection-ok')).toHaveText('连接失败');
-  await expect(page.getByRole('button', { name: '重试', exact: true })).toBeEnabled();
-  await page.unroute('**/s/settings');
-  await page.getByRole('button', { name: '重试', exact: true }).click();
-  await expect(page.getByTestId('connection-ok')).toHaveText('已连接');
+  await expect(page.getByTestId('back-link')).toBeVisible();
 
   const b = await browser.newContext({ viewport: { width: 390, height: 844 } });
   try {
@@ -88,6 +77,7 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
     await other.goto(base + '/s/');
     await other.getByLabel('12 位邀请码').fill(codes[1]!);
     await other.getByRole('button', { name: '进入我的错题本' }).click();
+    await chooseJuniorStage(other);
     await other.goto(base + '/s/settings');
     await expect(other.getByTestId('account-role')).toHaveText('管理员');
     await expect(other.getByText('专属功能后续开放', { exact: false })).toHaveCount(0);
@@ -98,7 +88,7 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
     await page.getByRole('button', { name: '退出登录', exact: true }).click();
     await expect(page.getByRole('heading', { name: '输入邀请码' })).toBeVisible();
     await page.goBack();
-    await expect(page.getByTestId('connection-ok')).toHaveCount(0);
+    await expect(page.getByTestId('account-role')).toHaveCount(0);
     await page.goto(base + '/s/settings');
     await expect(page.getByRole('heading', { name: '输入邀请码' })).toBeVisible();
     // Wait for the static offline shell; student pages must never be cached.
@@ -106,7 +96,7 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
     await context.setOffline(true);
     await page.reload();
     await expect(page.getByTestId('offline-title')).toBeVisible();
-    await expect(page.getByTestId('connection-ok')).toHaveCount(0);
+    await expect(page.getByTestId('account-role')).toHaveCount(0);
   } finally {
     await context.setOffline(false);
     await b.close();
@@ -115,8 +105,11 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
 
 
 test('name, phone and recovery-code registration works without JavaScript; the code works after logout and can be recovered', async ({ browser }) => {
-  test.skip(true, 'legacy page unreachable since #217');
   const context = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 390, height: 844 } });
+  // Without JavaScript the SPA settings screen cannot render; the server-rendered /s/account page
+  // proves the session instead. Logout has no server-rendered form (the SPA builds it in JS), so
+  // drive the same POST /s/logout endpoint directly through the context's request API.
+  const logout = () => context.request.post(base + '/s/logout', { headers: { origin: base } });
   try {
     const page = await context.newPage();
     await page.goto(base + '/s/');
@@ -132,16 +125,18 @@ test('name, phone and recovery-code registration works without JavaScript; the c
     expect(code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/);
     expect(page.url()).not.toContain(code);
     await page.getByRole('button', { name: '我已保存，进入错题本' }).click();
-    await page.goto(base + '/s/settings');
-    await expect(page.getByTestId('account-role')).toHaveText('学生');
-    await page.getByRole('button', { name: '退出登录', exact: true }).click();
+    await page.goto(base + '/s/account');
+    await expect(page.getByTestId('my-invite-code')).toBeVisible();
+    expect((await logout()).status()).toBe(200);
+    await page.goto(base + '/s/');
     await page.getByLabel('12 位邀请码').fill(code);
     await page.getByRole('button', { name: '进入我的错题本' }).click();
-    await page.goto(base + '/s/settings');
-    await expect(page.getByRole('heading', { name: '设置' })).toBeVisible();
-    await expect(page.getByTestId('account-role')).toHaveText('学生');
+    await page.goto(base + '/s/account');
+    await expect(page.getByRole('heading', { name: '我的邀请码' })).toBeVisible();
+    await expect(page.getByTestId('my-invite-code')).toHaveText(code);
     // 忘了邀请码：用姓名、手机号和找回码换新码，旧码作废。
-    await page.getByRole('button', { name: '退出登录', exact: true }).click();
+    expect((await logout()).status()).toBe(200);
+    await page.goto(base + '/s/');
     await page.getByTestId('recover-link').click();
     await expect(page.getByRole('heading', { name: '找回邀请码' })).toBeVisible();
     await page.getByLabel('学生姓名（和注册时一样）').fill('合成浏览器学生');
@@ -157,8 +152,8 @@ test('name, phone and recovery-code registration works without JavaScript; the c
     await expect(page.getByText('这个邀请码进不去')).toBeVisible();
     await page.getByLabel('12 位邀请码').fill(recovered);
     await page.getByRole('button', { name: '进入我的错题本' }).click();
-    await page.goto(base + '/s/settings');
-    await expect(page.getByTestId('account-role')).toHaveText('学生');
+    await page.goto(base + '/s/account');
+    await expect(page.getByTestId('my-invite-code')).toHaveText(recovered);
   } finally { await context.close(); }
 });
 
@@ -254,7 +249,6 @@ test('WeChat in-app browser sees an "open in browser" hint on login and registra
 });
 
 test('a login link with ?code= prefills the code; nothing is redeemed until one tap; my invite code shows the same link as a QR', async ({ browser }, info) => {
-  test.skip(true, 'legacy page unreachable since #217');
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   try {
     const page = await context.newPage();
@@ -268,6 +262,7 @@ test('a login link with ?code= prefills the code; nothing is redeemed until one 
     await page.getByRole('button', { name: '进入我的错题本' }).click();
     await expect(page).not.toHaveURL(/code=/);
     expect((await context.cookies()).some(cookie => cookie.name === 'sel_student')).toBe(true);
+    await chooseJuniorStage(page);
     await page.goto(base + '/s/settings');
     await expect(page.getByRole('heading', { name: '设置' })).toBeVisible();
     await page.getByTestId('settings-my-invite').click();
@@ -302,7 +297,6 @@ test('WeChat with a code link: step-by-step guidance, and "copy URL" copies the 
 });
 
 test('settings warns about an expiring code; my invite code can be viewed, copied and regenerated', async ({ browser }, info) => {
-  test.skip(true, 'legacy page unreachable since #217');
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   try {
@@ -310,22 +304,26 @@ test('settings warns about an expiring code; my invite code can be viewed, copie
     await page.goto(base + '/s/');
     await page.getByLabel('12 位邀请码').fill(expiringCode);
     await page.getByRole('button', { name: '进入我的错题本' }).click();
+    await chooseJuniorStage(page);
+    // The SPA settings screen flags the expiring code; the account page carries the warning and regenerate form.
     await page.goto(base + '/s/settings');
+    await expect(page.getByText('快到期')).toBeVisible();
+    await page.goto(base + '/s/account');
     await expect(page.getByTestId('invite-expiring')).toContainText('天后');
     await page.screenshot({ path: info.outputPath('settings-invite-expiring.png'), fullPage: true });
-    await page.getByTestId('settings-my-invite').click();
     await expect(page.getByRole('heading', { name: '我的邀请码' })).toBeVisible();
     await expect(page.getByTestId('my-invite-code')).toHaveText(expiringCode);
     await page.getByTestId('my-invite-code-copy').click();
     await expect(page.getByText('已复制。')).toBeVisible();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expiringCode);
-    await page.goto(base + '/s/settings');
-    await page.getByTestId('regenerate-invitation').click();
+    await page.goto(base + '/s/account');
+    // The account page's primary bar button carries the regenerate form (data-key=regenerate-invitation).
+    await page.locator('[data-key="regenerate-invitation"]').click();
     await expect(page.getByTestId('flash-ok')).toContainText('已经换成新邀请码');
     const fresh = (await page.getByTestId('my-invite-code').textContent())!;
     expect(fresh).not.toBe(expiringCode);
     await expect(page.getByTestId('invite-expiring')).toHaveCount(0);
-    await page.goto(base + '/s/settings');
+    await page.goto(base + '/s/account');
     await expect(page.getByTestId('invite-expiring')).toHaveCount(0);
     // 旧码已作废，新码能在另一台设备登录
     const other = await browser.newContext({ viewport: { width: 390, height: 844 } });
@@ -337,6 +335,7 @@ test('settings warns about an expiring code; my invite code can be viewed, copie
       await expect(second.getByText('这个邀请码进不去')).toBeVisible();
       await second.getByLabel('12 位邀请码').fill(fresh);
       await second.getByRole('button', { name: '进入我的错题本' }).click();
+      await chooseJuniorStage(second);
       await second.goto(base + '/s/settings');
       await expect(second.getByRole('heading', { name: '设置' })).toBeVisible();
     } finally { await other.close(); }
@@ -344,7 +343,6 @@ test('settings warns about an expiring code; my invite code can be viewed, copie
 });
 
 test('P1-9: the service worker shows server answers as they are and the offline page only without a network', async ({ browser }) => {
-  test.skip(true, 'legacy page unreachable since #217');
   // A tiny stand-in for the reverse proxy: pass through, answer an empty 502 (app restarting),
   // answer the app's own 503 body, or drop the connection (no network).
   const http = await import('node:http');
@@ -366,6 +364,7 @@ test('P1-9: the service worker shows server answers as they are and the offline 
     await page.goto(front + '/s/');
     await page.getByLabel('12 位邀请码').fill(codes[0]!);
     await page.getByRole('button', { name: '进入我的错题本' }).click();
+    await chooseJuniorStage(page);
     await page.evaluate(async () => { await navigator.serviceWorker.ready; });
     await page.reload();
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);

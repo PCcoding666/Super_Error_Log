@@ -64,6 +64,25 @@ class Browser {
     const body = new URLSearchParams(fields);
     return this.request(pathname, { method: 'POST', body, headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers } });
   }
+  /** The SPA JSON API (/s/api) parses application/json bodies, not form fields. */
+  postJson(pathname: string, body: unknown): Promise<Response> {
+    return this.request(pathname, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json', accept: 'application/json' } });
+  }
+}
+
+interface IntakePhoto { id: string; candidates: Array<{ id: string }>; state: string }
+/** Read the SPA intake state (/s/api/intake) the Ionic client polls. */
+async function intakePhotos(browser: Browser): Promise<IntakePhoto[]> {
+  const response = await browser.get('/s/api/intake');
+  expect(response.status).toBe(200);
+  return ((await response.json()) as { photos: IntakePhoto[] }).photos;
+}
+/** All notebook item ids across groups, as the SPA notebook API returns them. */
+async function notebookItemIds(browser: Browser): Promise<string[]> {
+  const response = await browser.get('/s/api/notebook');
+  expect(response.status).toBe(200);
+  const body = await response.json() as { groups: Array<{ items: Array<{ id: string }> }> };
+  return body.groups.flatMap(group => group.items.map(item => item.id));
 }
 
 interface HostSetup { base: string; gateway: StudentHostGateway; registry: StudentRegistry; pool: StudentWorkerPool; hostDir: string }
@@ -336,17 +355,18 @@ describe('学生网关登录与退出', () => {
     expect(ok.status).toBe(303);
   });
 
-  // legacy page unreachable since #217
-  it.skip('退出登录：会话立即失效、本机标记清掉、旧 cookie 再看只能看到登录页', async () => {
+  it('退出登录：会话立即失效、本机标记清掉、旧 cookie 再看只能看到登录页', async () => {
     const env = await setupHost();
     const { browser } = await loginBrowser(env);
     const token = browser.cookies.get(SESSION_COOKIE)!;
     // The real invitation gateway must pass the preference in both directions.
-    const physics = await browser.get('/s/items?subject=' + encodeURIComponent('物理'));
-    expect(await physics.text()).toContain('切换学科，当前物理');
+    // The SPA notebook API (/s/api/notebook) remembers the subject in the same business cookie.
+    const physics = await (await browser.get('/s/api/notebook?subject=' + encodeURIComponent('物理'))).json() as { subject: string };
+    expect(physics.subject).toBe('物理');
     expect(browser.lastSetCookie.every(line => !line.startsWith('sel_device='))).toBe(true);
     expect(browser.cookies.has('sel_items_subject')).toBe(true);
-    expect(await (await browser.get('/s/items')).text()).toContain('切换学科，当前物理');
+    const remembered = await (await browser.get('/s/api/notebook')).json() as { subject: string };
+    expect(remembered.subject).toBe('物理');
     browser.cookies.set('sel_consent', 'v1');
     const logout = await browser.post('/s/logout');
     expect(logout.status).toBe(303);
@@ -398,28 +418,30 @@ function savedPracticeSlot(registry: StudentRegistry, studentId: string): string
 }
 
 describe('学生 worker 隔离与代理', () => {
-  // legacy page unreachable since #217
-  it.skip('a rejected fix form preserves the session voice context and can transcribe again', async () => {
+  it('a rejected fix form preserves the session voice context and can transcribe again', async () => {
     const env = await setupHost();
     const { browser } = await loginBrowser(env);
     const upload = await uploadPhoto(browser, await photoBytes('#c1d5ef'));
     expect(upload.ok).toBe(true);
+    // Discover the candidate through the SPA intake API, select through the SPA JSON endpoint.
     let questionId: string | undefined;
     await waitFor(async () => {
-      const html = await (await browser.get(`/s/photos/${upload.jobId}`)).text();
-      questionId = /name="questionIds" value="([^"]+)"/.exec(html)?.[1];
+      questionId = (await intakePhotos(browser)).find(photo => photo.id === upload.jobId)?.candidates[0]?.id;
       return questionId !== undefined;
     });
-    expect((await browser.post(`/s/photos/${upload.jobId}/select`, { questionIds: questionId! })).status).toBe(303);
+    const selected = await browser.postJson(`/s/api/intake/photos/${upload.jobId}/select`, { ids: [questionId!] });
+    expect(selected.status).toBe(200);
+    expect(await selected.json()).toMatchObject({ ok: true, included: 1 });
     let itemId: string | undefined;
     await waitFor(async () => {
-      const html = await (await browser.get('/s/items')).text();
-      itemId = /\/s\/items\/(itm_[0-9a-f]{16})/.exec(html)?.[1];
+      itemId = (await notebookItemIds(browser))[0];
       return itemId !== undefined;
     });
     const contextOf = (html: string): string | undefined => /<meta name="sel-voice-context" content="([0-9a-f]{64})"\s*\/?\s*>/.exec(html)?.[1];
-    const page = await browser.get(`/s/items/${itemId}/fix`);
+    // The SPA shell (/s/me) carries the same session voice context meta the old pages did.
+    const page = await browser.get('/s/me');
     expect(page.status).toBe(200);
+    expect(page.headers.get('cache-control')).toBe('private, no-store');
     const context = contextOf(await page.text());
     expect(context).toBe(crypto.createHash('sha256').update(browser.cookies.get(SESSION_COOKIE)!).digest('hex'));
     const rejected = await browser.post(`/s/items/${itemId}/fix`, { instruction: '' }, {
@@ -438,14 +460,13 @@ describe('学生 worker 隔离与代理', () => {
     expect(await voice.json()).toEqual({ text: MOCK_TRANSCRIPT });
   }, 120_000);
 
-  // legacy page unreachable since #217
-  it.skip('old-tab voice is rejected after switching students; current context transcribes without persisting audio', async () => {
+  it('old-tab voice is rejected after switching students; current context transcribes without persisting audio', async () => {
     const env = await setupHost();
     const { browser, studentId: studentA } = await loginBrowser(env);
     const readContext = async (): Promise<string> => {
-      // A polling read renders the same context without an unrelated finish-time
-      // page-view audit write racing the subsequent voice persistence snapshot.
-      const response = await browser.request('/s/settings', { headers: { 'x-sel-internal-voice-context': 'f'.repeat(64), 'x-sel-poll': '1' } });
+      // A polling read of the SPA shell renders the same context without an unrelated
+      // finish-time page-view audit write racing the subsequent voice persistence snapshot.
+      const response = await browser.request('/s/me', { headers: { 'x-sel-internal-voice-context': 'f'.repeat(64), 'x-sel-poll': '1' } });
       expect(response.status).toBe(200);
       expect(response.headers.get('cache-control')).toBe('private, no-store');
       const html = await response.text();
@@ -504,8 +525,7 @@ describe('学生 worker 隔离与代理', () => {
     }
   }, 120_000);
 
-  // legacy page unreachable since #217
-  it.skip('两个学生：各自 worker、各自目录与数据库；设置互不可见', async () => {
+  it('两个学生：各自 worker、各自目录与数据库；设置互不可见', async () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     const b = await loginBrowser(env);
@@ -524,25 +544,38 @@ describe('学生 worker 隔离与代理', () => {
       expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
     }
     expect(env.registry.studentDir(a.studentId)).not.toBe(env.registry.studentDir(b.studentId));
-    // 设置页（worker 模式）有退出按钮
-    expect(await (await a.browser.get('/s/settings')).text()).toContain('退出登录');
+    // The SPA settings API exposes the invitation flag that renders the logout affordance
+    // (client SettingsPage: data.invitation → 退出登录). Each student sees their own session only.
+    for (const { browser } of [a, b]) {
+      const settings = await (await browser.get('/s/api/settings')).json() as { invitation: boolean; accountRole: string | null };
+      expect(settings.invitation).toBe(true);
+      expect(settings.accountRole).toBe('student');
+    }
   }, 120_000);
 
-  // legacy page unreachable since #217
-  it.skip('照片与图片隔离：A 的照片 B 的 /s/photos 没有；猜到 A 的 jobId 读图也是 404', async () => {
+  it('照片与图片隔离：A 的照片 B 的录入列表没有；猜到 A 的 jobId 读图也是 404', async () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     const b = await loginBrowser(env);
     const upload = await uploadPhoto(a.browser, await photoBytes('#b0b8ff'));
     expect(upload.ok).toBe(true);
     const jobId = upload.jobId!;
-    await waitFor(async () => (await (await a.browser.get('/s/photos')).text()).includes(jobId));
-    expect(await (await b.browser.get('/s/photos')).text()).not.toContain(jobId);
+    let questionId: string | undefined;
+    await waitFor(async () => {
+      const photo = (await intakePhotos(a.browser)).find(entry => entry.id === jobId);
+      questionId = photo?.candidates[0]?.id;
+      return questionId !== undefined;
+    });
+    expect((await intakePhotos(b.browser)).some(entry => entry.id === jobId)).toBe(false);
     // 同一 ID 在 B 的空间里不存在（B 的请求只进 B 的 worker）
     const imageAsB = await b.browser.get(`/s/img/photo/${jobId}`);
     expect(imageAsB.status).toBe(404);
-    const pageAsB = await b.browser.get(`/s/photos/${jobId}`);
-    expect(pageAsB.status).toBe(404);
+    // The candidate crop is equally owner-bound: guessing A's jobId + questionId gains B nothing.
+    expect(questionId).toBeTruthy();
+    const cropAsB = await b.browser.get(`/s/img/cand/${jobId}/${questionId}`);
+    expect(cropAsB.status).toBe(404);
+    // A still sees its own photo bytes.
+    expect((await a.browser.get(`/s/img/photo/${jobId}`)).status).toBe(200);
   }, 120_000);
 
   it('伪造 sel_device / authorization / X-Real-IP 都被网关剥掉；worker 的 Set-Cookie 只放行业务 cookie', async () => {
@@ -583,8 +616,7 @@ describe('学生 worker 隔离与代理', () => {
     expect((await rawRequest(env.base, '/v1/health', cookie)).status).toBe(404);
   }, 90_000);
 
-  // legacy page unreachable since #217
-  it.skip('worker 崩溃：只影响本学生，下次请求重拉；数据不丢；另一个学生不受任何影响', async () => {
+  it('worker 崩溃：只影响本学生，下次请求重拉；数据不丢；另一个学生不受任何影响', async () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     const b = await loginBrowser(env);
@@ -594,16 +626,15 @@ describe('学生 worker 隔离与代理', () => {
     entries.get(a.studentId)!.child.kill('SIGKILL');
     await waitFor(async () => !env.pool.isRunning(a.studentId));
     // B 照常
-    expect((await b.browser.get('/s/settings')).status).toBe(200);
+    expect((await b.browser.get('/s/api/settings')).status).toBe(200);
     // A 下一次请求自动重拉，设置还在（独立目录落盘）
-    const page = await a.browser.get('/s/settings');
+    const page = await a.browser.get('/s/api/settings');
     expect(page.status).toBe(200);
     expect(savedPracticeSlot(env.registry, a.studentId)).toBe('甲放学后');
     expect(env.pool.isRunning(a.studentId)).toBe(true);
   }, 120_000);
 
-  // legacy page unreachable since #217
-  it.skip('内部令牌刷新：refresh 后旧令牌换新，已登录会话不受影响', async () => {
+  it('内部令牌刷新：refresh 后旧令牌换新，已登录会话不受影响', async () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     const before = await env.pool.ensure(a.studentId);
@@ -611,11 +642,10 @@ describe('学生 worker 隔离与代理', () => {
     const after = await env.pool.ensure(a.studentId);
     expect(after.token).not.toBe(before.token);
     expect(after.port).toBe(before.port);
-    expect((await a.browser.get('/s/settings')).status).toBe(200);
+    expect((await a.browser.get('/s/api/settings')).status).toBe(200);
   }, 90_000);
 
-  // legacy page unreachable since #217
-  it.skip('父进程重启：不预热 worker，旧会话仍有效，下次打开再拉起且数据还在', async () => {
+  it('父进程重启：不预热 worker，旧会话仍有效，下次打开再拉起且数据还在', async () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     await a.browser.post('/s/settings', { practiceSlot: '甲放学后', paperLocation: 'home' });
@@ -631,14 +661,13 @@ describe('学生 worker 隔离与代理', () => {
     expect(pool2.isRunning(a.studentId)).toBe(false);
     const base2 = await serve(gateway2);
     const browser = new Browser(base2);
-    const page = await browser.request('/s/settings', { headers: { cookie: `${SESSION_COOKIE}=${oldToken}` } });
+    const page = await browser.request('/s/api/settings', { headers: { cookie: `${SESSION_COOKIE}=${oldToken}` } });
     expect(page.status).toBe(200);
     expect(pool2.isRunning(a.studentId)).toBe(true);
     expect(savedPracticeSlot(registry2, a.studentId)).toBe('甲放学后');
   }, 120_000);
 
-  // legacy page unreachable since #217
-  it.skip('空闲一段时间后退出 worker，下次请求再拉起，已保存的设置还在', async () => {
+  it('空闲一段时间后退出 worker，下次请求再拉起，已保存的设置还在', async () => {
     const hostDir = tempRoot('sel-host-');
     const registry = StudentRegistry.open(hostDir);
     const pool = new StudentWorkerPool({
@@ -659,12 +688,11 @@ describe('学生 worker 隔离与代理', () => {
     expect(pool.isRunning(studentId)).toBe(true);
     await waitFor(async () => !pool.isRunning(studentId), 20_000);
     expect(savedPracticeSlot(registry, studentId)).toBe('甲放学后');
-    expect((await browser.get('/s/settings')).status).toBe(200);
+    expect((await browser.get('/s/api/settings')).status).toBe(200);
     expect(pool.isRunning(studentId)).toBe(true);
   }, 90_000);
 
-  // legacy page unreachable since #217
-  it.skip('worker 启动时错题本里已有题、还没有解答：后台解答照常生成（名额申请在 ready 之前到父进程，不能丢）', async () => {
+  it('worker 启动时错题本里已有题、还没有解答：后台解答照常生成（名额申请在 ready 之前到父进程，不能丢）', async () => {
     // 2026-11-01 生产：83 题的学生每次 worker 启动，后台解答队列在 send(ready) 之前就向父进程借图片名额，
     // 父进程把它丢了，队列永远卡在第一题：item_insight 一直为空、不调模型、worker 也不空闲退出。
     const hostDir = tempRoot('sel-host-');
@@ -682,15 +710,15 @@ describe('学生 worker 隔离与代理', () => {
     expect(upload.ok).toBe(true);
     let questionId: string | undefined;
     await waitFor(async () => {
-      const html = await (await browser.get(`/s/photos/${upload.jobId}`)).text();
-      questionId = /name="questionIds" value="([^"]+)"/.exec(html)?.[1];
+      questionId = (await intakePhotos(browser)).find(photo => photo.id === upload.jobId)?.candidates[0]?.id;
       return questionId !== undefined;
     });
-    expect((await browser.post(`/s/photos/${upload.jobId}/select`, { questionIds: questionId! })).status).toBe(303);
+    const selected = await browser.postJson(`/s/api/intake/photos/${upload.jobId}/select`, { ids: [questionId!] });
+    expect(selected.status).toBe(200);
+    expect(await selected.json()).toMatchObject({ ok: true, included: 1 });
     let itemId: string | undefined;
     await waitFor(async () => {
-      const html = await (await browser.get('/s/items')).text();
-      itemId = /\/s\/items\/(itm_[0-9a-f]{16})/.exec(html)?.[1];
+      itemId = (await notebookItemIds(browser))[0];
       return itemId !== undefined;
     });
     const insightState = async (): Promise<string> => ((await (await browser.get(`/s/api/items/${itemId}`)).json()) as { insight: { state: string } }).insight.state;
