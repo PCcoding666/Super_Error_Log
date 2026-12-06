@@ -59,6 +59,10 @@ test('an eight-question page keeps the last row tappable and does not talk about
     await expect(page.locator('ion-content.intake')).not.toContainText('不确定');
     await expect(page.getByTestId('candidate-outcome')).toHaveCount(0);
     await expect(page.getByTestId('intake-page-note')).toContainText('勾出做错的题');
+    // #216: no verdicts on this page → flat list, no group headings or divider.
+    await expect(page.getByTestId('intake-group-wrong')).toHaveCount(0);
+    await expect(page.getByTestId('intake-group-other')).toHaveCount(0);
+    await expect(page.getByTestId('intake-group-divider')).toHaveCount(0);
     const text = await rows.allTextContents();
     expect(text.findIndex(line => line.includes('第 1 题'))).toBeLessThan(text.findIndex(line => line.includes('第 8 题')));
     expect(text.map(line => line.match(/第 \d+ 题/)?.[0])).toEqual(['第 1 题', '第 2 题', '第 3 题', '第 4 题', '第 5 题', '第 6 题', '第 7 题', '第 8 题']);
@@ -91,7 +95,7 @@ test('an eight-question page keeps the last row tappable and does not talk about
   } finally { await g.close(); }
 });
 
-test('wrong verdicts are distinct and come first, and right rows stay off the add path', async ({ page }) => {
+test('wrong verdicts are distinct and come first, and right rows are offered but not preselected (#216)', async ({ page }) => {
   test.setTimeout(120_000);
   await page.route(/\/s\/api\/intake(?:\?|$)/, async route => {
     if (route.request().method() !== 'GET') { await route.continue(); return; }
@@ -122,6 +126,13 @@ test('wrong verdicts are distinct and come first, and right rows stay off the ad
       expect(line).not.toContain('请确认');
     }
     expect(text.map(line => line.match(/第 \d+ 题/)?.[0])).toEqual(['第 1 题', '第 8 题', '第 2 题', '第 3 题', '第 4 题', '第 5 题', '第 6 题', '第 7 题']);
+    // #216: 「识别为错题」 first, a divider, then 「其他题」; wrong rows carry the 错题 tag, right rows 判为对.
+    await expect(page.getByTestId('intake-group-wrong')).toHaveText('识别为错题');
+    await expect(page.getByTestId('intake-group-other')).toHaveText('其他题');
+    await expect(page.getByTestId('intake-group-divider')).toBeVisible();
+    await expect(rows.nth(0).getByTestId('intake-tag-wrong')).toHaveText('错题');
+    await expect(rows.nth(1).getByTestId('intake-tag-wrong')).toHaveText('错题');
+    await expect(rows.nth(2).getByTestId('intake-tag-right')).toHaveText('判为对');
 
     const focus = page.locator('[data-intake-focus="wrong"]');
     await expect(focus).toHaveCount(2);
@@ -149,7 +160,9 @@ test('wrong verdicts are distinct and come first, and right rows stay off the ad
     await expect(page.getByRole('checkbox', { name: '选择第 1 题' })).toBeChecked();
     await expect(page.getByRole('checkbox', { name: '选择第 8 题' })).toBeChecked();
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 2 题');
-    await expect(rows.nth(2).getByTestId('pick-checkbox')).toHaveCount(0);
+    // #216: the right row is offered too — with a checkbox, unchecked.
+    await expect(rows.nth(2).getByTestId('pick-checkbox')).toHaveCount(1);
+    await expect(rows.nth(2).getByTestId('pick-checkbox')).not.toBeChecked();
     await page.getByRole('checkbox', { name: '选择第 8 题' }).click();
     await expect(page.getByRole('checkbox', { name: '选择第 8 题' })).not.toBeChecked();
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 1 题');
@@ -160,7 +173,9 @@ test('wrong verdicts are distinct and come first, and right rows stay off the ad
     await expect(sheet).not.toContainText('做对');
     await expect(sheet).not.toContainText('请确认');
     await expect(sheet).not.toContainText('不确定');
-    await expect(sheet.getByTestId('detail-select')).toHaveCount(0);
+    // #216: the right row can be added from its detail sheet as well, unchecked by default.
+    await expect(sheet.getByTestId('detail-select')).toBeVisible();
+    await expect(sheet.getByTestId('detail-select')).not.toBeChecked();
     await page.getByTestId('candidate-detail-close').click();
 
     await page.getByRole('button', { name: '查看第 8 题的详情' }).click();
@@ -177,5 +192,6 @@ test('wrong verdicts are distinct and come first, and right rows stay off the ad
     await expect(page.getByRole('checkbox', { name: '选择第 8 题' })).not.toBeChecked();
     await expect(page.locator('[data-verdict="right"]')).toBeVisible();
     await expect(page.locator('[data-verdict="right"]')).not.toContainText('做对');
+    await expect(page.locator('[data-verdict="right"]').getByTestId('pick-checkbox')).not.toBeChecked();
   } finally { await g.close(); }
 });

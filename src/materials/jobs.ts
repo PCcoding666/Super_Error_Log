@@ -1,4 +1,5 @@
 import { newId } from '../db/connection.js';
+import type { BeforeRequestInfo } from '../ai/chatClient.js';
 import { canRecover } from '../mobile/contracts.js';
 import { CAPACITY_FULL_RETRY_SECONDS, SERVICE_PAUSED_RETRY_SECONDS, type AdmissionController } from '../mobile/admission.js';
 import type { AdmissionReserve } from '../mobile/router.js';
@@ -37,7 +38,7 @@ export class MaterialJobs {
   private stopped = false;
   private readonly holdTimer: ReturnType<typeof setInterval>;
 
-  constructor(readonly store: MaterialStore, private readonly scheduler: MobileRecognitionService, private readonly admission: AdmissionController | null) {
+  constructor(readonly store: MaterialStore, readonly scheduler: MobileRecognitionService, private readonly admission: AdmissionController | null) {
     this.dataDir = scheduler.store.dataDir;
     scheduler.registerExternalLifecycle({ resume: () => this.resume(), stop: () => this.stop() });
     // A live process must notice an abandoned set without waiting for the next restart.
@@ -217,7 +218,7 @@ export class MaterialJobs {
     if (errors.length) throw new AggregateError(errors, 'Material shutdown could not persist all interrupted states; capacity was released.');
   }
 
-  async request<T>(jobId: string, stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: () => Promise<void>) => Promise<T>): Promise<T> {
+  async request<T>(jobId: string, stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>) => Promise<T>): Promise<T> {
     const signal = this.signals.get(jobId);
     if (!signal || signal.aborted) throw paused();
     const key = JSON.stringify([jobId, stageKey]);
@@ -230,7 +231,7 @@ export class MaterialJobs {
     return work;
   }
 
-  private async requestStage<T>(jobId: string, stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: () => Promise<void>) => Promise<T>, signal: AbortSignal): Promise<T> {
+  private async requestStage<T>(jobId: string, stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>) => Promise<T>, signal: AbortSignal): Promise<T> {
     for (;;) {
       signal.throwIfAborted();
       if (this.require(jobId).state !== 'running') throw new MobileRequestError(409, 'stale_basis', '材料已更新，请重新发起处理。');
@@ -251,9 +252,12 @@ export class MaterialJobs {
       execution.stages[stageKey] = stage; this.saveExecution(jobId, execution);
       try {
         let firstRequest = true;
-        const beforeRequest = async (): Promise<void> => {
+        const beforeRequest = async (info?: BeforeRequestInfo): Promise<void> => {
           signal.throwIfAborted();
           if (this.require(jobId).state !== 'running') throw new MobileRequestError(409, 'stale_basis', '材料已更新，请重新发起处理。');
+          // The Token Plan → pay-as-you-go failover inside one ChatClient.call() is the same attempt (#215):
+          // keep the abort/stale checks above, but do not count it again against the stage budget.
+          if (info?.failover) return;
           if (firstRequest) { firstRequest = false; return; }
           if (stage.attempts >= 3) throw { code: 'retry_budget_exhausted', message: '本轮请求次数已用完，请重试。', retryable: true };
           stage.attempts++;

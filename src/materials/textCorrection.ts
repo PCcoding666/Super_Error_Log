@@ -6,8 +6,10 @@ import { currentLink, readQuestion } from './queries.js';
 import type { Fragment } from './contracts.js';
 
 /** A concatenated stem is a view. A single edit must stay inside one source fragment;
- * cross-page/subpart replacements are rejected rather than copied over multiple originals. */
-export function applyMaterialTextCorrection(store:MaterialStore,questionId:string,before:LearningContext,after:LearningContext,changes:CorrectionChange[]):number {
+ * cross-page/subpart replacements are rejected rather than copied over multiple originals.
+ * `basisReason` names the link-event origin; student edits keep the default, the background
+ * verification lane (#215) passes its own reason so history never claims a student edit. */
+export function applyMaterialTextCorrection(store:MaterialStore,questionId:string,before:LearningContext,after:LearningContext,changes:CorrectionChange[],basisReason='student_transcription'):number {
  const q=readQuestion(store,questionId)!;const edits=new Map<string,{fragment:Fragment;text:string}>();
  for(const change of changes){
   if(change.field==='questionText'){
@@ -29,7 +31,7 @@ export function applyMaterialTextCorrection(store:MaterialStore,questionId:strin
  for(const {fragment,text} of edits.values()){
   const revision=(store.db.prepare('SELECT MAX(revision) n FROM material_fragment WHERE owner_id=? AND id=?').get(store.studentId,fragment.fragmentId) as {n:number}).n+1;
   const next={...fragment,text,revision};store.putFragment(next);const link=currentLink(store,fragment.fragmentId)!;
-  store.linkFragment(fragment.fragmentId,revision,{questionId:q.id,attemptId:link.attempt_id},link.revision,{reason:'student_transcription'});
+  store.linkFragment(fragment.fragmentId,revision,{questionId:q.id,attemptId:link.attempt_id},link.revision,{reason:basisReason});
  }
  // Only an explicit subject correction establishes stored classification authority.
  // Editing a transcript must not freeze a subject derived from removable sources.

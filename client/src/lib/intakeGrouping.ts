@@ -139,6 +139,8 @@ export interface IntakeStatusInput {
   counts: IntakeActionableCounts;
   /** Questions already filed from the expanded photos. */
   found: number;
+  /** #216: recognised-wrong rows still waiting for an explicit pick; they are NOT filed yet. */
+  pendingWrong?: number;
   /** Expanded photo count (batch + actionable extras). */
   expanded: number;
   /** Day-filter total from the server (0 when absent). */
@@ -149,16 +151,24 @@ export interface IntakeStatusInput {
  * The intake status line. Uploading and 「正在查找…」 keep their old copy. Otherwise the
  * failed / finding counts come first (scoped to the day's photos when the day filter is on),
  * followed by the filed result 「找到 N 道，已加入错题本」 when there is one — without the
- * 「不相关的可以删掉」 tail, to keep it short. While busy the counts alone already say
- * something is being found, so no extra copy is appended then. With nothing failed or
- * finding we fall back to today's texts.
+ * 「不相关的可以删掉」 tail, to keep it short. #216: unfiled recognised-wrong rows add
+ * 「N 道错题勾选后点「加入」才会进错题本」 instead of pretending they are filed. While busy the
+ * counts alone already say something is being found, so no extra copy is appended then. With
+ * nothing failed or finding we fall back to today's texts.
  */
 export function intakeStatusText(input: IntakeStatusInput): string {
   if (input.pendingUploads > 0) return `正在上传 · 还剩 ${input.uploadsRemaining} 张`;
   if (!input.listReady) return '正在查找…';
   const counts = intakeCountsText(input.counts);
+  const pendingWrong = input.pendingWrong ?? 0;
+  // #216: 「已加入错题本」 only describes rows that are actually filed. Recognised-wrong rows that
+  // still wait for a pick say so instead; nothing is filed until the student presses 加入 / 完成.
+  const results: string[] = [];
+  if (input.found > 0) results.push(`找到 ${input.found} 道，已加入错题本`);
+  if (pendingWrong > 0) results.push(`${pendingWrong} 道错题勾选后点「加入」才会进错题本`);
+  const result = results.join(' · ');
   if (counts) {
-    if (!input.busy && input.found > 0) return `${counts} · 找到 ${input.found} 道，已加入错题本`;
+    if (!input.busy && result) return `${counts} · ${result}`;
     return counts;
   }
   if (input.dayFilter) {
@@ -166,6 +176,6 @@ export function intakeStatusText(input: IntakeStatusInput): string {
     return input.dayTotal > 0 ? `这一天上传了 ${input.dayTotal} 张` : '这一天没有上传的材料';
   }
   if (input.busy) return 'AI 正在找题';
-  if (input.found > 0) return `找到 ${input.found} 道，已加入错题本 · 不相关的可以删掉`;
+  if (result) return pendingWrong === 0 ? `${result} · 不相关的可以删掉` : result;
   return input.expanded > 0 ? '这一批没有新增错题' : '还没有录入';
 }
