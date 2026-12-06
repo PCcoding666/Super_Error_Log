@@ -45,6 +45,16 @@ describe('fast page structure validation', () => {
     expect(FAST_MAX_TOKENS).toBe(12288);
   });
 
+  it('unwraps a page the model returned inside a one-element array, and nothing else (#218)', () => {
+    expect(validateFastPage([validPage()])).toEqual(validateFastPage(validPage()));
+    expect(validateFastPage([validPage()]).questions.map(q => q.number)).toEqual(['7', '9']);
+    rejects([]);
+    rejects([validPage(), validPage()]);
+    rejects([[validPage()]]);
+    rejects(['not a page']);
+    rejects([null]);
+  });
+
   it('accepts an empty questions array (a page with no questions)', () => {
     const page = validateFastPage({ page: { subject: null, title: null, printedPage: null, printedCode: null }, questions: [], warnings: [] });
     expect(page.questions).toEqual([]);
@@ -52,7 +62,8 @@ describe('fast page structure validation', () => {
   });
 
   it('rejects a top level that is not an object', () => {
-    rejects(null); rejects('page'); rejects(42); rejects([validPage()]);
+    // A one-element array holding a page is unwrapped since #218; other arrays are covered by that test.
+    rejects(null); rejects('page'); rejects(42); rejects([validPage(), validPage()]);
   });
 
   it('rejects a missing or non-array questions field', () => {
