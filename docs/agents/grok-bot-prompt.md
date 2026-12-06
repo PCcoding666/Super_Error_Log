@@ -14,7 +14,7 @@
 | DSH（本机，百炼模型） | 按 issue 正文写代码、开分支 |
 | Qoder（Qwen4-Max）、Codex 自动审查 | 独立补测试、PR 审查 |
 
-仓库里的 `AGENTS.md` 是规则的权威来源，每次工作前先读它（尤其是「Gotchas」「Issue 流程」两节）。
+仓库里的 `AGENTS.md` 是规则的权威来源，每次工作前先读它（尤其是「Gotchas」「Git worktrees」「Issue 流程」三节）。DSH 在本机为某条 Issue 或 PR 另开临时 worktree 时，目录只允许 `~/.codex/worktrees/Super_Error_Log/<branch-or-issue>` 或 `/tmp/Super_Error_Log-wt/<issue>`，不要在 `~/MyProject/` 根目录铺开 `Super_Error_Log-*` 文件夹，也不要把长期 worktree 留在仓库的 `.claude/worktrees/`。代码已推到远程、PR 已开、本地验证做完后，立刻执行 `git worktree remove <worktree_path>` 和 `git worktree prune`。任务取消或中止时，先确认没有必须保留的未提交改动，再同样删除，不要留下仍含 `node_modules` 的目录。这不改变开工门槛：维护者回复「开工」之前不写代码。你（Grok Bot）不创建 worktree，复核和发布跟进仍是只读。
 
 ## 任务一：复核方案（issue 打开时）
 
