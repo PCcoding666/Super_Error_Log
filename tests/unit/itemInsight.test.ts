@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { INSIGHT_MISTAKE_MAX_CHARS, repairLatexEscapes, validateAnswerReading, validateInsight } from '../../src/ai/evidence.js';
+import { repairLatexEscapes, validateAnswerReading, validateInsight } from '../../src/ai/evidence.js';
 import { FIGURE_CSP, figureDocument, groupTraces, toItemInsight } from '../../src/web/api.js';
 
-const valid = { answer: '$x = 10$', solution: '1. 列式 $(1+x)^2 = 121$\n2. 解得 $x = 10$', mistake: '你把两轮写成了一轮。', cause: '审题遗漏', uncertain: null, figure: null };
+const valid = { answer: '$x = 10$', solution: '1. 列式 $(1+x)^2 = 121$\n2. 解得 $x = 10$', uncertain: null, figure: null };
 
 describe('详情页 AI 解答的契约', () => {
   it('合法输出原样通过', () => {
@@ -16,14 +16,12 @@ describe('详情页 AI 解答的契约', () => {
     expect(() => validateInsight({ ...valid, answer: 42 })).toThrow();
   });
 
-  it('错因过长截断而不是作废整次解答；类别不合法或没有错因时不显示类别', () => {
-    const long = validateInsight({ ...valid, mistake: '你'.repeat(300) });
-    expect(long.mistake).toHaveLength(INSIGHT_MISTAKE_MAX_CHARS);
-    expect(long.mistake!.endsWith('…')).toBe(true);
-    expect(validateInsight({ ...valid, cause: '粗心' }).cause).toBeNull();
-    expect(validateInsight({ ...valid, mistake: null }).cause).toBeNull();
-    expect(validateInsight({ ...valid, mistake: '  ' }).mistake).toBeNull();
-    expect(validateInsight({ answer: 'a', solution: 'b' })).toEqual({ answer: 'a', solution: 'b', mistake: null, cause: null, uncertain: null, figure: null });
+  it('AI 不推测错因：模型（旧提示词）多给的 mistake / cause 直接丢掉，不作废解答', () => {
+    const value = validateInsight({ ...valid, mistake: '你把两轮写成了一轮。', cause: '审题遗漏' });
+    expect(value).not.toHaveProperty('mistake');
+    expect(value).not.toHaveProperty('cause');
+    expect(value.answer).toBe(valid.answer);
+    expect(validateInsight({ answer: 'a', solution: 'b' })).toEqual({ answer: 'a', solution: 'b', uncertain: null, figure: null });
   });
 
   it('交互图：HTML 要像 HTML、不超长，脚本里的制表符原样保留；结构不对就不要它，不作废解答', () => {
@@ -101,11 +99,14 @@ describe('详情页的笔迹分组', () => {
 });
 
 describe('解答状态给学生看的样子', () => {
-  const insight = { answer: 'x = 10', solution: '…', mistake: null, cause: null, uncertain: '参考答案写的是 11，和推导不一致。', figure: null };
+  const insight = { answer: 'x = 10', solution: '…', uncertain: '参考答案写的是 11，和推导不一致。', figure: null };
 
   it('就绪时附上认字、没看到图和模型自己的提醒', () => {
     const ready = toItemInsight({ state: 'ready', insight, requiresDiagram: true, images: 0 }, true);
-    expect(ready).toMatchObject({ state: 'ready', answer: 'x = 10', mistake: null, figureUrl: null });
+    expect(ready).toMatchObject({ state: 'ready', answer: 'x = 10', figureUrl: null });
+    // 详情接口不给 AI 推测的错因（#213）。
+    expect(ready).not.toHaveProperty('mistake');
+    expect(ready).not.toHaveProperty('cause');
     expect(ready.state === 'ready' && ready.warnings).toEqual([
       '识别出的题目文字可能有错，解答以照片为准。',
       '这题有图，但 AI 没看到照片，只看了文字。',

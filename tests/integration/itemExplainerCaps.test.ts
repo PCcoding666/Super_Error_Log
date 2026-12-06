@@ -15,7 +15,7 @@ import { drainExplainerQueue, explainerState, requestExplainer, resetExplainerQu
 import type { SynthesizedAudio } from '../../src/ai/tts.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
-const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', mistake: null, cause: null, uncertain: null, figure: null };
+const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figure: null };
 const QUESTION = '有 n 家公司，每两家公司握一次手，一共握了 78 次手，求 n。';
 
 function evidence(): Evidence {

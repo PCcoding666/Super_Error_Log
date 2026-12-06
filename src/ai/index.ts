@@ -43,7 +43,7 @@ export function getCoachProvider(): CoachProvider {
   return p as AiProvider & CoachProvider;
 }
 
-/** 学生端详情页的答案与推测错因。两种内置 provider 都实现；外部 provider 未实现时 fail-fast。 */
+/** 学生端详情页的答案与解题过程（不推测错因）。两种内置 provider 都实现；外部 provider 未实现时 fail-fast。 */
 export function getInsightProvider(): InsightProvider {
   const p = getAiProvider();
   if (typeof (p as Partial<InsightProvider>).explainItem !== 'function') {

@@ -7,7 +7,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
 import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
-import { Md, SolutionModal } from '../components/SolutionModal';
+import { SolutionModal } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
 import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
@@ -29,7 +29,7 @@ const TEXT_HINT = '对照照片，把认错的地方改过来。改完 AI 会按
 /**
  * 题目详情：整张上传照片（点开是应用内大图，左上角返回）、题干（识别错了可以改），下面五块：
  * 你写的、批改痕迹（点开看转写、逐段改）；章节与知识点（点按修改分类）；
- * 正确答案（AI 在后台解好的答案、Markdown 解题过程、交互图；也可以拍照录入答案）；错因（AI 推测 + 学生自己的备注，可以语音输入）。
+ * 正确答案（AI 在后台解好的答案、Markdown 解题过程、交互图；也可以拍照录入答案）；错因（只有学生自己写的备注，可以语音输入；AI 不推测错因）。
  * 右上角「…」里是修改分类、材料来源、移除。
  */
 export function ItemPage(): ReactNode {
@@ -301,15 +301,8 @@ export function ItemPage(): ReactNode {
           </IonItem>
         </IonList>
 
-        <h2 className="item-section-title">错因（备注）</h2>
-        <IonList inset lines="full" className="item-section">
-          <IonItem data-testid="item-mistake">
-            <IonLabel className="ion-text-wrap">
-              <p className="item-field-label">AI 推测{ready?.cause ? ` · ${ready.cause}` : ''}</p>
-              {ready ? ready.mistake ? <Md text={ready.mistake} inline /> : <span className="muted">没识别到你的作答，推测不了；可以自己记在下面。</span>
-                : <span className="muted">{insight?.state === 'failed' || insight?.state === 'unavailable' ? '暂时没有' : '稍后给出'}</span>}
-            </IonLabel>
-          </IonItem>
+        <h2 className="item-section-title">错因（我的备注）</h2>
+        <IonList inset lines="full" className="item-section" data-testid="item-cause">
           <IonItem lines="none">
             <IonTextarea label="我的备注" labelPlacement="stacked" autoGrow rows={2} maxlength={1000} placeholder="错在哪？下次注意什么？" value={remark}
               onIonInput={event => editRemark(String(event.detail.value ?? ''))} onIonBlur={() => saveRemark(remark)} data-testid="item-remark" />

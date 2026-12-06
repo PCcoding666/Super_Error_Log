@@ -99,7 +99,7 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
         ...(state.requiresDiagram && state.images === 0 ? ['这题有图，但 AI 没看到照片，只看了文字。'] : []),
         ...(insight.uncertain ? [insight.uncertain] : []),
       ];
-      return { state: 'ready', answer: insight.answer, solution: insight.solution, mistake: insight.mistake, cause: insight.cause, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null };
+      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null };
     }
     default: return state;
   }

@@ -1,5 +1,5 @@
 /**
- * 学生端详情页：AI 参考答案 / 推测错因在后台排队生成、按内容缓存，拍照录入答案，学生备注。
+ * 学生端详情页：AI 参考答案在后台排队生成（不推测错因）、按内容缓存，拍照录入答案，学生备注。
  * 合成学习记录 + 确定性模型桩（统计调用次数），不调真实模型、不读 .env 与 data/。
  */
 import fs from 'node:fs';
@@ -12,6 +12,7 @@ import { AiError } from '../../src/ai/errors.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import type { AnswerPhotoRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { getDb, now } from '../../src/db/connection.js';
+import { toItemInsight } from '../../src/web/api.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import {
   addAnswerPhoto, deleteAnswerPhoto, drainInsightQueue, editAnswerPhoto, getItemNote, INSIGHT_RATE_LIMIT, insightState, listAnswerPhotos, NOTE_MAX_CHARS,
@@ -19,7 +20,7 @@ import {
 } from '../../src/v2/insightService.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
-const INSIGHT: Insight = { answer: '$x = 10$', solution: '1. 列式\n2. 求解', mistake: '你把两轮传染当成了一轮。', cause: '审题遗漏', uncertain: null, figure: null };
+const INSIGHT: Insight = { answer: '$x = 10$', solution: '1. 列式\n2. 求解', uncertain: null, figure: null };
 
 function evidence(observations: Evidence['observations'], questionText = '有一个人患了流感，经过两轮传染后共有 121 个人患了流感，每轮传染中平均一个人传染了几个人？'): Evidence {
   return {
@@ -39,11 +40,12 @@ class StubProvider implements InsightProvider {
   explains: InsightRequest[] = [];
   reads: AnswerPhotoRequest[] = [];
   explainError: Error | null = null;
+  insight: Insight = INSIGHT;
   reading: AnswerReading = { found: true, text: '答案：$x = 10$' };
   async explainItem(request: InsightRequest) {
     this.explains.push(request);
     if (this.explainError) throw this.explainError;
-    return { value: INSIGHT, run: { stage: 'explain' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
+    return { value: this.insight, run: { stage: 'explain' as const, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' } };
   }
   async readAnswerPhoto(request: AnswerPhotoRequest) {
     this.reads.push(request);
@@ -182,10 +184,14 @@ describe('详情页 AI 解答在后台排队生成', () => {
     expect(stub.explains[1]!.context.observations[0]!.text).toBe('x = 10');
   });
 
-  it('没有学生原作时不推测错因，哪怕模型给了', async () => {
-    const item = seed(evidence([{ id: 't1', kind: 'teacher_note', text: '✗', regionId: null, confidence: 0.9 }]));
+  it('详情接口不给 AI 推测的错因，哪怕缓存里是旧提示词留下的 mistake / cause', async () => {
+    stub.insight = { ...INSIGHT, mistake: '你把两轮传染当成了一轮。', cause: '审题遗漏' } as unknown as Insight;
+    const item = seed(evidence([WORK]));
     await drainInsightQueue();
-    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { answer: INSIGHT.answer, mistake: null, cause: null } });
+    const view = toItemInsight(insightState(item), false);
+    expect(view).toMatchObject({ state: 'ready', answer: INSIGHT.answer });
+    expect(view).not.toHaveProperty('mistake');
+    expect(view).not.toHaveProperty('cause');
   });
 
   it('失败先自动再试一次，还不行等学生点重试；一小时内最多 6 次', async () => {
@@ -251,7 +257,7 @@ describe('详情页 AI 解答在后台排队生成', () => {
     if (state.state !== 'ready') return;
     expect(state.insight.solution).toMatch(/\$\\frac\{x\}\{2\}/);
     expect(state.insight.solution).toContain('| 步骤 | 依据 |');
-    expect(state.insight.mistake).toContain('(1+x)²');
+    expect(state.insight).not.toHaveProperty('mistake');
     expect(state.insight.figure).toMatchObject({ kind: 'html', html: expect.stringContaining('<svg') });
     const solid = seed(evidence([WORK], '△ABC 中，AB = 3，求 BC。'));
     await drainInsightQueue();
