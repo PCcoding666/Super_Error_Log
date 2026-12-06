@@ -108,10 +108,10 @@ export interface CoachProvider {
   coachForPrint(evidence: LearningContext, diagnosis: Diagnosis): Promise<Coaching>;
 }
 
-// ---------- 学生端详情页：答案、解题过程与推测错因 ----------
+// ---------- 学生端详情页：答案与解题过程（不推测错因） ----------
 
 /**
- * 详情页的 AI 参考解答与推测错因（explain 阶段）、拍照答案转写（answer_read 阶段）。StagedProvider 与 MockAiProvider 实现。
+ * 详情页的 AI 参考解答（explain 阶段，不推测错因）、拍照答案转写（answer_read 阶段）。StagedProvider 与 MockAiProvider 实现。
  * 只读题目识别结果和照片，不改证据、不写反思；结果由 insightService 在后台生成、按题目内容缓存。
  */
 export interface InsightProvider {

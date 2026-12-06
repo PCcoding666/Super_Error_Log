@@ -173,9 +173,13 @@ test('详情页：照片、题干、你写的、批改痕迹、章节与知识�
   // 点上方空白处收起（ion-modal 宿主元素一直「可见」，以 overlay-hidden 为准）。
   await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
   await expect(page.getByTestId('trace-sheet')).toHaveClass(/overlay-hidden/);
-  // AI 解答在后台排队生成（mock 模式很快）：错因块里是 AI 推测，正确答案点开是 Markdown 渲染的解题过程和交互图。
-  await expect(page.getByTestId('item-mistake')).toContainText('AI 推测 · 推理步骤');
-  await expect(page.getByTestId('item-mistake')).toContainText('【mock】你写的「x = ');
+  // AI 解答在后台排队生成（mock 模式很快），正确答案点开是 Markdown 渲染的解题过程和交互图。
+  // 错因块只有学生自己的备注，没有 AI 推测（#213）。
+  await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考');
+  await expect(page.getByTestId('item-cause')).toContainText('我的备注');
+  await expect(page.getByTestId('item-mistake')).toHaveCount(0);
+  await expect(page.getByText('AI 推测')).toHaveCount(0);
+  await expect(page.getByText('【mock】你写的')).toHaveCount(0);
   await page.getByTestId('item-answer').click();
   const steps = page.getByTestId('solution-steps');
   await expect(page.getByTestId('solution-answer')).toContainText('【mock】');
@@ -229,7 +233,7 @@ test('详情页：识别错了能改、拍照录入答案、语音记备注', as
   await pair(page);
   await page.getByTestId('item-card').first().click();
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
-  await expect(page.getByTestId('item-mistake')).toContainText('AI 推测');
+  await expect(page.getByTestId('item-cause')).toContainText('我的备注');
   // 改题干：改完页面上换成新文字，解答按新内容重新排队、很快又好了。
   await page.getByTestId('stem-edit').click();
   const input = page.locator('ion-modal[data-testid="text-edit"] textarea');
@@ -239,7 +243,7 @@ test('详情页：识别错了能改、拍照录入答案、语音记备注', as
   await page.getByTestId('text-edit-save').click();
   await expect(page.getByTestId('text-edit')).toHaveClass(/overlay-hidden/);
   await expect(page.getByTestId('question-text')).toContainText('（改过）');
-  await expect(page.getByTestId('item-mistake')).toContainText('【mock】', { timeout: 20_000 });
+  await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
   // 改你写的：只能把认错的字改回来；改成另一个答案会被拒绝，提示留在弹层里。
   await page.getByTestId('item-work').click();
   await page.getByTestId('trace-edit').first().click();
