@@ -201,7 +201,8 @@ it('exposes imported answer observations by fragment ID and appends source-aware
 import { assignDocument, assetLinkRevision } from '../../src/materials/links.js';
 it.each([true,false])('retains provisional photo-answer inclusion %s through document merge and undo',included=>{
  const provisional=fixture(),target=fixture(),store=provisional.store;provisional.add('reference_answer','答案：2');target.add('question','求 1+1');
- if(!included)target.add('teacher_mark','×');
+ // #216: the cross no longer files by itself; file the target explicitly so the merge starts from a filed item.
+ if(!included){target.add('teacher_mark','×');setQuestionIncluded(store,target.question,true,store.getQuestion(target.question)!.revision);}
  setQuestionIncluded(store,provisional.question,included,store.getQuestion(provisional.question)!.revision);
  const document=newId('mdoc');store.db.prepare('INSERT INTO material_document(id,owner_id) VALUES (?,?)').run(document,store.studentId);
  store.db.prepare('UPDATE material_question SET document_id=? WHERE owner_id=? AND id=?').run(document,store.studentId,target.question);

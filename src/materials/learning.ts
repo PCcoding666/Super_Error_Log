@@ -101,7 +101,7 @@ export function sortQuestions<T extends import('./contracts.js').QuestionBundle>
    ||x.photo-y.photo||a.id.localeCompare(b.id);
  });
 }
-/** Automatic filing and early selections need a verified, complete source stem.
+/** Early (preview) selections need a verified, complete source stem before they file.
  * Explicit inclusion of an already extracted low-confidence question keeps its v2 policy. */
 export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, expected:import('./contracts.js').Fragment[]=[]):boolean {
  return !unsupportedSubject(q.subject)&&!q.missing.includes('stem')&&!q.missing.includes('diagram')
@@ -110,6 +110,8 @@ export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, 
   &&q.stem.filter(f=>f.role==='question'&&f.requiresDiagram).every(f=>q.stem.some(d=>diagramCovers(f,d)))
   &&expected.every(f=>q.stem.some(s=>s.fragmentId===f.fragmentId&&s.sourceHash===f.sourceHash&&s.role===f.role));
 }
+/** The pre-#216 automatic-filing evidence test. Kept ONLY to decide whether an item that was already
+ * filed before #216 (no inclusion row) keeps its place; it never files anything by itself any more. */
 function automaticMistake(store:MaterialStore,questionId:string):boolean {
  const q=readQuestion(store,questionId)!;
  if(!verifiedMaterialStem(q,expectedIntakeStem(store,q))) return false;
@@ -119,7 +121,18 @@ function automaticMistake(store:MaterialStore,questionId:string):boolean {
  const marks=decisiveMarks(store,q);
  return marks.some(f=>f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,full).meansWrong);
 }
-export function questionIncluded(store:MaterialStore,questionId:string):boolean { return inclusionIntent(store,questionId)??automaticMistake(store,questionId); }
+/** #216: a question enters the notebook only through an explicit student inclusion (the select endpoint /
+ * inclusion intent); new material never falls back to the automatic evidence test. An item that was
+ * already filed before this change (the old automatic filing left no inclusion row) keeps exactly the
+ * place it had: the same evidence test decides, so existing items keep showing and an undone alias
+ * merge still loses eligibility just as before. */
+export function questionIncluded(store:MaterialStore,questionId:string):boolean {
+ const intent=inclusionIntent(store,questionId);
+ if(intent!==null) return intent;
+ const q=readQuestion(store,questionId);
+ if(!q?.itemId) return false;
+ return automaticMistake(store,questionId);
+}
 /** Fragment ids the student removed from a preview before that question could be filed. */
 function dismissedPreviewFragments(store:MaterialStore):Set<string> {
  const ids=new Set<string>();
@@ -166,7 +179,9 @@ export function syncMaterialLearning(store:MaterialStore):void {
    if(intent===null&&!q.itemId&&q.stem.some(f=>f.role==='question'&&dismissed.has(f.fragmentId))){
     recordInclusion(store,q.id,false,q.revision); continue;
    }
-   const included=intent??automaticMistake(store,q.id);
+   // #216: no automatic filing. Without an explicit intent only an already-filed item (pre-#216
+   // automatic filing or a migrated record) keeps its learning projection; new material waits for a pick.
+   const included=intent??!!q.itemId;
    if(q.missing.includes('stem')) {
     // Retain the learning identity/history, but remove classification whose only
     // supporting stem was moved or undone. Legacy authority was excluded above.
@@ -215,12 +230,13 @@ export function setQuestionIncluded(store:MaterialStore,questionId:string,includ
 }
 
 /** Questions the student can still add in one step: a readable stem, a supported subject,
- * not yet in the notebook, never explicitly removed and not ticked by the teacher.
- * Grouped by the photo of their first stem, in paper and question-number order. */
+ * not yet in the notebook and never explicitly removed. #216: teacher-ticked (right) questions are
+ * offered too — the student decides what is filed. Grouped by the photo of their first stem, in paper
+ * and question-number order. */
 export function notYetIncluded(store:MaterialStore,questions=store.listQuestions(),intents=inclusionIntents(store)):{assetId:string;questions:import('./contracts.js').QuestionBundle[]}[] {
  const groups=new Map<string,import('./contracts.js').QuestionBundle[]>();
  for(const q of sortQuestions(store,questions)){
-  if(q.itemId||q.missing.includes('stem')||unsupportedSubject(q.subject)||intents.has(q.id)||markedRight(q))continue;
+  if(q.itemId||q.missing.includes('stem')||unsupportedSubject(q.subject)||intents.has(q.id))continue;
   const assetId=q.stem.find(f=>f.role==='question')!.assetId;
   groups.set(assetId,[...(groups.get(assetId)??[]),q]);
  }

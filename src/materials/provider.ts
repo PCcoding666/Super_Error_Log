@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
-import { ChatClient, MAX_INPUT_TOKEN_RESERVATION, assertEndpoint, checkStageResult, reserveImageTokens, type ChatOptions, type ChatResponseFormat, type Message, type ModelStage, type StageResult, type StageRun } from '../ai/chatClient.js';
+import { ChatClient, MAX_INPUT_TOKEN_RESERVATION, assertEndpoint, checkStageResult, reserveImageTokens, type BeforeRequestInfo, type ChatOptions, type ChatResponseFormat, type Message, type ModelStage, type StageResult, type StageRun } from '../ai/chatClient.js';
 import { AiError } from '../ai/errors.js';
 import { cropPhoto, normalizePhoto, validateBox, type Box } from '../media/images.js';
 import { canonicalMarkText, markDecidesOutcome, TEACHER_MARK_KINDS } from './markText.js';
@@ -19,17 +19,21 @@ export interface MaterialProvider {
 }
 /** Identity of the preserved original, assigned by the server, never derived from the model JPEG. */
 export type MaterialSource = { assetId: string; revision: number; sourceHash: string };
-export type MaterialRequestExecutor = <T>(stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: () => Promise<void>) => Promise<T>) => Promise<T>;
+export type MaterialRequestExecutor = <T>(stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>) => Promise<T>) => Promise<T>;
 export type MaterialProviderOptions = { mode: 'mock' | 'openai' | 'bailian'; chat?: Omit<ChatOptions, 'signal'> };
 export type MaterialBinding = { source: MaterialSource; request: MaterialRequestExecutor;
   /** Whether this job's stored execution already has a succeeded result for the full stage key (#209 flag flips). */
-  hasStageResult?: (stageKey: string) => boolean };
-function requestHook(options: MaterialProviderOptions, reserve?: () => Promise<void>): () => Promise<void> {
-  return async () => { await reserve?.(); await options.chat?.beforeRequest?.(); };
+  hasStageResult?: (stageKey: string) => boolean;
+  /** Force the legacy locate/read/verify path even when fast intake is enabled (#215 background verification). */
+  forceLegacy?: boolean };
+function requestHook(options: MaterialProviderOptions, reserve?: (info?: BeforeRequestInfo) => Promise<void>): (info?: BeforeRequestInfo) => Promise<void> {
+  return async info => { await reserve?.(info); await options.chat?.beforeRequest?.(info); };
 }
 export const MATERIAL_STAGES = ['material_extract', 'material_verify', 'material_answer', 'material_grade'] as const;
 const ROLES: MaterialRole[] = ['question', 'diagram', 'student_work', 'correction', 'teacher_mark', 'reference_answer', 'unknown'];
-const VERSION = 'material-v1';
+/** Stage-key prefix shared by jobs.ts checkpoints, the background lane and intake progress. */
+export const MATERIAL_VERSION = 'material-v1';
+const VERSION = MATERIAL_VERSION;
 /** Prompt wording revision recorded on runs. Stage keys keep VERSION so stored executions stay readable. */
 const PROMPT_REVISION = 'material-v1.5';
 const MULTI_PAGE_REVISION = 'material-v1.5';
@@ -353,7 +357,9 @@ function classify(error: unknown): MaterialProviderError {
   }
   // Durable retries return the previously persisted, sanitized failure object.
   const saved = error as { code?: unknown; message?: unknown; retryable?: unknown } | null;
-  if (saved && typeof saved.code === 'string' && ['timeout', 'rate_limited', 'provider_unavailable', 'invalid_output', 'unsupported'].includes(saved.code) && typeof saved.message === 'string' && typeof saved.retryable === 'boolean') return new MaterialProviderError(saved.code, saved.message, saved.retryable);
+  // retry_budget_exhausted (#215): a region that used up its stage budget is a region failure, not a page
+  // failure; finishPage's per-fragment catch must be able to classify it like any other model failure.
+  if (saved && typeof saved.code === 'string' && ['timeout', 'rate_limited', 'provider_unavailable', 'invalid_output', 'unsupported', 'retry_budget_exhausted'].includes(saved.code) && typeof saved.message === 'string' && typeof saved.retryable === 'boolean') return new MaterialProviderError(saved.code, saved.message, saved.retryable);
   throw error; // storage/budget failures are not model failures
 }
 
@@ -436,7 +442,7 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
       // off simply runs the legacy flow from the start. Neither case may crash or leave the job stuck.
       // Gate on the capture mode, not on how many pages this call carries: a set page read on its own (the isolated
       // fallback for a page the combined read missed) arrives without `pages` but is still part of a multi-page set.
-      const fast = !multi && intakeFastModeEnabled() && binding.hasStageResult?.(`${VERSION}:${source.revision}:locate`) !== true;
+      const fast = !multi && binding.forceLegacy !== true && intakeFastModeEnabled() && binding.hasStageResult?.(`${VERSION}:${source.revision}:locate`) !== true;
       if (options.mode === 'mock' && fast) {
         mockResult ??= binding.request(`${VERSION}:${source.revision}:fast`, async requestSignal => {
           AbortSignal.any([signal, requestSignal]).throwIfAborted();

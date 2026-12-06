@@ -3,7 +3,7 @@ import { fragmentCropUrl } from '../materials/displayDerivatives.js';
 import { intakeVerdict } from '../materials/grading.js';
 import type { SavedIntakeProgress } from '../materials/intakeProgress.js';
 import type { MaterialStore } from '../materials/store.js';
-import { markedRight, verifiedMaterialStem } from '../materials/learning.js';
+import { verifiedMaterialStem } from '../materials/learning.js';
 import { coveredOptionRow, selectableQuestion } from '../materials/regionPolicy.js';
 import { unsupportedSubject } from '../materials/subjects.js';
 import type { IntakeCandidate, IntakePhoto } from './apiTypes.js';
@@ -22,7 +22,8 @@ export function previewCandidates(progress: SavedIntakeProgress, questions: Ques
   const dismissed = new Set(progress.dismissed ?? []);
   return progress.extraction.fragments.filter(f => selectableQuestion(f) && !dismissed.has(f.fragmentId) && !coveredOptionRow(f, progress.extraction.fragments)).flatMap(fragment => {
     const q = questions.find(q => q.stem.some(f => f.fragmentId === fragment.fragmentId));
-    if (q && (q.itemId || intents.get(q.id) === false || (!progress.selected.includes(fragment.fragmentId) && markedRight(q)))) return [];
+    // #216: a teacher tick no longer hides the row; right questions stay offered until filed or removed.
+    if (q && (q.itemId || intents.get(q.id) === false)) return [];
     return [{ id: `${fragment.fragmentId}:${progress.extraction.revision}`, label: fragment.number ? `第 ${fragment.number} 题` : '题号不清',
       excerpt: fragment.text.slice(0, 60), crop: previewCrop(fragment, 'list'),
       status: previewStatus(progress, fragment, q), submitted: progress.selected.includes(fragment.fragmentId), ...intakeVerdict(q, store) }];

@@ -6,7 +6,7 @@ import { recordAiParse, recordAiUsage, tokenCount } from '../observability/aiUsa
 import { recordAiRaw } from '../observability/aiRaw.js';
 import { withProcessImage } from '../mobile/admission.js';
 import { PreemptedError, withParentPermit } from '../studentHost/parentPermit.js';
-import { FALLBACK_BLOCKED_MESSAGE, withFallbackBudget } from './fallbackBudget.js';
+import { BackgroundFallbackBlockedError, FALLBACK_BLOCKED_MESSAGE, withFallbackBudget } from './fallbackBudget.js';
 
 export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_fast' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read';
 export interface StageRun { stage: ModelStage; model: string; durationMs: number; promptTokens: number | null; completionTokens: number | null; maxTokens: number; thinking: false; promptVersion: string }
@@ -32,9 +32,12 @@ export interface ChatTrace {
 export type ChatResponseFormat =
   | { type: 'json_object' }
   | { type: 'json_schema'; json_schema: { name: string; strict: boolean; schema: Record<string, unknown> } };
+/** Passed to beforeRequest for the pay-as-you-go retry inside one call(): it is the same stage attempt,
+ * not a new one (#215). Request budgets must still run their abort/stale checks but skip the increment. */
+export interface BeforeRequestInfo { failover?: boolean }
 /** background：后台任务（详情页解答的预生成），向父进程借名额时排在前台请求之后。
  * rejectDuplicateKeys：正文对象里出现重复字段即判 invalid_json（JSON.parse 会静默只留最后一个值）。 */
-export interface ChatOptions { baseUrl: string; apiKey: string; models: Record<string, string>; timeoutMs: number; bailianOnly: boolean; maxTokens?: number; trace?: (trace: ChatTrace) => void | Promise<void>; signal?: AbortSignal; beforeRequest?: () => Promise<void>; background?: boolean; rejectDuplicateKeys?: boolean; responseFormat?: ChatResponseFormat }
+export interface ChatOptions { baseUrl: string; apiKey: string; models: Record<string, string>; timeoutMs: number; bailianOnly: boolean; maxTokens?: number; trace?: (trace: ChatTrace) => void | Promise<void>; signal?: AbortSignal; beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>; background?: boolean; rejectDuplicateKeys?: boolean; responseFormat?: ChatResponseFormat }
 export interface Message { role: 'system' | 'user'; content: unknown }
 export const PROMPT_VERSION = 'evidence-v1-20260907';
 export const MAX_INPUT_TOKEN_RESERVATION = 100_000;
@@ -201,11 +204,11 @@ export function checkStageResult<T>(result: StageResult<unknown>, validate: (val
 export class ChatClient {
   constructor(readonly options: ChatOptions) {}
   /** call() followed by checkStageResult(): the validator's verdict is recorded with the call. */
-  async callChecked<T>(stage: ModelStage, messages: Message[], validate: (value: unknown) => T, beforeRequest?: () => Promise<void>): Promise<StageResult<T>> {
+  async callChecked<T>(stage: ModelStage, messages: Message[], validate: (value: unknown) => T, beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>): Promise<StageResult<T>> {
     return checkStageResult(await this.call(stage, messages, beforeRequest), validate);
   }
-  async call(stage: ModelStage, messages: Message[], beforeRequest?: () => Promise<void>): Promise<StageResult<unknown>> {
-    const base = beforeRequest ? { ...this.options, beforeRequest: async () => { await beforeRequest(); await this.options.beforeRequest?.(); } } : this.options;
+  async call(stage: ModelStage, messages: Message[], beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>): Promise<StageResult<unknown>> {
+    const base = beforeRequest ? { ...this.options, beforeRequest: async (info?: BeforeRequestInfo) => { await beforeRequest(info); await this.options.beforeRequest?.(info); } } : this.options;
     // 后台任务的模型名额可以被前台请求要走：父进程一说就中止这次调用（抛 PreemptedError），由调用方稍后重排。
     const preempt = base.background ? new AbortController() : null;
     const o: ChatOptions = preempt ? { ...base, signal: base.signal ? AbortSignal.any([base.signal, preempt.signal]) : preempt.signal } : base;
@@ -228,18 +231,22 @@ export class ChatClient {
         o.signal?.throwIfAborted();
         if (!(error instanceof FailoverError)) throw error;
         // 备用是按量付费：每日上限（跨进程计数）到了就停，并给出说清楚的提示；绝不降级为 Mock。
-        return withFallbackBudget({ operation: stage, primaryError: error.kind, primaryHttpStatus: error.httpStatus },
-          () => this.complete(stage, messages, o),
-          blocked => blocked.reason === 'config'
-            ? new AiError('unsupported', '备用 AI 通道的每日上限配置无效（SEL_AI_FALLBACK_DAILY_CALLS / SEL_AI_FALLBACK_DAILY_TOKENS 必须是非负整数）')
-            : new AiError('rate_limited', FALLBACK_BLOCKED_MESSAGE),
+        // Background calls (#215) have their own daily cap and fail the background row, never the foreground.
+        return withFallbackBudget({ operation: stage, primaryError: error.kind, primaryHttpStatus: error.httpStatus, background: o.background === true },
+          () => this.complete(stage, messages, o, true),
+          blocked => {
+            if (o.background) return new BackgroundFallbackBlockedError(blocked.reason);
+            return blocked.reason === 'config'
+              ? new AiError('unsupported', '备用 AI 通道的每日上限配置无效（SEL_AI_FALLBACK_DAILY_CALLS / SEL_AI_FALLBACK_DAILY_TOKENS 必须是非负整数）')
+              : new AiError('rate_limited', FALLBACK_BLOCKED_MESSAGE);
+          },
           result => (result.run.promptTokens ?? 0) + (result.run.completionTokens ?? 0) || null);
       }
     };
     return vision ? withParentPermit('ai', run, { background: o.background, onPreempt: preempt ? () => preempt.abort(new PreemptedError()) : undefined }) : run();
   }
 
-  private async complete(stage: ModelStage, messages: Message[], o: ChatOptions): Promise<StageResult<unknown>> {
+  private async complete(stage: ModelStage, messages: Message[], o: ChatOptions, failover = false): Promise<StageResult<unknown>> {
     const model = o.models[stage]!;
     const maxTokens = o.maxTokens ?? 8192;
     if (!Number.isInteger(maxTokens) || maxTokens < 128 || maxTokens > 16384 || !Number.isFinite(o.timeoutMs) || o.timeoutMs < 1) throw new AiError('unsupported', '模型 token/超时限制无效');
@@ -248,7 +255,7 @@ export class ChatClient {
       response_format: responseFormat, ...(o.bailianOnly || model.startsWith('qwen') ? { enable_thinking: false } : {}) };
     // Reservation errors must never be classified as provider failures.
     o.signal?.throwIfAborted();
-    await o.beforeRequest?.();
+    await o.beforeRequest?.(failover ? { failover: true } : undefined);
     o.signal?.throwIfAborted();
     const started = Date.now(); const usageId = crypto.randomUUID(); const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), o.timeoutMs);
