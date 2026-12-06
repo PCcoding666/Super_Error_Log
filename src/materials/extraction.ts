@@ -10,6 +10,7 @@ import { reconcileAsset } from './matching.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { persistFragmentCrops } from './displayDerivatives.js';
+import { BackgroundVerify, fastStageSucceeded } from './backgroundVerify.js';
 import { assertMaterialProviderConfigured, createMaterialProvider, MaterialProviderError, PartialMaterialExtractionError, validateMaterialExtraction, type ExtractedMaterial, type MaterialProvider, type MaterialProviderOptions } from './provider.js';
 
 type Input = { asset_id: string; revision: number; sourceHash: string; storage_path: string; hints_json: string };
@@ -99,7 +100,7 @@ function armUncoveredFollowers(store: MaterialStore, leadAssetId: string, covere
 }
 
 /** Persists source evidence only. Question/document association belongs to the reconciler. */
-export async function extractMaterial(store: MaterialStore, provider: MaterialProvider, jobId: string, signal: AbortSignal, reconcile?: MaterialReconciler, jobs?: MaterialJobs): Promise<void> {
+export async function extractMaterial(store: MaterialStore, provider: MaterialProvider, jobId: string, signal: AbortSignal, reconcile?: MaterialReconciler, jobs?: MaterialJobs, backgroundVerify?: BackgroundVerify): Promise<void> {
   const row = input(store, jobId); const source = { assetId: row.asset_id, revision: row.revision, sourceHash: row.sourceHash };
   const hints = JSON.parse(row.hints_json) as CaptureHints;
   const pages = hints.captureMode === 'multi' ? await setPages(store, row.asset_id) : [];
@@ -182,6 +183,11 @@ export async function extractMaterial(store: MaterialStore, provider: MaterialPr
     // A later page may attach a same-question diagram or continuation. Evaluate
     // saved selections only after every page in this result has been reconciled.
     for (const extraction of storedBundle) completeIntakeProgress(store, jobId, extraction, !!partial);
+    // #215: a persisted single-page FAST result gets one background verification. Legacy-mode and
+    // multi-page jobs never enqueue; the lane itself is a no-op unless both flags are on.
+    if (backgroundVerify && jobs && !signal.aborted && hints.captureMode !== 'multi' && persisted.includes(row.asset_id) && fastStageSucceeded(jobs.execution(jobId), row.revision)) {
+      backgroundVerify.enqueue(row.asset_id, row.revision);
+    }
     // Questions exist now. Grade readable work in the background. A full queue must not fail extract.
     if (jobs && !signal.aborted) for (const extraction of storedBundle) requestIntakeGrades(store, jobs, extraction.assetId);
     if (partial) throw partial.failure;
@@ -193,9 +199,10 @@ export async function extractMaterial(store: MaterialStore, provider: MaterialPr
 /** Configure before jobs.resume(): a fresh closure binds each job's source and durable request executor. */
 export function registerMaterialExtraction(store: MaterialStore, jobs: MaterialJobs, uploads: MaterialUploads, options: MaterialProviderOptions, reconcile?: MaterialReconciler): void {
   assertMaterialProviderConfigured(options);
+  const backgroundVerify = new BackgroundVerify(store, jobs, jobs.scheduler, options);
   jobs.register('extract', async (jobId, signal) => {
     const row = input(store, jobId); const source = uploads.source(row.asset_id);
-    const provider = createMaterialProvider(options, { source: { assetId: row.asset_id, revision: row.revision, sourceHash: source.sourceHash }, request: (key, invoke) => jobs.request(jobId, key, invoke) });
-    await extractMaterial(store, provider, jobId, signal, reconcile, jobs);
+    const provider = createMaterialProvider(options, { source: { assetId: row.asset_id, revision: row.revision, sourceHash: source.sourceHash }, request: (key, invoke) => jobs.request(jobId, key, invoke), hasStageResult: key => jobs.execution(jobId).stages[key]?.state === 'succeeded' });
+    await extractMaterial(store, provider, jobId, signal, reconcile, jobs, backgroundVerify);
   });
 }

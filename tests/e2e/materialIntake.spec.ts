@@ -40,18 +40,18 @@ test('new account picks 高中, sees what was not included and includes a whole 
     await photo(page, 'PAGE ONE');
     await settled(g);
     await page.goto(g.base + '/s/materials');
-    // The "-6" deduction is included automatically; the other two wait for one tap.
+    // #216: the "-6" deduction no longer files itself — all three questions wait for one tap.
     const metas = page.getByTestId('material-question-meta');
     await expect(metas.filter({ hasText: '求 f(2)' })).toContainText('数学');
-    await expect(metas.filter({ hasText: '求 f(2)' })).toContainText('已收录');
+    await expect(metas.filter({ hasText: '求 f(2)' })).toContainText('未收录');
     await expect(metas.filter({ hasText: '解方程 2x+1=5。' })).toContainText('未收录');
-    await expect(page.getByText('照片 1：本页还有 2 道没收录')).toBeVisible();
+    await expect(page.getByText('照片 1：本页还有 3 道没收录')).toBeVisible();
     // The notebook points back to the questions waiting to be included.
     await page.goto(g.base + '/s/items');
-    await expect(page.getByTestId('material-intake')).toContainText('还有 2 道题没收进错题本');
-    await page.getByRole('link', { name: /还有 2 道题没收进错题本/ }).click();
-    await page.getByRole('button', { name: '本页 2 道全部收录' }).click();
-    await expect(page.getByTestId('include-done')).toContainText('已收进错题本 2 道。');
+    await expect(page.getByTestId('material-intake')).toContainText('还有 3 道题没收进错题本');
+    await page.getByRole('link', { name: /还有 3 道题没收进错题本/ }).click();
+    await page.getByRole('button', { name: '本页 3 道全部收录' }).click();
+    await expect(page.getByTestId('include-done')).toContainText('已收进错题本 3 道。');
     await expect(page.getByTestId('material-pending')).toHaveCount(0);
     await expect(page.getByTestId('material-inclusion').filter({ hasText: '未收录' })).toHaveCount(0);
     // Second page: tick one question only.
@@ -91,8 +91,12 @@ test('failed photos are summarized at the top and re-extracted in one tap; the p
     // While the retry runs the page polls; the result appears without a manual refresh.
     await expect(page.getByTestId('material-status')).toContainText('正在整理 1 张照片');
     await expect(page.getByTestId('material-done')).toContainText('照片都整理好了，共找到 1 道题。', { timeout: 30000 });
-    await expect(page.getByTestId('material-question-meta')).toContainText('已收录');
+    // #216: the retried cross is offered, not filed; one explicit tap files it.
+    await expect(page.getByTestId('material-question-meta')).toContainText('未收录');
     await expect(page.getByTestId('material-failed')).toHaveCount(0);
+    expect((await g.snapshot()).error_item).toHaveLength(0);
+    await page.getByRole('button', { name: '本页 1 道全部收录' }).click();
+    await expect(page.getByTestId('include-done')).toContainText('已收进错题本 1 道。');
     expect((await g.snapshot()).error_item).toHaveLength(1);
   } finally { await g.close(); }
 });

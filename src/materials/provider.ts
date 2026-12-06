@@ -1,12 +1,13 @@
 import sharp from 'sharp';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
-import { ChatClient, MAX_INPUT_TOKEN_RESERVATION, assertEndpoint, checkStageResult, reserveImageTokens, type ChatOptions, type Message, type ModelStage, type StageResult, type StageRun } from '../ai/chatClient.js';
+import { ChatClient, MAX_INPUT_TOKEN_RESERVATION, assertEndpoint, checkStageResult, reserveImageTokens, type BeforeRequestInfo, type ChatOptions, type Message, type ModelStage, type StageResult, type StageRun } from '../ai/chatClient.js';
 import { AiError } from '../ai/errors.js';
 import { cropPhoto, normalizePhoto, validateBox, type Box } from '../media/images.js';
-import { canonicalMarkText, markDecidesOutcome } from './markText.js';
+import { canonicalMarkText, markDecidesOutcome, TEACHER_MARK_KINDS } from './markText.js';
 import { assignUniqueSideDiagramNumbers, mergeOptionOnlyFragments } from './regionPolicy.js';
 import { unsupportedSubject } from './subjects.js';
+import { FAST_INSTRUCTION, FAST_MAX_TOKENS, FAST_SCHEMA, intakeFastModeEnabled, mapFastPage, mockFastPage, validateFastPage, type FastPage } from './fastExtract.js';
 import type { CaptureHints, CapturePageKind, DocumentClues, Extraction, Fragment, MaterialRole, Grade, ReferenceAnswer } from './contracts.js';
 
 /** One saved page of a multi-page submission. Coordinates in the model output stay on the current page. */
@@ -18,15 +19,21 @@ export interface MaterialProvider {
 }
 /** Identity of the preserved original, assigned by the server, never derived from the model JPEG. */
 export type MaterialSource = { assetId: string; revision: number; sourceHash: string };
-export type MaterialRequestExecutor = <T>(stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: () => Promise<void>) => Promise<T>) => Promise<T>;
+export type MaterialRequestExecutor = <T>(stageKey: string, invoke: (signal: AbortSignal, beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>) => Promise<T>) => Promise<T>;
 export type MaterialProviderOptions = { mode: 'mock' | 'openai' | 'bailian'; chat?: Omit<ChatOptions, 'signal'> };
-export type MaterialBinding = { source: MaterialSource; request: MaterialRequestExecutor };
-function requestHook(options: MaterialProviderOptions, reserve?: () => Promise<void>): () => Promise<void> {
-  return async () => { await reserve?.(); await options.chat?.beforeRequest?.(); };
+export type MaterialBinding = { source: MaterialSource; request: MaterialRequestExecutor;
+  /** Whether this job's stored execution already has a succeeded result for the full stage key (#209 flag flips). */
+  hasStageResult?: (stageKey: string) => boolean;
+  /** Force the legacy locate/read/verify path even when fast intake is enabled (#215 background verification). */
+  forceLegacy?: boolean };
+function requestHook(options: MaterialProviderOptions, reserve?: (info?: BeforeRequestInfo) => Promise<void>): (info?: BeforeRequestInfo) => Promise<void> {
+  return async info => { await reserve?.(info); await options.chat?.beforeRequest?.(info); };
 }
 export const MATERIAL_STAGES = ['material_extract', 'material_verify', 'material_answer', 'material_grade'] as const;
 const ROLES: MaterialRole[] = ['question', 'diagram', 'student_work', 'correction', 'teacher_mark', 'reference_answer', 'unknown'];
-const VERSION = 'material-v1';
+/** Stage-key prefix shared by jobs.ts checkpoints, the background lane and intake progress. */
+export const MATERIAL_VERSION = 'material-v1';
+const VERSION = MATERIAL_VERSION;
 /** Prompt wording revision recorded on runs. Stage keys keep VERSION so stored executions stay readable. */
 const PROMPT_REVISION = 'material-v1.5';
 const MULTI_PAGE_REVISION = 'material-v1.5';
@@ -350,7 +357,9 @@ function classify(error: unknown): MaterialProviderError {
   }
   // Durable retries return the previously persisted, sanitized failure object.
   const saved = error as { code?: unknown; message?: unknown; retryable?: unknown } | null;
-  if (saved && typeof saved.code === 'string' && ['timeout', 'rate_limited', 'provider_unavailable', 'invalid_output', 'unsupported'].includes(saved.code) && typeof saved.message === 'string' && typeof saved.retryable === 'boolean') return new MaterialProviderError(saved.code, saved.message, saved.retryable);
+  // retry_budget_exhausted (#215): a region that used up its stage budget is a region failure, not a page
+  // failure; finishPage's per-fragment catch must be able to classify it like any other model failure.
+  if (saved && typeof saved.code === 'string' && ['timeout', 'rate_limited', 'provider_unavailable', 'invalid_output', 'unsupported', 'retry_budget_exhausted'].includes(saved.code) && typeof saved.message === 'string' && typeof saved.retryable === 'boolean') return new MaterialProviderError(saved.code, saved.message, saved.retryable);
   throw error; // storage/budget failures are not model failures
 }
 
@@ -362,6 +371,10 @@ export function validateMaterialExtraction(value: Extraction, source: MaterialSo
   for (const f of value.fragments) {
     if (f.assetId !== source.assetId || f.sourceHash !== source.sourceHash || ids.has(f.fragmentId) || !str(f.fragmentId, 128) || !['passed', 'low', 'failed', 'unchecked'].includes(f.check)) return invalid();
     ids.add(f.fragmentId); integer(f.revision, 1); box(f.box); role(f.role); str(f.text); number(f.number); number(f.subpart); page(f.page); integer(f.order, 0); bool(f.requiresDiagram); list(f.uncertainties);
+    // Optional fast-intake fields (#209). Absent on legacy fragments; present ones must still have the right type.
+    if (f.markKind !== undefined && !TEACHER_MARK_KINDS.includes(f.markKind)) return invalid();
+    if (f.chapter !== undefined && f.chapter !== null && (typeof f.chapter !== 'string' || f.chapter.length > 256)) return invalid();
+    if (f.knowledgePoints !== undefined && (!Array.isArray(f.knowledgePoints) || f.knowledgePoints.length > 128 || f.knowledgePoints.some(k => typeof k !== 'string' || k.length > 1000))) return invalid();
   }
   if (!Array.isArray(value.runs)) return invalid();
   return value;
@@ -372,6 +385,8 @@ export function assertMaterialProviderConfigured(options: MaterialProviderOption
   if (!['bailian', 'openai'].includes(options.mode) || !options.chat?.apiKey.trim()) throw new Error('缺少 SEL_AI_API_KEY：材料处理不会降级为 Mock');
   assertEndpoint(options.chat.baseUrl, options.mode === 'bailian' || options.chat.bailianOnly);
   for (const stage of MATERIAL_STAGES) if (!options.chat.models[stage]?.trim()) throw new Error(`缺少 SEL_AI_MODEL_${stage.toUpperCase()}（或通用的 SEL_AI_MODEL）`);
+  // Fast intake is opt-in: its model is required only while the flag is on (#209).
+  if (intakeFastModeEnabled() && !options.chat.models.material_fast?.trim()) throw new Error('缺少 SEL_AI_MODEL_MATERIAL_FAST（或通用的 SEL_AI_MODEL）');
 }
 
 /** Room left for the prompt, labels and per-message allowance when a multi-page locate carries every page at once. */
@@ -420,6 +435,28 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
     async extract(input, signal) {
       signal.throwIfAborted();
       if (input.assetId !== source.assetId || input.revision !== source.revision) return invalid();
+      const multi = input.hints.captureMode === 'multi';
+      const together = multi && (input.pages ?? []).length > 1;
+      // Fast intake is single-page only (#209). A job whose stored execution already has a legacy locate
+      // result continues the legacy flow even when the flag is now on; a stored fast result with the flag
+      // off simply runs the legacy flow from the start. Neither case may crash or leave the job stuck.
+      // Gate on the capture mode, not on how many pages this call carries: a set page read on its own (the isolated
+      // fallback for a page the combined read missed) arrives without `pages` but is still part of a multi-page set.
+      const fast = !multi && binding.forceLegacy !== true && intakeFastModeEnabled() && binding.hasStageResult?.(`${VERSION}:${source.revision}:locate`) !== true;
+      if (options.mode === 'mock' && fast) {
+        mockResult ??= binding.request(`${VERSION}:${source.revision}:fast`, async requestSignal => {
+          AbortSignal.any([signal, requestSignal]).throwIfAborted();
+          const mapped = mapFastPage(validateFastPage(mockFastPage()), source);
+          const unsupported = unsupportedSubject(mapped.document.subject);
+          return validateMaterialExtraction({ assetId: source.assetId, revision: source.revision, document: mapped.document,
+            fragments: unsupported ? [] : mapped.fragments,
+            warnings: unsupported ? [...mapped.warnings, 'unsupported_subject'] : mapped.warnings, runs: [] }, source);
+        });
+        const mocked = await mockResult; signal.throwIfAborted();
+        await input.onProgress?.({ phase: 'located', extraction: structuredClone(mocked) });
+        signal.throwIfAborted();
+        return structuredClone(mocked);
+      }
       if (options.mode === 'mock') {
         mockResult ??= binding.request(`${VERSION}:${source.revision}:mock`, async requestSignal => {
           AbortSignal.any([signal, requestSignal]).throwIfAborted();
@@ -434,13 +471,12 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
       const resize = (image: Buffer) => sharp(image, { limitInputPixels: 40_000_000 }).resize({ width: 4096, height: 4096, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
       const bytes = await resize(input.bytes);
       const runs: Extraction['runs'] = [];
-      const multi = input.hints.captureMode === 'multi';
       const promptVersion = multi ? MULTI_PAGE_REVISION : PROMPT_REVISION;
       const submission = multi ? { captureMode: 'multi' as const, pageIndex: input.hints.pageIndex ?? null, pageCount: input.hints.pageCount ?? null, pageKind: input.hints.pageKind ?? null, instruction: MULTI_PAGE_READ_NOTE } : undefined;
-      const invoke = async <T>(stage: ModelStage, key: string, operation: string, payload: Record<string, unknown>, images: Buffer[], validate: (value: unknown) => T, labels?: string[], echo: MaterialSource = source, timeoutMs?: number): Promise<T> => {
+      const invoke = async <T>(stage: ModelStage, key: string, operation: string, payload: Record<string, unknown>, images: Buffer[], validate: (value: unknown) => T, labels?: string[], echo: MaterialSource = source, timeoutMs?: number, maxTokens?: number): Promise<T> => {
         const result = await binding.request<StageResult<T>>(`${VERSION}:${source.revision}:${key}`, async (requestSignal, beforeRequest) => {
           const combined = AbortSignal.any([signal, requestSignal]); combined.throwIfAborted();
-          const client = new ChatClient({ ...options.chat!, ...(timeoutMs ? { timeoutMs } : {}), bailianOnly: options.mode === 'bailian' || options.chat!.bailianOnly, signal: combined, beforeRequest: requestHook(options, beforeRequest) });
+          const client = new ChatClient({ ...options.chat!, ...(timeoutMs ? { timeoutMs } : {}), ...(maxTokens ? { maxTokens } : {}), bailianOnly: options.mode === 'bailian' || options.chat!.bailianOnly, signal: combined, beforeRequest: requestHook(options, beforeRequest) });
           const content: { type: string; text?: string; image_url?: { url: string } }[] = [{ type: 'text', text: JSON.stringify({ operation, source: echo, ...payload }) }];
           images.forEach((item, index) => {
             const label = labels?.[index];
@@ -550,8 +586,38 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         return validateMaterialExtraction({ assetId: pageSource.assetId, revision: pageSource.revision, document: located.document, fragments, warnings, runs: [] }, pageSource);
       };
       const ordered = (input.pages ?? []).slice().sort((a, b) => a.pageIndex - b.pageIndex || a.assetId.localeCompare(b.assetId)).slice(0, 8);
-      const together = multi && ordered.length > 1;
       if (!together) {
+        if (fast) {
+          // One call returns the whole page; a structure failure gets exactly one more call, then the
+          // extract fails non-retryably with nothing published or persisted (#209).
+          const payload = { hints: input.hints, instruction: FAST_INSTRUCTION, schema: FAST_SCHEMA };
+          // The whole boundary check runs inside the call, so a page the mapper or validateMaterialExtraction would
+          // reject is an invalid_output of that call: it is not checkpointed as succeeded and it gets the fast:2 sample.
+          const fastExtraction = (fastPage: FastPage): Extraction => {
+            const mapped = mapFastPage(fastPage, source);
+            const unsupported = unsupportedSubject(mapped.document.subject);
+            return validateMaterialExtraction({ assetId: source.assetId, revision: source.revision, document: mapped.document,
+              fragments: unsupported ? [] : mapped.fragments,
+              warnings: unsupported ? [...mapped.warnings, 'unsupported_subject'] : mapped.warnings, runs: [] }, source);
+          };
+          const checked = (value: unknown): FastPage => { const fastPage = validateFastPage(value); fastExtraction(fastPage); return fastPage; };
+          let page: FastPage;
+          try {
+            page = await invoke('material_fast', 'fast', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS);
+          } catch (error) {
+            if (signal.aborted) throw error;
+            const classified = classify(error);
+            // Timeouts and rate limits keep the job-level retry; only a structure rejection is retried here.
+            if (classified.code !== 'invalid_output' || classified.retryable) throw error;
+            page = await invoke('material_fast', 'fast:2', 'fast', payload, [bytes], checked, undefined, source, undefined, FAST_MAX_TOKENS);
+          }
+          const extraction = fastExtraction(page);
+          signal.throwIfAborted();
+          await input.onProgress?.({ phase: 'located', extraction: structuredClone(extraction) });
+          signal.throwIfAborted();
+          extraction.runs = [...runs];
+          return extraction;
+        }
         const located = await invoke('material_extract', 'locate', 'locate', {
           hints: input.hints,
           marks: LOCATE_MARK_NOTE,

@@ -69,3 +69,21 @@ export function teacherMarkMeansRight(raw:string,fullMarks:number|null=null):boo
 export function markDecidesOutcome(raw:string,fullMarks:number|null=null):boolean {
  return teacherMarkMeansWrong(raw,fullMarks)||teacherMarkMeansRight(raw,fullMarks);
 }
+/** Red-pen mark kinds reported by fast intake (#209). Only fast-mode teacher_mark fragments carry one. */
+export const TEACHER_MARK_KINDS = ['tick', 'cross', 'slash', 'half', 'circle', 'score', 'writing'] as const;
+export type TeacherMarkKind = typeof TEACHER_MARK_KINDS[number];
+/** Praise written in red pen is not a correction. Whole-text match, case-insensitive for `good`. */
+const WRITTEN_PRAISE = /^(?:很好|不错|真棒|正确|满分|good)$/iu;
+/**
+ * Verdict for a teacher-mark fragment. Without `markKind` this is exactly the existing text rules.
+ * A red-pen written correction (`markKind: 'writing'`) counts as wrong unless the text is a right mark
+ * or praise (#209 maintainer decision); the existing functions themselves are unchanged.
+ */
+export function markFragmentVerdict(fragment: { text: string; markKind?: TeacherMarkKind }, fullMarks: number | null = null): { meansWrong: boolean; outcome: 'wrong' | 'partial' | 'right' | null } {
+ const outcome = markOutcome(fragment.text, fullMarks);
+ if (fragment.markKind === 'writing' && outcome !== 'right' && !teacherMarkMeansRight(fragment.text, fullMarks)) {
+  const text = fragment.text.trim().replace(/[。.!！,，;；]+$/u, '').replace(/\s+/gu, ' ');
+  if (!WRITTEN_PRAISE.test(text)) return { meansWrong: true, outcome: 'wrong' };
+ }
+ return { meansWrong: outcome === 'wrong' || outcome === 'partial', outcome };
+}

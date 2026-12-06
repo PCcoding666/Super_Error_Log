@@ -35,7 +35,7 @@ async function settled(jobs: MaterialJobs, id: string, state: string) {
 const transient = () => Object.assign(new Error('synthetic busy'), { code: 'provider_unavailable', retryable: true });
 
 describe('durable material scheduling', () => {
-  it.each([false, true])('counts Token Plan and backup HTTP in the same persisted budget (success=%s)', async success => {
+  it.each([false, true])('Token Plan failover shares one persisted attempt with its primary request (#215, success=%s)', async success => {
     vi.stubEnv('SEL_TOKEN_PLAN_API_KEY', 'synthetic-plan');
     let recovered=false;
     const fetcher=vi.fn().mockImplementation(()=>Promise.resolve(success && fetcher.mock.calls.length===2 || recovered
@@ -52,9 +52,11 @@ describe('durable material scheduling', () => {
       await f.jobs.request(id,'stage',invoke); // successful checkpoint must not invoke again
     });
     const ticket=f.jobs.enqueue('answer',f.question,randomUUID(),'basis');await settled(f.jobs,ticket.id,success?'succeeded':'failed');
-    expect(fetcher).toHaveBeenCalledTimes(success?2:3);
-    expect(f.jobs.execution(ticket.id).stages.stage).toMatchObject({attempts:success?2:3});
-    if(!success){recovered=true;f.jobs.retry(ticket.id,randomUUID());await settled(f.jobs,ticket.id,'succeeded');expect(fetcher).toHaveBeenCalledTimes(4);expect(f.jobs.execution(ticket.id).stages.stage).toMatchObject({round:2,attempts:1});}
+    // #215: the pay-as-you-go retry inside one call is the SAME attempt. A failed stage gets 3 real
+    // tries = 3 primary + 3 fallback HTTP requests, not 1.5 tries caused by counting the failover.
+    expect(fetcher).toHaveBeenCalledTimes(success?2:6);
+    expect(f.jobs.execution(ticket.id).stages.stage).toMatchObject({attempts:success?1:3});
+    if(!success){expect(f.jobs.execution(ticket.id).stages.stage!.error).toMatchObject({code:'provider_unavailable'});recovered=true;f.jobs.retry(ticket.id,randomUUID());await settled(f.jobs,ticket.id,'succeeded');expect(fetcher).toHaveBeenCalledTimes(7);expect(f.jobs.execution(ticket.id).stages.stage).toMatchObject({round:2,attempts:1});}
   });
   it('keeps missing handlers pending and shares capacity with legacy work', async () => {
     const f = await fixture(1);

@@ -50,6 +50,13 @@ test('select-all still only adds, candidates delete without filing, filed questi
     await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state)))).toBe(true);
     const photo = page.locator('section.intake-photo');
     await expect(photo.getByText('KEEP-CANDIDATE')).toBeVisible({ timeout: 20_000 });
+    // #216: the two crosses no longer file themselves — they are offered, preselected. File them
+    // explicitly so the filed-question delete/swipe flows below still have their rows.
+    await expect(photo.getByTestId('pick-candidate')).toHaveCount(4, { timeout: 20_000 });
+    await expect(photo.getByTestId('pick-submit')).toHaveText('加入 2 道');
+    await photo.getByTestId('pick-submit').click();
+    await expect(photo.getByTestId('intake-question')).toHaveCount(2, { timeout: 20_000 });
+    posts.length = 0;
     await expect(photo.getByTestId('pick-candidate')).toHaveCount(2);
     await expect(photo.getByTestId('intake-question')).toHaveCount(2);
     expect((await g.snapshot()).error_item!.some(item => String(item.text_excerpt).includes('DROP-CANDIDATE'))).toBe(false);
