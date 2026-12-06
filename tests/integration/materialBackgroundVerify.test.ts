@@ -15,6 +15,7 @@ import { extractMaterial, registerMaterialExtraction } from '../../src/materials
 import { BackgroundVerify } from '../../src/materials/backgroundVerify.js';
 import { createMaterialProvider, type MaterialProviderOptions } from '../../src/materials/provider.js';
 import { latestFragments } from '../../src/materials/queries.js';
+import { setQuestionIncluded } from '../../src/materials/learning.js';
 import { ChatClient, type ChatOptions } from '../../src/ai/chatClient.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import { FALLBACK_LEDGER_FILE, readFallbackToday } from '../../src/ai/fallbackBudget.js';
@@ -201,6 +202,10 @@ describe('end-to-end correction through the production wiring (mock mode)', () =
     const saved = await f.uploads.save(f.input);
     await expect.poll(() => f.jobs.get(saved.job.id)?.state).toBe('succeeded');
     await expect.poll(() => rows(f).length).toBe(1);
+    // #216: nothing is filed automatically any more; the student picks question 1, so the lane also
+    // exercises the filed-item path (excerpt refresh) next to an unfiled question 2.
+    const first = f.store.listQuestions().find(q => q.number === '1')!;
+    expect(setQuestionIncluded(f.store, first.id, true, first.revision).itemId).toBeTruthy();
     // The trigger fires while the extract job is still running; the gate defers, the watchdog resume drives it.
     await f.scheduler.resumeIncompleteJobs();
     await expect.poll(() => rows(f)[0]!.state, { timeout: 10000 }).toBe('succeeded');
