@@ -14,6 +14,7 @@ import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
 import { dismissPreviewCandidates, readIntakeProgress, selectPreviewCandidates } from '../../src/materials/intakeProgress.js';
+import { includeQuestions } from '../../src/materials/learning.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import { AdmissionController } from '../../src/mobile/admission.js';
@@ -101,7 +102,7 @@ describe('multi-page capture', () => {
     expect(f.db.prepare('SELECT count(*) n FROM error_item').get()).toEqual({ n: 0 });
   });
 
-  it('files a located question when extraction later finds a cross and the student did not dismiss it', async () => {
+  it('#216: a located question with a later cross is offered, not filed, until the student picks it', async () => {
     const f = await fixture();
     const paper = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 'paper.jpg', bytes: await f.jpeg('#fff'), hints: { captureMode: 'single' } });
     const lead = pageExtraction(f.uploads, paper.assetId, 'question', '1. KEEP-MARK 求 x。');
@@ -112,7 +113,12 @@ describe('multi-page capture', () => {
       return marked;
     } }, paper.job.id, new AbortController().signal);
     expect(f.store.listQuestions()).toHaveLength(1);
-    expect(f.store.listQuestions()[0]!.itemId).toBeTruthy();
+    // The cross suggests wrong but files nothing by itself.
+    expect(f.store.listQuestions()[0]!.itemId).toBeNull();
+    expect(f.db.prepare('SELECT count(*) n FROM error_item').get()).toEqual({ n: 0 });
+    const question = f.store.listQuestions()[0]!;
+    expect(includeQuestions(f.store, [{ questionId: question.id, revision: question.revision }])).toEqual({ included: 1, skipped: 0 });
+    expect(f.store.getQuestion(question.id)!.itemId).toBeTruthy();
     expect(f.db.prepare('SELECT count(*) n FROM error_item').get()).toEqual({ n: 1 });
   });
 
@@ -153,13 +159,16 @@ describe('multi-page capture', () => {
     const openQuestion = f.store.listQuestions().find(question => question.stem.some(fragment => fragment.text.includes('OPEN-Q')))!;
     const filedQuestion = f.store.listQuestions().find(question => question.stem.some(fragment => fragment.text.includes('FILED-Q')))!;
     expect(openQuestion.itemId).toBeNull();
-    expect(filedQuestion.itemId).toBeTruthy();
+    // #216: the cross no longer files by itself; file it explicitly so the "already filed" case below holds.
+    expect(filedQuestion.itemId).toBeNull();
+    expect(includeQuestions(f.store, [{ questionId: filedQuestion.id, revision: filedQuestion.revision }])).toEqual({ included: 1, skipped: 0 });
+    expect(f.store.getQuestion(filedQuestion.id)!.itemId).toBeTruthy();
     const openFragment = openQuestion.stem.find(fragment => fragment.role === 'question')!.fragmentId;
     const filedFragment = filedQuestion.stem.find(fragment => fragment.role === 'question')!.fragmentId;
     expect(dismissPreviewCandidates(f.store, openPaper.assetId, [{ questionId: openFragment, revision: 1 }])).toEqual({ dismissed: [openFragment], skipped: [] });
     expect(f.db.prepare('SELECT included FROM material_inclusion WHERE owner_id=? AND question_id=?').get(f.store.studentId, openQuestion.id)).toEqual({ included: 0 });
     expect(f.store.getQuestion(openQuestion.id)!.itemId).toBeNull();
-    const kept = filedQuestion.itemId;
+    const kept = f.store.getQuestion(filedQuestion.id)!.itemId;
     expect(dismissPreviewCandidates(f.store, filedPaper.assetId, [{ questionId: filedFragment, revision: 1 }])).toEqual({ dismissed: [], skipped: [filedFragment] });
     expect(f.store.getQuestion(filedQuestion.id)!.itemId).toBe(kept);
     expect(f.db.prepare('SELECT count(*) n FROM error_item').get()).toEqual({ n: 1 });

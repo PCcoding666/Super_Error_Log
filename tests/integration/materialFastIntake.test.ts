@@ -13,7 +13,7 @@ import { MaterialStore } from '../../src/materials/store.js';
 import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { registerMaterialExtraction } from '../../src/materials/extraction.js';
-import { syncMaterialLearning } from '../../src/materials/learning.js';
+import { includeQuestions, questionIntakeVerdict, setQuestionIncluded, syncMaterialLearning } from '../../src/materials/learning.js';
 import { createMaterialProvider, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
@@ -251,7 +251,7 @@ describe('fast intake persistence and learning', () => {
     expect(f.db.prepare('SELECT extraction_json,status FROM material_asset WHERE id=?').get(saved.assetId)).toEqual({ extraction_json: null, status: 'saved' });
   });
 
-  it('files cross and written-correction questions with chapter and knowledge tags; tick and continuation stay out', async () => {
+  it('explicit picks file cross and written-correction questions with chapter and knowledge tags; tick and continuation stay out until picked', async () => {
     flag('1');
     const page = {
       page: { subject: '数学', title: 'Synthetic fast exam', printedPage: 1, printedCode: null },
@@ -282,13 +282,18 @@ describe('fast intake persistence and learning', () => {
     expect(f.requests).toHaveLength(1);
     const questions = f.store.listQuestions();
     const byNumber = (n: string) => questions.find(q => q.number === n)!;
-    expect(byNumber('3').itemId).toBeTruthy();
-    expect(byNumber('5').itemId).toBeNull();
-    expect(byNumber('7').itemId).toBeNull();
-    expect(byNumber('9').itemId).toBeTruthy();
+    // #216: fast extraction no longer files anything by itself; all four questions wait for a pick.
+    for (const n of ['3', '5', '7', '9']) expect(byNumber(n).itemId, n).toBeNull();
+    expect(includeQuestions(f.store, ['3', '9'].map(n => ({ questionId: byNumber(n).id, revision: byNumber(n).revision })))).toEqual({ included: 2, skipped: 0 });
+    const item3 = f.store.getQuestion(byNumber('3').id)!.itemId!;
+    const item9 = f.store.getQuestion(byNumber('9').id)!.itemId!;
+    expect(item3).toBeTruthy();
+    expect(item9).toBeTruthy();
+    expect(f.store.getQuestion(byNumber('5').id)!.itemId).toBeNull();
+    expect(f.store.getQuestion(byNumber('7').id)!.itemId).toBeNull();
     // Only the textbook catalog counts: a section outside the chapter and a made-up chapter are dropped.
-    expect(f.db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(byNumber('3').itemId)).toEqual({ chapter: '第二十五章 一元二次方程', knowledge_tags: '["一元二次方程的概念"]' });
-    expect(f.db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(byNumber('9').itemId)).toEqual({ chapter: null, knowledge_tags: '[]' });
+    expect(f.db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(item3)).toEqual({ chapter: '第二十五章 一元二次方程', knowledge_tags: '["一元二次方程的概念"]' });
+    expect(f.db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(item9)).toEqual({ chapter: null, knowledge_tags: '[]' });
     // The red-pen mark kind survived persistence on the teacher_mark fragment.
     const mark = f.db.prepare("SELECT content_json FROM material_fragment WHERE owner_id='student'").all() as { content_json: string }[];
     const cross = mark.map(row => JSON.parse(row.content_json) as Fragment).find(item => item.role === 'teacher_mark' && item.number === '3')!;
@@ -362,8 +367,9 @@ describe('fast chapter writes only on INSERT', () => {
   it('writes chapter and knowledge tags on INSERT and never rewrites chapter on a later sync', () => {
     const { db, store, question, add } = learningFixture();
     const stem = add('question', '求 1+1', { chapter: '  第一章 有理数  ', knowledgePoints: ['正数和负数'] });
-    // linkFragment itself syncs: the cross mark files the question and INSERTs the item here.
+    // #216: the cross no longer files by itself; an explicit pick INSERTs the item here.
     add('teacher_mark', '×');
+    setQuestionIncluded(store, question, true, store.getQuestion(question)!.revision);
     const item = store.getQuestion(question)!.itemId!;
     expect(item).toBeTruthy();
     expect(db.prepare('SELECT chapter,knowledge_tags FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第一章 有理数', knowledge_tags: '["正数和负数"]' });
@@ -379,6 +385,8 @@ describe('fast chapter writes only on INSERT', () => {
     const { db, store, question, add } = learningFixture();
     add('question', '求 3+3', { chapter: null, knowledgePoints: ['点甲', '点乙'] });
     add('teacher_mark', '×');
+    // #216: explicit inclusion, not the cross, creates the item.
+    setQuestionIncluded(store, question, true, store.getQuestion(question)!.revision);
     const item = store.getQuestion(question)!.itemId!;
     expect(item).toBeTruthy();
     // A later sync takes the UPDATE branch. Before the fix it wrote the empty q.tags and wiped the points.
@@ -394,6 +402,8 @@ describe('fast chapter writes only on INSERT', () => {
       add('question', `求 ${chapter}`, { chapter, knowledgePoints: [] });
       add('teacher_mark', '×');
       syncMaterialLearning(store);
+      // #216: explicit inclusion creates the item; the chapter rules are unchanged.
+      setQuestionIncluded(store, question, true, store.getQuestion(question)!.revision);
       const item = store.getQuestion(question)!.itemId!;
       expect(item).toBeTruthy();
       expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: null });
@@ -404,16 +414,22 @@ describe('fast chapter writes only on INSERT', () => {
     const { db, store, question, add } = learningFixture();
     add('question', '解方程', { chapter: '一元二次方程', knowledgePoints: [] });
     add('teacher_mark', '×');
+    // #216: explicit inclusion creates the item.
+    setQuestionIncluded(store, question, true, store.getQuestion(question)!.revision);
     const item = store.getQuestion(question)!.itemId!;
     expect(db.prepare('SELECT chapter FROM error_item WHERE id=?').get(item)).toEqual({ chapter: '第二十五章 一元二次方程' });
   });
 
-  it('a red-pen written correction files the question as a mistake', () => {
+  it('a red-pen written correction reads as wrong and preselected; only an explicit pick files it', () => {
     const { store, question, add } = learningFixture();
     add('question', '求 3+3');
     add('student_work', '3+3=7');
     add('teacher_mark', '漏了进位', { markKind: 'writing' });
     syncMaterialLearning(store);
+    // #216: the written correction suggests wrong but no longer files by itself.
+    expect(store.getQuestion(question)!.itemId).toBeNull();
+    expect(questionIntakeVerdict(store, store.getQuestion(question)!)).toEqual({ verdict: 'wrong', preselected: true });
+    setQuestionIncluded(store, question, true, store.getQuestion(question)!.revision);
     expect(store.getQuestion(question)!.itemId).toBeTruthy();
   });
 

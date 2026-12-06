@@ -133,7 +133,7 @@ export function CandidateDetailModal(props: {
   selected: boolean;
   submitted?: boolean;
   terminal?: boolean;
-  /** Right answers stay visible and are not offered for the notebook. */
+  /** #216: every verdict is offered for the notebook; false only for rows the server no longer offers. */
   addable?: boolean;
   onToggleSelected: (selected: boolean) => void;
   /** Hide the sheet. Scroll is restored from `onClosed`, after the sheet has finished leaving. */

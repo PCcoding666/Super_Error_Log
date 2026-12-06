@@ -8,7 +8,7 @@ import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, sel
 import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
-import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, orderCandidates, pageNote, processLabel, shouldPreselect } from '../lib/intakeVerdict';
+import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, isFocusVerdict, orderCandidates, pageNote, processLabel, readVerdict, shouldPreselect, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
@@ -41,7 +41,8 @@ type DetailRequest = {
 };
 
 
-/** 录入态：一次上传算一个批次，按照片分段；找到的题默认已在错题本，可以点删除或左滑去掉；没批改痕迹的页勾出做错的题再加入，没勾的也可以单独删掉。 */
+/** 录入态：一次上传算一个批次，按照片分段。#216：识别为错题的题排在前面、默认勾选，其他题在分隔线下面；
+ * 每道题都可以勾选，只有勾了的题在点「加入 / 完成」时才进错题本。已加入的题显示「已加入」，可以点删除或左滑去掉。 */
 
 type PendingDelete =
   | { kind: 'question'; id: string }
@@ -168,6 +169,9 @@ export function IntakePage(): ReactNode {
   // Expanded extras keep numbering monotonic: they continue after the batch (batchCount + position).
   const extraNumbers = intakeExtraNumbers(current, batchCount);
   const found = current.reduce((n, photo) => n + photo.questions.length, 0);
+  // #216: recognised-wrong rows that are still waiting for an explicit pick are NOT filed yet;
+  // the subtitle must say so instead of claiming 已加入错题本.
+  const pendingWrong = current.reduce((n, photo) => n + photo.candidates.filter(candidate => !candidate.submitted && isFocusVerdict(readVerdict(candidate.verdict))).length, 0);
   const pendingUploads = uploads.filter(entry => !entry.photoId);
   const statusText = intakeStatusText({
     pendingUploads: pendingUploads.length,
@@ -177,6 +181,7 @@ export function IntakePage(): ReactNode {
     busy,
     counts: intakeActionableCounts(photos, uploadedIds),
     found,
+    pendingWrong,
     expanded: current.length,
     dayTotal: data?.total ?? 0,
   });
@@ -518,6 +523,64 @@ export function IntakePage(): ReactNode {
     window.setTimeout(apply, 50);
   };
 
+  /** One offered row, shared by the per-photo list and the grouped question card. #216: wrong/partial
+   * rows keep the focus accent and carry a 错题 tag; right rows carry a muted 判为对 tag. Every row has
+   * a checkbox — only explicit picks are filed, and only when the student presses 加入 / 完成. */
+  const renderCandidateRow = (row: OrderedCandidate<IntakeCandidate>, photoId: string, photo?: IntakePhoto): ReactNode => {
+    const candidate = row.candidate;
+    const process = processLabel(candidate.status);
+    const addableRow = canAddCandidate(row.verdict);
+    const checked = candidate.submitted || (picked[photoId]?.has(candidate.id) ?? false);
+    return <div
+      key={candidate.id}
+      className={['intake-candidate', row.focus ? 'intake-candidate-focus' : '', row.verdict === 'right' ? 'intake-candidate-right' : ''].filter(Boolean).join(' ')}
+      data-testid="pick-candidate"
+      data-candidate-id={candidate.id}
+      data-verdict={row.verdict ?? 'none'}
+      data-intake-focus={row.focus ? 'wrong' : undefined}
+    >
+      {addableRow ? <IonCheckbox
+        className="intake-check"
+        checked={checked}
+        disabled={candidate.submitted}
+        aria-label={`选择${candidate.label}`}
+        data-testid="pick-checkbox"
+        onIonChange={event => { if (event.detail.checked !== checked) setPick(photoId, candidate.id, event.detail.checked); }}
+      /> : <span className="intake-check-spacer" aria-hidden="true" />}
+      {candidate.crop ? <img className="row-thumb" src={candidate.crop} alt="" loading="lazy" /> : null}
+      <div className="intake-candidate-text">
+        <h3>{candidate.excerpt || candidate.label}</h3>
+        {candidate.excerpt || row.focus || row.verdict === 'right' ? <p className="intake-candidate-meta">
+          {candidate.excerpt ? <span>{candidate.label}</span> : null}
+          {row.focus ? <span className="intake-tag intake-tag-wrong" data-testid="intake-tag-wrong">错题</span> : null}
+          {row.verdict === 'right' ? <span className="intake-tag intake-tag-right" data-testid="intake-tag-right">判为对</span> : null}
+        </p> : null}
+        {process ? <p>{process}</p> : null}
+        {candidate.submitted ? <p>{(photo?.progress?.stage === 'done' || photo?.state === 'failed') && candidate.status !== 'verified' ? '已选，暂未收录；请重试或补拍清楚的照片。' : '已选，校验通过后加入'}</p> : null}
+      </div>
+      <button type="button" className="intake-detail-button" data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} onClick={() => { if (photo) openDetail(photo, candidate, addableRow); }}>查看详情</button>
+      <button type="button" className="intake-delete-button" data-testid="candidate-delete" aria-label={`删除${candidate.label}，不加入错题本`} onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId, ids: [candidate.id] }] })}>删除</button>
+    </div>;
+  };
+
+  /** #216: 「识别为错题」 first, a divider, then 「其他题」. An empty group omits its heading and the
+   * divider; a page with no decided verdict yet (in progress, or no marks) keeps the flat list. */
+  const renderCandidateGroups = (candidates: readonly IntakeCandidate[], photoIdOf: (candidate: IntakeCandidate) => string, photoOf: (photoId: string) => IntakePhoto | undefined): ReactNode => {
+    const groups = verdictGroups(candidates);
+    const rows = (list: OrderedCandidate<IntakeCandidate>[]) => list.map(row => {
+      const photoId = photoIdOf(row.candidate);
+      return renderCandidateRow(row, photoId, photoOf(photoId));
+    });
+    if (!showsVerdictGroups(groups)) return rows([...groups.wrong, ...groups.other]);
+    return <>
+      {groups.wrong.length ? <div className="intake-group-heading intake-group-heading-wrong" data-testid="intake-group-wrong">识别为错题</div> : null}
+      {rows(groups.wrong)}
+      {groups.wrong.length && groups.other.length ? <div className="intake-group-divider" data-testid="intake-group-divider" role="separator" aria-orientation="horizontal" /> : null}
+      {groups.other.length ? <div className="intake-group-heading" data-testid="intake-group-other">其他题</div> : null}
+      {rows(groups.other)}
+    </>;
+  };
+
   const renderPhoto = (photo: IntakePhoto, index: number): ReactNode => {
     // Batch photos are numbered in capture order; expanded extras continue after the batch
     // (batchCount + position) so the headings stay monotonic. data-testid keeps photo.number.
@@ -549,7 +612,7 @@ export function IntakePage(): ReactNode {
         {photo.questions.map(question => <IonItemSliding key={question.id}>
           <IonItem button detail={false} className="intake-row" data-testid="intake-question" onClick={() => navigate(`/q/${question.id}`)}>
             <img slot="start" className="row-thumb" src={question.thumb} alt="" loading="lazy" />
-            <IonLabel><h3>{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter}</p></IonLabel>
+            <IonLabel><h3>{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
             <button slot="end" type="button" className="intake-delete-button" data-testid="question-delete" aria-label={`删除${question.excerpt || '这道题'}`}
               onClick={event => { event.preventDefault(); event.stopPropagation(); confirmDelete({ kind: 'question', id: question.id }); }}>删除</button>
           </IonItem>
@@ -558,50 +621,7 @@ export function IntakePage(): ReactNode {
         {photo.candidates.length ? <>
           <IonItem lines="full" className="intake-note"><IonLabel className="ion-text-wrap"><p data-testid="intake-page-note">{pageNote(!!photo.progress, hasFocus)}</p></IonLabel></IonItem>
           <div className="intake-candidates">
-            {ordered.map(row => {
-              const candidate = row.candidate;
-              const process = processLabel(candidate.status);
-              const addableRow = canAddCandidate(row.verdict);
-              const checked = candidate.submitted || (picked[photo.id]?.has(candidate.id) ?? false);
-              return <div
-                key={candidate.id}
-                className={['intake-candidate', row.focus ? 'intake-candidate-focus' : '', row.verdict === 'right' ? 'intake-candidate-right' : ''].filter(Boolean).join(' ')}
-                data-testid="pick-candidate"
-                data-candidate-id={candidate.id}
-                data-verdict={row.verdict ?? 'none'}
-                data-intake-focus={row.focus ? 'wrong' : undefined}
-              >
-              {addableRow ? <IonCheckbox
-                className="intake-check"
-                checked={checked}
-                disabled={candidate.submitted}
-                aria-label={`选择${candidate.label}`}
-                data-testid="pick-checkbox"
-                onIonChange={event => { if (event.detail.checked !== checked) setPick(photo.id, candidate.id, event.detail.checked); }}
-              /> : <span className="intake-check-spacer" aria-hidden="true" />}
-              {candidate.crop ? <img className="row-thumb" src={candidate.crop} alt="" loading="lazy" /> : null}
-              <div className="intake-candidate-text">
-                <h3>{candidate.excerpt || candidate.label}</h3>
-                {candidate.excerpt ? <p>{candidate.label}</p> : null}
-                {process ? <p>{process}</p> : null}
-                {candidate.submitted ? <p>{(photo.progress?.stage === 'done' || photo.state === 'failed') && candidate.status !== 'verified' ? '已选，暂未收录；请重试或补拍清楚的照片。' : '已选，校验通过后加入'}</p> : null}
-              </div>
-              <button
-                type="button"
-                className="intake-detail-button"
-                data-testid="candidate-detail"
-                aria-label={`查看${candidate.label}的详情`}
-                onClick={() => openDetail(photo, candidate, addableRow)}
-              >查看详情</button>
-              <button
-                type="button"
-                className="intake-delete-button"
-                data-testid="candidate-delete"
-                aria-label={`删除${candidate.label}，不加入错题本`}
-                onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId: photo.id, ids: [candidate.id] }] })}
-              >删除</button>
-            </div>;
-            })}
+            {renderCandidateGroups(photo.candidates, () => photo.id, () => photo)}
           </div>
           <div className="intake-actions">
             <IonButton fill="clear" color="danger" size="default" disabled={!selected.length} data-testid="candidate-delete-selected" onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId: photo.id, ids: selected }] })}>删除所选</IonButton>
@@ -692,45 +712,13 @@ export function IntakePage(): ReactNode {
         {group.questions.map(question => <IonItemSliding key={question.id}>
           <IonItem button detail={false} className="intake-row" data-testid="intake-question" onClick={() => navigate(`/q/${question.id}`)}>
             <img slot="start" className="row-thumb" src={question.thumb} alt="" loading="lazy" />
-            <IonLabel><h3>{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter}</p></IonLabel>
+            <IonLabel><h3>{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
           </IonItem>
         </IonItemSliding>)}
         {group.candidates.length ? <>
           <IonItem lines="full" className="intake-note"><IonLabel className="ion-text-wrap"><p data-testid="intake-page-note">{groupNote(hasFocus)}</p></IonLabel></IonItem>
           <div className="intake-candidates">
-            {ordered.map(row => {
-              const candidate = row.candidate;
-              const process = processLabel(candidate.status);
-              const addableRow = canAddCandidate(row.verdict);
-              const photoId = candidate.photoId ?? '';
-              const checked = candidate.submitted || (picked[photoId]?.has(candidate.id) ?? false);
-              const photo = photos.find(item => item.id === photoId);
-              return <div
-                key={candidate.id}
-                className={['intake-candidate', row.focus ? 'intake-candidate-focus' : '', row.verdict === 'right' ? 'intake-candidate-right' : ''].filter(Boolean).join(' ')}
-                data-testid="pick-candidate"
-                data-candidate-id={candidate.id}
-                data-verdict={row.verdict ?? 'none'}
-                data-intake-focus={row.focus ? 'wrong' : undefined}
-              >
-                {addableRow ? <IonCheckbox
-                  className="intake-check"
-                  checked={checked}
-                  disabled={candidate.submitted}
-                  aria-label={`选择${candidate.label}`}
-                  data-testid="pick-checkbox"
-                  onIonChange={event => { if (event.detail.checked !== checked) setPick(photoId, candidate.id, event.detail.checked); }}
-                /> : <span className="intake-check-spacer" aria-hidden="true" />}
-                {candidate.crop ? <img className="row-thumb" src={candidate.crop} alt="" /> : null}
-                <div className="intake-candidate-text">
-                  <h3>{candidate.excerpt || candidate.label}</h3>
-                  {candidate.excerpt ? <p>{candidate.label}</p> : null}
-                  {process ? <p>{process}</p> : null}
-                </div>
-                <button type="button" className="intake-detail-button" data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} onClick={() => { if (photo) openDetail(photo, candidate, addableRow); }}>查看详情</button>
-                <button type="button" className="intake-delete-button" data-testid="candidate-delete" aria-label={`删除${candidate.label}，不加入错题本`} onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId, ids: [candidate.id] }] })}>删除</button>
-              </div>;
-            })}
+            {renderCandidateGroups(group.candidates, candidate => candidate.photoId ?? '', photoId => photos.find(item => item.id === photoId))}
           </div>
           <div className="intake-actions">
             <IonButton fill="clear" color="danger" size="default" disabled={!selected.length} data-testid="candidate-delete-selected" onClick={() => {
