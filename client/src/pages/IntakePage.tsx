@@ -8,7 +8,7 @@ import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, sel
 import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
-import { canAddCandidate, failedGroupPhotos, focusScrollPlan, groupNote, isFocusVerdict, orderCandidates, pageNote, processLabel, readVerdict, shouldPreselect, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
+import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, processLabel, readVerdict, shouldPreselect, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
@@ -549,9 +549,8 @@ export function IntakePage(): ReactNode {
       /> : <span className="intake-check-spacer" aria-hidden="true" />}
       {candidate.crop ? <img className="row-thumb" src={candidate.crop} alt="" loading="lazy" /> : null}
       <div className="intake-candidate-text">
-        <h3>{candidate.excerpt || candidate.label}</h3>
-        {candidate.excerpt || row.focus || row.verdict === 'right' ? <p className="intake-candidate-meta">
-          {candidate.excerpt ? <span>{candidate.label}</span> : null}
+        <h3>{candidate.excerpt ? <><span className="intake-number" data-testid="intake-number">{candidate.label}</span>{candidate.excerpt}</> : candidate.label}</h3>
+        {row.focus || row.verdict === 'right' ? <p className="intake-candidate-meta">
           {row.focus ? <span className="intake-tag intake-tag-wrong" data-testid="intake-tag-wrong">错题</span> : null}
           {row.verdict === 'right' ? <span className="intake-tag intake-tag-right" data-testid="intake-tag-right">判为对</span> : null}
         </p> : null}
@@ -573,10 +572,10 @@ export function IntakePage(): ReactNode {
     });
     if (!showsVerdictGroups(groups)) return rows([...groups.wrong, ...groups.other]);
     return <>
-      {groups.wrong.length ? <div className="intake-group-heading intake-group-heading-wrong" data-testid="intake-group-wrong">识别为错题</div> : null}
+      {groups.wrong.length ? <div className="intake-group-heading intake-group-heading-wrong" data-testid="intake-group-wrong">识别为错题<span className="intake-group-hint">默认已勾选</span></div> : null}
       {rows(groups.wrong)}
       {groups.wrong.length && groups.other.length ? <div className="intake-group-divider" data-testid="intake-group-divider" role="separator" aria-orientation="horizontal" /> : null}
-      {groups.other.length ? <div className="intake-group-heading" data-testid="intake-group-other">其他题</div> : null}
+      {groups.other.length ? <div className="intake-group-heading" data-testid="intake-group-other">识别为不是错题<span className="intake-group-hint">勾选后也能加入错题本</span></div> : null}
       {rows(groups.other)}
     </>;
   };
@@ -592,7 +591,6 @@ export function IntakePage(): ReactNode {
     const addable = new Set(ordered.filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
     const selected = [...(picked[photo.id] ?? [])].filter(id => addable.has(id));
     const pickState = pagePickState(selected, displayed);
-    const hasFocus = ordered.some(row => row.focus);
     return <section key={photo.id} className="intake-photo" data-testid={`photo-row-${photo.number}`} data-state={photo.state}>
       <IonList inset lines="full">
         <IonItem lines="full" className="intake-head" detail={false}>
@@ -612,14 +610,13 @@ export function IntakePage(): ReactNode {
         {photo.questions.map(question => <IonItemSliding key={question.id}>
           <IonItem button detail={false} className="intake-row" data-testid="intake-question" onClick={() => navigate(`/q/${question.id}`)}>
             <img slot="start" className="row-thumb" src={question.thumb} alt="" loading="lazy" />
-            <IonLabel><h3>{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
+            <IonLabel><h3>{question.label ? <span className="intake-number" data-testid="intake-number">{question.label}</span> : null}{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
             <button slot="end" type="button" className="intake-delete-button" data-testid="question-delete" aria-label={`删除${question.excerpt || '这道题'}`}
               onClick={event => { event.preventDefault(); event.stopPropagation(); confirmDelete({ kind: 'question', id: question.id }); }}>删除</button>
           </IonItem>
           <IonItemOptions side="end"><IonItemOption color="danger" data-testid="question-swipe-delete" onClick={() => beginQuestionDelete(question.id)}>删除</IonItemOption></IonItemOptions>
         </IonItemSliding>)}
         {photo.candidates.length ? <>
-          <IonItem lines="full" className="intake-note"><IonLabel className="ion-text-wrap"><p data-testid="intake-page-note">{pageNote(!!photo.progress, hasFocus, photo.candidates.some(candidate => readVerdict(candidate.verdict) === 'right'))}</p></IonLabel></IonItem>
           <div className="intake-candidates">
             {renderCandidateGroups(photo.candidates, () => photo.id, () => photo)}
           </div>
@@ -643,7 +640,6 @@ export function IntakePage(): ReactNode {
     const selected = addable.filter(candidate => picked[candidate.photoId ?? '']?.has(candidate.id));
     const displayed = addable.map(candidate => candidate.id);
     const pickState = pagePickState(selected.map(candidate => candidate.id), displayed);
-    const hasFocus = ordered.some(row => row.focus);
     const failedPhotos = failedGroupPhotos(group.photoIds, photos);
     const toggleGroup = guard((): void => {
       const clearing = pickState === 'all';
@@ -712,11 +708,10 @@ export function IntakePage(): ReactNode {
         {group.questions.map(question => <IonItemSliding key={question.id}>
           <IonItem button detail={false} className="intake-row" data-testid="intake-question" onClick={() => navigate(`/q/${question.id}`)}>
             <img slot="start" className="row-thumb" src={question.thumb} alt="" loading="lazy" />
-            <IonLabel><h3>{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
+            <IonLabel><h3>{question.label ? <span className="intake-number" data-testid="intake-number">{question.label}</span> : null}{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
           </IonItem>
         </IonItemSliding>)}
         {group.candidates.length ? <>
-          <IonItem lines="full" className="intake-note"><IonLabel className="ion-text-wrap"><p data-testid="intake-page-note">{groupNote(hasFocus)}</p></IonLabel></IonItem>
           <div className="intake-candidates">
             {renderCandidateGroups(group.candidates, candidate => candidate.photoId ?? '', photoId => photos.find(item => item.id === photoId))}
           </div>

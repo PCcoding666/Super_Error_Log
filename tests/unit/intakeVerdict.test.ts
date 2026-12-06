@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  canAddCandidate, detailLead, focusScrollPlan, orderCandidates, pageNote, processLabel, readVerdict, shouldPreselect,
+  canAddCandidate, detailLead, focusScrollPlan, orderCandidates, processLabel, readVerdict, shouldPreselect,
   showsVerdictGroups, verdictGroups,
 } from '../../client/src/lib/intakeVerdict.js';
 
@@ -105,14 +105,7 @@ describe('intake verdict presentation', () => {
     expect(focusScrollPlan(['', 'b'], new Set())).toEqual({ target: 'b', remember: ['b'] });
   });
 
-  it('uses a page prompt instead of a repeated outcome when nothing is wrong', () => {
-    expect(pageNote(false, false)).toContain('勾出做错的题');
-    expect(pageNote(true, false)).toContain('勾出做错的题');
-    expect(pageNote(false, true)).toContain('排在前面');
-    // #216 review: an all-ticked page is not described as having no marks.
-    expect(pageNote(false, false, true)).toBe('老师判为对的题也能勾上加入错题本。');
-    expect(pageNote(false, false, true)).not.toContain('没有批改痕迹');
-    expect(pageNote(false, true, true)).toContain('排在前面');
+  it('keeps in-progress copy on the row only', () => {
     expect(processLabel('preliminary')).toBe('可以先看图勾选');
     expect(processLabel('verifying')).toBe('还在整理，可以先勾选');
     expect(processLabel('needs_review')).toBeNull();
@@ -134,10 +127,6 @@ describe('intake verdict presentation', () => {
     }
     expect(detailLead('needs_review')).toBeNull();
     expect(detailLead('preliminary')).toBe('可以先看图勾选。');
-    expect(pageNote(true, true)).toContain('排在前面');
-    expect(pageNote(true, true)).not.toContain('部分做错');
-    expect(pageNote(true, true)).not.toContain('做对');
-    expect(pageNote(true, true)).not.toContain('请确认');
     const rowStamps = ['部分做错', '做对', '请确认'];
     for (const file of [
       'client/src/lib/intakeVerdict.ts',

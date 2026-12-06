@@ -8,6 +8,7 @@ import { learningObservationFragments } from '../materials/learning.js';
 import { readQuestion } from '../materials/queries.js';
 import type { MaterialStore } from '../materials/store.js';
 import type { IntakeCandidateDetail, IntakeCandidateFragment } from './apiTypes.js';
+import { questionLabel } from './questionLabel.js';
 
 const QUESTION_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
@@ -28,7 +29,7 @@ export function readIntakeCandidateDetail(store: MaterialStore, questionId: stri
     const { progress, fragment } = preview;
     const q = store.listQuestions().find(q => q.stem.some(f => f.fragmentId === fragment.fragmentId));
     if (q && progress.phase === 'done') return { ok: true, detail: { ...toDetail(store, q), id: questionId, revision, status: previewStatus(progress, fragment, q) } };
-    return { ok: true, detail: { id: questionId, revision, label: fragment.number ? `第 ${fragment.number} 题` : '题号不清',
+    return { ok: true, detail: { id: questionId, revision, label: questionLabel(fragment.number),
       subject: progress.extraction.document.subject, status: previewStatus(progress, fragment, q), ...intakeVerdict(q, store),
       stem: [{ role: 'question', text: fragment.text, number: fragment.number, check: fragment.check, uncertainties: fragment.uncertainties, requiresDiagram: fragment.requiresDiagram }],
       crop: previewCrop(fragment, 'big'), figures: diagramFigures(fragment, progress.extraction.fragments, item => previewCrop(item, 'big')),
@@ -90,7 +91,7 @@ function toDetail(store: MaterialStore, question: QuestionBundle): IntakeCandida
   return {
     id: question.id,
     revision: question.revision,
-    label: question.number ? `第 ${question.number} 题` : '题号不清',
+    label: questionLabel(question.number),
     subject: question.subject,
     ...intakeVerdict(question, store),
     stem,
