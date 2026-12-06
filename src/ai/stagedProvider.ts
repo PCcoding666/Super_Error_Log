@@ -99,7 +99,7 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
     return checkStageResult(result, validateCoaching).value;
   }
 
-  /** 学生端详情页：看题目照片和识别文字，给出正确答案、Markdown 解题过程、根据学生原作推测的错因，几何 / 图像题附交互图。 */
+  /** 学生端详情页：看题目照片和识别文字，给出正确答案、Markdown 解题过程，几何 / 图像题附交互图。不推测错因（#213）：错因只由学生自己写。 */
   async explainItem(request: InsightRequest): Promise<StageResult<Insight>> {
     const e = validateLearningContext(request.context);
     const material = {
