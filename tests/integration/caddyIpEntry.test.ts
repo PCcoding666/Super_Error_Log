@@ -50,6 +50,16 @@ describe('Caddyfile IP 直连入口（静态）', () => {
     expect(caddyfile.match(/reverse_proxy 127\.0\.0\.1:3101 \{/g)).toHaveLength(2);
   });
 
+  it('同机其他站点只经 sites.d 导入：恰好一行，位于全部站点块之后', () => {
+    const imports = caddyfile.split('\n').filter(line => line.trim().startsWith('import '));
+    expect(imports).toEqual(['import /etc/super-error-log/sites.d/*.caddy']);
+    const meaningful = caddyfile.split('\n').filter(line => line.trim() !== '' && !line.trim().startsWith('#'));
+    expect(meaningful.at(-1)).toBe(imports[0]);
+    // 导入行在顶层：之前的花括号全部闭合。
+    const before = caddyfile.slice(0, caddyfile.indexOf(imports[0]!));
+    expect((before.match(/\{/g) ?? []).length).toBe((before.match(/\}/g) ?? []).length);
+  });
+
   it('Caddyfile、服务端二维码地址与 App 白名单里的 IP 和域名一致', () => {
     expect(CLOUD_URLS).toEqual([`https://${IP}`, `https://${DOMAIN}`]);
     const swift = fs.readFileSync('iOS/StudentApp/Domain/CloudPairing.swift', 'utf8');
@@ -87,6 +97,8 @@ describe.skipIf(!caddyBin)('Caddyfile IP 直连入口（本机真实 Caddy，SEL
     text = replace(text, '\ttls {\n\t\tissuer acme {\n\t\t\tdisable_http_challenge\n\t\t}\n\t}', `\ttls ${root}/domain/cert.pem ${root}/domain/key.pem`, 1);
     text = replace(text, '/etc/super-error-log/tls-ip/', `${root}/tls-ip/`, 2);
     text = replace(text, 'reverse_proxy 127.0.0.1:3101 {', `reverse_proxy 127.0.0.1:${upstreamPort} {`, 2);
+    // 导入口指向空的临时目录：本机测试不读服务器路径，同时验证导入口为空时两个入口行为不变。
+    text = replace(text, 'import /etc/super-error-log/sites.d/*.caddy', `import ${root}/sites.d/*.caddy`, 1);
     if (!withDefaultSni) text = replace(text, `\tdefault_sni ${IP}\n`, '', 1);
     return text;
   }
@@ -152,6 +164,7 @@ describe.skipIf(!caddyBin)('Caddyfile IP 直连入口（本机真实 Caddy，SEL
     execFileSync('/bin/bash', ['deploy/generate-ip-cert.sh', '--ip', IP, '--dir', path.join(root, 'tls-ip'), '--group', group], { stdio: 'pipe' });
     ipCertPem = fs.readFileSync(path.join(root, 'tls-ip/cert.pem'), 'utf8');
     fs.mkdirSync(path.join(root, 'domain'), { mode: 0o700 });
+    fs.mkdirSync(path.join(root, 'sites.d'));
     fs.writeFileSync(path.join(root, 'domain.cnf'), `[req]\ndistinguished_name = dn\nprompt = no\nx509_extensions = v3\n[dn]\nCN = ${DOMAIN}\n[v3]\nsubjectAltName = DNS:${DOMAIN}\n`);
     execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-pkeyopt', 'ec_param_enc:named_curve', '-nodes', '-days', '1',
       '-config', path.join(root, 'domain.cnf'), '-keyout', path.join(root, 'domain/key.pem'), '-out', path.join(root, 'domain/cert.pem')], { stdio: 'pipe' });

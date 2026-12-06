@@ -195,7 +195,7 @@ export function registerMaterialExtraction(store: MaterialStore, jobs: MaterialJ
   assertMaterialProviderConfigured(options);
   jobs.register('extract', async (jobId, signal) => {
     const row = input(store, jobId); const source = uploads.source(row.asset_id);
-    const provider = createMaterialProvider(options, { source: { assetId: row.asset_id, revision: row.revision, sourceHash: source.sourceHash }, request: (key, invoke) => jobs.request(jobId, key, invoke) });
+    const provider = createMaterialProvider(options, { source: { assetId: row.asset_id, revision: row.revision, sourceHash: source.sourceHash }, request: (key, invoke) => jobs.request(jobId, key, invoke), hasStageResult: key => jobs.execution(jobId).stages[key]?.state === 'succeeded' });
     await extractMaterial(store, provider, jobId, signal, reconcile, jobs);
   });
 }

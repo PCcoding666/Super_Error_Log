@@ -82,6 +82,10 @@ SEL_AI_MODEL=<模型名>
 # 该模型只在百炼原生接口 https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation 上提供（代码里写死，不用另配环境变量，出站主机仍是 dashscope.aliyuncs.com）。
 # SEL_AI_BASE_URL 仍须是上面的百炼北京兼容地址，否则启动即失败。
 # SEL_AI_MODEL_ASR=qwen-audio-3.1-asr-flash
+# 可选（issue #209）：单页快速录入开关，只有恰好等于 1 才开启；单页一次模型调用返回整页，代码结构校验通过即记为 passed，多页仍走原流程。
+# SEL_INTAKE_FAST_MODE=1
+# 快速录入阶段模型：百炼模式缺省 qwen3.8-27b，其他模式沿用 SEL_AI_MODEL；只在 SEL_INTAKE_FAST_MODE=1 时必填。
+# SEL_AI_MODEL_MATERIAL_FAST=qwen3.8-27b
 # 可选（2026-10-03 起）：配对二维码里发给手机的入口。缺省发 IP 直连 https://8.163.96.197；
 # 只允许这两个值之一，其他值启动即失败。兑换时两个入口都接受。见 §9。
 # SEL_MOBILE_PAIRING_URL=https://study.pccoding666.com
@@ -146,6 +150,17 @@ caddy validate --config /opt/super-error-log/current/deploy/caddy/Caddyfile
 cp /opt/super-error-log/current/deploy/systemd/super-error-log-caddy.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now super-error-log-caddy
 ```
+
+**同机其他站点（`sites.d`）**：Caddyfile 末尾 `import /etc/super-error-log/sites.d/*.caddy`，让同一台机器上的其他项目（目前是 personal-agent 的公网入口 `pa.pccoding666.com`）共用本服务的 443。目录不存在或为空时什么都不加载。
+
+```bash
+install -d -m 755 -o root -g root /etc/super-error-log/sites.d   # 文件 644 root，caddy 用户只读
+```
+
+- 这些文件属于写入它们的项目，本仓库的发布、回滚、迁移不改、不删它们。
+- 本文件的全局选项（`admin off`、不做 HTTP 跳转、`default_sni`）对导入的站点同样生效。
+- 写入方必须：先以 caddy 用户和本服务的环境 `caddy validate` 整份配置；重启本服务后确认 study 域名和 IP 入口仍有应答；任何一步失败就换回原文件并重启。导入的文件写错会让 Caddy 启动失败、连带本服务两个入口下线。
+- 自动发布不重启 Caddy，所以本行在发布后的下一次重启生效；每次写入方部署都会重启本服务，期间断几秒。
 
 > §4 用于新安装。已有实例走 §8，必须先备份实际生效的单元，不能无备份覆盖。若已有其他 Caddy 管理方式或 drop-in，停止并先审阅，不并入原网站服务；不修改 `wikiworldlife-board` 或 80 端口。
 

@@ -14,8 +14,9 @@ function nonNegativeInt(value: string | undefined, fallback: number): number {
   return value !== undefined && value.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 const defaultModel = process.env.SEL_AI_MODEL ?? (aiMode === 'bailian' ? 'qwen3.8-27b' : '');
-/** 学生端详情页的解答（要看图、可能带交互图）、拍照答案转写、讲解视频脚本：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。 */
-const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', explainer: 'qwen3.8-max', explainer_check: 'qwen3.8-max' } : {};
+/** 学生端详情页的解答（要看图、可能带交互图）、拍照答案转写、讲解视频脚本：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。
+ * 单页快速录入（SEL_INTAKE_FAST_MODE=1，issue #209）：百炼默认用 qwen3.8-27b，不跟通用模型走。 */
+const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', material_fast: 'qwen3.8-27b', explainer: 'qwen3.8-max', explainer_check: 'qwen3.8-max' } : {};
 /** 配音语速（倍率）；非法值回退到 1.15。 */
 const ttsRateRaw = Number(process.env.SEL_TTS_RATE ?? 1.15);
 const ttsRate = Number.isFinite(ttsRateRaw) && ttsRateRaw > 0 ? ttsRateRaw : 1.15;
@@ -29,7 +30,7 @@ export const config = {
   aiBaseUrl: process.env.SEL_AI_BASE_URL ?? '',
   aiApiKey: process.env.SEL_AI_API_KEY || process.env.DASHSCOPE_API_KEY || '',
   aiModel: defaultModel,
-  aiModels: Object.fromEntries(['layout', 'transcribe', 'diagnose', 'coach', 'match', 'crop_inventory', 'crop_verify', 'followup', 'correct', 'material_extract', 'material_verify', 'material_answer', 'material_grade', 'explain', 'answer_read', 'explainer', 'explainer_check'].map(stage =>
+  aiModels: Object.fromEntries(['layout', 'transcribe', 'diagnose', 'coach', 'match', 'crop_inventory', 'crop_verify', 'followup', 'correct', 'material_extract', 'material_fast', 'material_verify', 'material_answer', 'material_grade', 'explain', 'answer_read', 'explainer', 'explainer_check'].map(stage =>
     [stage, process.env[`SEL_AI_MODEL_${stage.toUpperCase()}`] || stageDefaults[stage] || defaultModel])),
   /** 语音转写模型（学生网页版「说说为什么错」）；不回退到通用 SEL_AI_MODEL（文本模型不能转写）。 */
   aiAsrModel: process.env.SEL_AI_MODEL_ASR || 'qwen-audio-3.1-asr-flash',
