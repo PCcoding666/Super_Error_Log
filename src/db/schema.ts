@@ -307,7 +307,7 @@ CREATE TABLE IF NOT EXISTS item_note (
 );
 
 -- 学生端详情页：讲解短视频的脚本与配音（浏览器里播放，服务器只产脚本 JSON 和每句一条音频，不产视频文件）。
--- 只在 AI 解答（item_insight）就绪后生成；basis_hash 是解答答案/过程/错因加题干的指纹，解答改了旧讲解自然失效。
+-- 只在 AI 解答（item_insight）就绪后生成；basis_hash 是解答的答案、过程加题干的指纹，解答改了旧讲解自然失效。
 -- 每个学生每个北京自然日最多 5 条（ready_day 记就绪那天，失败不计）。脚本、音频只给学生本人看，audit 只记 ID。
 CREATE TABLE IF NOT EXISTS item_explainer (
   id TEXT PRIMARY KEY,
