@@ -36,6 +36,8 @@ function fixture(options: { filed?: boolean; fastText?: string } = {}) {
   add('teacher_mark', options.filed === false ? '√' : '×');
   const fast: Extraction = { assetId: asset, revision: 1, document: { title: null, subject: '数学', date: null, printedCode: null, page: null }, fragments: [stem], warnings: [], runs: [] };
   db.prepare('UPDATE material_asset SET extraction_json=?, status=? WHERE owner_id=? AND id=?').run(JSON.stringify(fast), 'extracted', owner, asset);
+  // #216: filing is an explicit student pick; a filed fixture records it, an unfiled one does not.
+  if (options.filed !== false) setQuestionIncluded(store, question, true, store.getQuestion(question)!.revision);
   const itemId = store.getQuestion(question)!.itemId;
   const legacyFragment = (extra: Partial<Fragment> = {}): Fragment => ({ assetId: asset, fragmentId: newId('mfr'), revision: 1, box: { x: 0, y: 0, width: 1, height: 0.4 }, sourceHash: 'hash', role: 'question', text: LEGACY_TEXT, number: '1', subpart: null, page: null, order: 0, requiresDiagram: false, check: 'passed', uncertainties: [], ...extra });
   const legacy = (fragments: Fragment[], warnings: string[] = []): Extraction => ({ assetId: asset, revision: 1, document: fast.document, fragments, warnings, runs: [] });
@@ -60,8 +62,8 @@ describe('background verification merge rule', () => {
     expect(insightState(f.itemId!).state).toBe('queued');
     // No student-correction history is fabricated; verdict, marks, inclusion, boxes and classification stay.
     expect(f.db.prepare('SELECT count(*) n FROM correction WHERE item_id=?').get(f.itemId)).toEqual({ n: 0 });
-    // Automatic filing carries no explicit inclusion intent; the lane must not fabricate one.
-    expect(f.db.prepare('SELECT count(*) n FROM material_inclusion WHERE owner_id=? AND question_id=?').get(f.owner, f.question)).toEqual({ n: 0 });
+    // The student's one explicit pick stays the only inclusion record; the lane never adds one.
+    expect(f.db.prepare('SELECT count(*) n FROM material_inclusion WHERE owner_id=? AND question_id=?').get(f.owner, f.question)).toEqual({ n: 1 });
     expect(f.store.getQuestion(f.question)!.itemId).toBe(f.itemId);
     expect(f.db.prepare("SELECT content_json FROM material_fragment WHERE owner_id=? AND id=?").get(f.owner, after.teacherMarks[0]!.fragmentId)).toEqual(markBefore);
     const stemAfter = after.stem.find(fr => fr.role === 'question')!;
