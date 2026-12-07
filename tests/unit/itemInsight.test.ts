@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { repairLatexEscapes, validateAnswerReading, validateInsight } from '../../src/ai/evidence.js';
+import { EXPLAIN_JSON_SCHEMA } from '../../src/ai/stagedProvider.js';
 import { FIGURE_CSP, figureDocument, groupTraces, toItemInsight } from '../../src/web/api.js';
+
+type JsonSchemaNode = { type?: string | string[]; additionalProperties?: boolean; required?: string[]; properties?: Record<string, JsonSchemaNode>; items?: JsonSchemaNode };
+function collectObjectNodes(node: JsonSchemaNode, out: JsonSchemaNode[] = []): JsonSchemaNode[] {
+  const types = Array.isArray(node.type) ? node.type : node.type ? [node.type] : [];
+  if (types.includes('object')) out.push(node);
+  for (const child of Object.values(node.properties ?? {})) collectObjectNodes(child, out);
+  if (node.items) collectObjectNodes(node.items, out);
+  return out;
+}
 
 const valid = { answer: '$x = 10$', solution: '1. 列式 $(1+x)^2 = 121$\n2. 解得 $x = 10$', uncertain: null, figure: null };
 
@@ -40,6 +50,43 @@ describe('详情页 AI 解答的契约', () => {
     expect(validateInsight({ ...valid, figure: { ...solid, points: { ...solid.points, B: [1, 'x', 0] } } }).figure).toBeNull();
     expect(validateInsight({ ...valid, figure: { ...solid, points: { '<b>': [0, 0, 0], B: [1, 0, 0] }, edges: [['<b>', 'B']] } }).figure).toBeNull();
     expect(validateInsight({ ...valid, figure: { ...solid, edges: [] } }).figure).toBeNull();
+  });
+
+  it('立体图：兼容 strict json_schema 的 [{name,x,y,z}] 顶点数组，重复点名或非法坐标丢弃', () => {
+    const solidArray = {
+      kind: 'solid',
+      html: null,
+      points: [{ name: 'A', x: 0, y: 0, z: 0 }, { name: 'B', x: 2, y: 0, z: 0 }, { name: 'A1', x: 0, y: 0, z: 2 }],
+      edges: [['A', 'B'], ['A', 'A1']],
+      highlights: [{ from: 'A1', to: 'B', label: 'A₁B' }],
+      faces: [['A', 'B', 'A1']],
+      caption: '斜边 A₁B',
+    };
+    expect(validateInsight({ ...valid, figure: solidArray }).figure).toEqual({
+      kind: 'solid',
+      points: { A: [0, 0, 0], B: [2, 0, 0], A1: [0, 0, 2] },
+      edges: [['A', 'B'], ['A', 'A1']],
+      highlights: [{ from: 'A1', to: 'B', label: 'A₁B' }],
+      faces: [['A', 'B', 'A1']],
+      caption: '斜边 A₁B',
+    });
+    const dupPoints = { ...solidArray, points: [{ name: 'A', x: 0, y: 0, z: 0 }, { name: 'A', x: 1, y: 0, z: 0 }, { name: 'B', x: 2, y: 0, z: 0 }] };
+    expect(validateInsight({ ...valid, figure: dupPoints }).figure).toBeNull();
+  });
+
+  it('explain strict json_schema：顶层强制为对象、所有对象节点闭合、拒绝数组与回显输入 (#235)', () => {
+    const root = EXPLAIN_JSON_SCHEMA as JsonSchemaNode;
+    expect(root.type).toBe('object');
+    expect(root.required).toEqual(['solution', 'answer', 'uncertain', 'figure']);
+    const nodes = collectObjectNodes(root);
+    expect(nodes.length).toBeGreaterThanOrEqual(4);
+    for (const node of nodes) {
+      expect(node.additionalProperties).toBe(false);
+      expect([...(node.required ?? [])].sort()).toEqual(Object.keys(node.properties ?? {}).sort());
+    }
+    // 线上故障形态：外包数组、回显输入数组，必须被校验器拒绝。
+    expect(() => validateInsight([valid])).toThrow();
+    expect(() => validateInsight([{ questionNumber: '1', questionText: 'echoed' }])).toThrow();
   });
 
   it('答案只写了 LaTeX 没包 $ 的，整句当公式', () => {
