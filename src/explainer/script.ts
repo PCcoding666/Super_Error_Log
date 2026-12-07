@@ -6,6 +6,7 @@
  * 客户端用 `import type` 引用这里的类型。
  */
 import katex from 'katex';
+import { repairLatexEscapes } from '../ai/evidence.js';
 
 export interface ExplainerLine { id: string; say: string; sub: string }
 export interface At { line: string; word?: string }
@@ -24,6 +25,9 @@ const cp = (s: string): number => [...s].length;
 /** 去掉对象里值为 null 的字段（递归进数组和对象）。 */
 const dropNulls = (v: unknown): unknown => (Array.isArray(v) ? v.map(dropNulls)
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, dropNulls(x)])) : v);
+/** 递归修好字符串里被 JSON 吃掉的 LaTeX 反斜杠（\blacksquare 写成 \b → 退格符，\frac 写成 \f → 换页符）。 */
+const repairStrings = (v: unknown): unknown => (typeof v === 'string' ? repairLatexEscapes(v) : Array.isArray(v) ? v.map(repairStrings)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, repairStrings(x)])) : v);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
 
@@ -37,9 +41,37 @@ export function sayCodePoints(say: string): number {
   return n;
 }
 
-/** sub 的字数：去掉 ** 标记后的码点数。 */
-function subCodePoints(sub: string): number {
-  return cp(sub.replaceAll('**', ''));
+/**
+ * 公式在屏幕上大致显示成的文字（只用来计字，不用来显示）：\text{} 只留里面的字，\frac{a}{b} 算 a/b，\sqrt 算 √，
+ * 其他命令（\Delta、\times、\pm）各算 1 个字，^ _ { } 和公式里的空白不算。
+ */
+export function texDisplayText(tex: string): string {
+  let t = tex.replace(/\\(?:left|right|displaystyle)(?![a-zA-Z])/g, '').replace(/\\(?:[,;:! ]|q?quad(?![a-zA-Z]))/g, '');
+  for (let i = 0; i < 6; i += 1) {
+    const before = t;
+    t = t.replace(/\\(?:text|textrm|textbf|mathrm|mathbf|mathit|operatorname|boldsymbol)\s*\{([^{}]*)\}/g, '$1');
+    t = t.replace(/\\[dt]?frac\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))/g,
+      (_, a1?: string, a2?: string, b1?: string, b2?: string) => `${a1 ?? a2 ?? ''}/${b1 ?? b2 ?? ''}`);
+    if (t === before) break;
+  }
+  return t.replace(/\\sqrt/g, '√').replace(/\\(?:[a-zA-Z]+|.)/g, '·').replace(/[\^_{}\s]/g, '');
+}
+
+/** 字幕 sub 在屏幕上显示的字数：** 不算，$…$ 按 texDisplayText 算（$ 不算），其余每个码点算 1 个字。 */
+export function subDisplayLength(sub: string): number {
+  return cp(sub.replaceAll('**', '').replace(/\$([^$]+)\$/g, (_, tex: string) => texDisplayText(tex)));
+}
+
+/** 字幕里的公式写成 $…$，播放器用 KaTeX 排（和题干、选项一样）：$ 要成对，公式要能排出来，$ 外面不能有 LaTeX 命令。 */
+function checkSub(id: string, sub: string, errors: string[]): void {
+  const n = subDisplayLength(sub);
+  if (n < 1 || n > 36) errors.push(`句子「${id}」的 sub 显示出来必须为 1–36 字，当前 ${n} 字（** 和 $ 不算，公式按显示出来的字算）`);
+  if ((sub.match(/\$/g) ?? []).length % 2 === 1) { errors.push(`句子「${id}」的 sub「${sub}」里 $ 没有成对：公式要写成 $…$`); return; }
+  for (const [, tex] of sub.matchAll(/\$([^$]+)\$/g)) {
+    try { katex.renderToString(tex!, { throwOnError: true, strict: 'ignore', trust: false, maxExpand: 100 }); }
+    catch { errors.push(`句子「${id}」的 sub 里的公式「${tex}」无法用 KaTeX 渲染`); }
+  }
+  checkPlain(sub, `句子「${id}」的 sub`, errors);
 }
 
 /** 收集一个 at 的错误：line 必须存在、落在本场景范围内；word 若给了必须原样出现在那句 say 里。 */
@@ -90,13 +122,15 @@ const FALSE_WORDS = new Set(['错', '错误', '不对', '否', 'false', '×', '�
  * - 句子上的 pause（旧格式「停 3 秒想一想」）：一律去掉，讲解不停顿；
  * - 推导行把 LaTeX 写进了 text（「\text{规则：…}」，2026-12-07 模拟器验收看到画面露出反斜杠）：整行挪到 tex；
  * - at 指到本场景以外：挪到本场景里最近的一句并去掉 word；word 不在那句 say 里：去掉 word。
- * 不改内容本身（文字、公式、答案）。输入不是对象或缺 lines/scenes 时原样返回，交给校验报错。
+ * - 字幕 sub 和场景里的文字：被 JSON 吃掉反斜杠的 LaTeX 命令改回来（repairLatexEscapes）。
+ * 除此之外不改内容本身（文字、公式、答案）。输入不是对象或缺 lines/scenes 时原样返回，交给校验报错。
  */
 export function normalizeExplainerScript(raw: unknown): unknown {
   if (!isObj(raw) || !Array.isArray(raw.lines) || !Array.isArray(raw.scenes)) return raw;
-  const lines = raw.lines.map(line => (isObj(line) ? { ...line } : line)) as unknown[];
+  // 字幕和画面里的公式：少写一个反斜杠被 JSON 吃成控制字符的，先改回来（和 AI 解答同一个修法；say 是口播，不动）。
+  const lines = raw.lines.map(line => (isObj(line) ? { ...line, ...(isStr(line.sub) ? { sub: repairLatexEscapes(line.sub) } : {}) } : line)) as unknown[];
   // json_schema 严格模式下用不到的字段写成 null（每个场景都写全九个字段）：场景里的 null 一律当没写，再按场景类型校验。
-  const scenes = raw.scenes.map(dropNulls).map(scene => {
+  const scenes = raw.scenes.map(dropNulls).map(repairStrings).map(scene => {
     if (!isObj(scene)) return scene;
     if (isStr(scene.type)) return { ...scene };
     const nested = SCENE_TYPES.filter(type => isObj(scene[type]));
@@ -213,7 +247,8 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     lineIndex.set(id, lines.length);
     const say = rawLine.say, sub = rawLine.sub;
     if (!isStr(say) || cp(say) < 2 || cp(say) > 60) errors.push(`句子「${id}」的 say 必须为 2–60 字`);
-    if (!isStr(sub) || subCodePoints(sub) < 1 || subCodePoints(sub) > 36) errors.push(`句子「${id}」的 sub 必须为 1–36 字（不含 ** 标记）`);
+    if (!isStr(sub)) errors.push(`句子「${id}」的 sub 必须是字符串`);
+    else checkSub(id, sub, errors);
     if (rawLine.pause !== undefined) errors.push(`句子「${id}」不能有 pause：讲解不停顿`);
     const offTopic = isStr(say) ? OFF_TOPIC.find(word => say.includes(word)) : undefined;
     if (offTopic) errors.push(`句子「${id}」里有「${offTopic}」：不要让学生停下来想，不要提复习或小挑战，只讲这道题怎么解`);

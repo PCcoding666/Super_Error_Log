@@ -164,7 +164,7 @@ describe('讲解稿请求带 json_schema', () => {
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
     expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
-    expect(result.run.promptVersion).toBe('explainer-v5');
+    expect(result.run.promptVersion).toBe('explainer-v6');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);
   });
 });
