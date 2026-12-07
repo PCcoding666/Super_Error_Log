@@ -31,7 +31,7 @@ function messages(prompt: string, text: string, input?: ExtractInput): Message[]
 
 const COACH_PROMPT = '基于完整题干、图示和诊断给出1到3条逐级提示，第一条只提示方法不泄露最终答案。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
 
-export const EXPLAIN_PROMPT_VERSION = 'item-explain-v3';
+export const EXPLAIN_PROMPT_VERSION = 'item-explain-v4';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
 /** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
 const EXPLAIN_MAX_TOKENS = 16384;
@@ -41,14 +41,15 @@ const EXPLAIN_PROMPT = [
   '你是中学错题讲解助手。材料是一道题：题目照片（裁图，可能含学生的手写和老师的批改），以及识别出的文字——题干 questionText，学生原作 student_work、订正 correction、老师批改 teacher_note、资料自带的参考答案 reference_answer、看不出是谁写的笔迹 unknown；providedAnswers 是学生自己拍照录入的答案。',
   '以照片为准：识别出的文字可能认错，和照片不一致时按照片，并在 uncertain 里写明哪里不一致。图形、坐标、表格都要看照片。',
   '独立解出这道题，核对条件、定义域、单位和全部小问。学生原作和订正可能是错的，不能照抄；老师批注不是标准答案；providedAnswers 和 reference_answer 用来核对，和你的结果不一致时以严谨推导为准，并在 uncertain 里写明。题干残缺无法解时，answer 写「题目条件不完整，无法确定」，solution 说明缺了什么。',
-  'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。',
-  'solution：完整解题过程，面向中学生讲清每一步的依据和思路，必要时补一句「为什么想到这一步」和易错点。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。',
+  '先写 solution 再写 answer：先把题完整解出来，再按最后的结论填答案栏。',
+  'solution：完整解题过程，面向中学生讲清每一步的依据和思路，必要时补一句「为什么想到这一步」和易错点。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。最后单独一行写「**答案：……**」（选择题写选项字母）。',
+  'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。必须和 solution 最后那一行「答案：」一致；推导中改了结论，answer 跟着改。',
   'uncertain：需要学生对照原题核实的地方（照片看不清、识别文字和照片不一致、和参考答案不一致），不超过 100 字；没有就是 JSON null。',
   'figure：只有看图更容易懂的题才给，其他题为 JSON null。分两种：',
   '① 立体几何（正方体、长方体、棱柱、棱锥、四面体等）只给结构化数据，程序会画成能用手指旋转的 3D 图：{"kind":"solid","points":{"A":[x,y,z],…},"edges":[["A","B"],…],"highlights":[{"from":"A1","to":"C","label":"A₁C"}],"faces":[["A","B","C","D"]],"caption":"一句话说明"}。坐标按题目真实尺寸（z 轴朝上）；edges 列出全部棱；highlights 是要强调的线段（要求的线、射影、辅助线、高，最多 8 条，label 可为 null）；faces 是要淡淡标出的面（可选，没有就 []）；点名只用字母和数字（A1 而不是 A₁）；caption 说明各颜色的线是什么，不用 LaTeX。',
   '② 函数图像、坐标与数轴、动点、平面几何、物理受力 / 光路 / 电路等给 {"kind":"html","html":"…"}：一段完整、自包含、能动手操作的 HTML（含 <svg> 或 <canvas>、<style>、<script>），例如能拖的滑块改参数、能拖动的点，旁边一句话说明怎么操作；文字里不要用 LaTeX（没有公式渲染），用 Unicode 符号。要求：只用原生 HTML / SVG / Canvas 和原生 JavaScript，不引用任何外部资源（脚本、样式、字体、图片、网络请求都不行）；用 pointer 事件同时支持触摸和鼠标，只在能拖的 svg / canvas 上设 touch-action: none；可以用滑块、按钮，但不要表单和文字输入框，不要索取任何信息；白色背景，深色线条和文字；宽度自适应（最大 100%），高度不超过 360px；图里的数据必须和题目一致；总长度不超过 12000 字符。',
   '这是 AI 参考，不能声称已由老师核验。JSON 字符串里的反斜杠要写成两个（例如 \\\\frac），英文双引号要转义。',
-  '返回 {"answer":"……","solution":"……","uncertain":"…… 或 JSON null","figure":{…} 或 JSON null}。',
+  '返回 {"solution":"……","answer":"……","uncertain":"…… 或 JSON null","figure":{…} 或 JSON null}。',
 ].join('');
 const ANSWER_READ_PROMPT = [
   '照片是学生拍的答案页（答案册、练习册后面的答案、老师发的答案）。根据给出的题号和题干，找出这道题的答案和解析，原样转写，保留步骤；公式用 LaTeX，行内 $…$，单独成行 $$…$$。',
@@ -108,9 +109,12 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
       questionNumber: e.questionNumber, questionText: e.questionText, subject: e.subject, requiresDiagram: e.requiresDiagram,
       observations: e.observations.map(o => ({ kind: o.kind, text: o.text })), uncertainties: e.uncertainties, providedAnswers: request.providedAnswers,
     };
+    let userText = JSON.stringify(material);
+    // 上一版答案栏和解题过程的结论对不上（#232）：带上具体哪里不一致，重新解一遍。
+    if (request.fixErrors?.length) userText += `\n上一版解答有这些问题，请全部改掉后重新输出完整 JSON：\n${request.fixErrors.join('\n')}`;
     const client = new ChatClient({ ...this.client.options, maxTokens: EXPLAIN_MAX_TOKENS, timeoutMs: Math.max(this.client.options.timeoutMs, EXPLAIN_TIMEOUT_MS), background: request.background });
     const result = await client.call('explain', [{ role: 'system', content: `${STAGED_SAFETY}\n${EXPLAIN_PROMPT}` },
-      { role: 'user', content: [{ type: 'text', text: JSON.stringify(material) }, ...request.images.map(jpegPart)] }]);
+      { role: 'user', content: [{ type: 'text', text: userText }, ...request.images.map(jpegPart)] }]);
     return { value: checkStageResult(result, validateInsight).value, run: { ...result.run, promptVersion: EXPLAIN_PROMPT_VERSION } };
   }
 
