@@ -25,6 +25,8 @@ const cp = (s: string): number => [...s].length;
 /** 去掉对象里值为 null 的字段（递归进数组和对象）。 */
 const dropNulls = (v: unknown): unknown => (Array.isArray(v) ? v.map(dropNulls)
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, dropNulls(x)])) : v);
+/** 字幕里的 $$…$$ 改成 $…$。 */
+const inlineFormulas = (sub: string): string => sub.replace(/\$\$([^$]+)\$\$/g, (_, tex: string) => '$' + tex + '$');
 /** 递归修好字符串里被 JSON 吃掉的 LaTeX 反斜杠（\blacksquare 写成 \b → 退格符，\frac 写成 \f → 换页符）。 */
 const repairStrings = (v: unknown): unknown => (typeof v === 'string' ? repairLatexEscapes(v) : Array.isArray(v) ? v.map(repairStrings)
   : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, repairStrings(x)])) : v);
@@ -46,10 +48,11 @@ export function sayCodePoints(say: string): number {
  * 其他命令（\Delta、\times、\pm）各算 1 个字，^ _ { } 和公式里的空白不算。
  */
 export function texDisplayText(tex: string): string {
-  let t = tex.replace(/\\(?:left|right|displaystyle)(?![a-zA-Z])/g, '').replace(/\\(?:[,;:! ]|q?quad(?![a-zA-Z]))/g, '');
+  let t = tex.replace(/\\(?:left|right|displaystyle)(?![a-zA-Z])/g, '').replace(/\\(?:[,;:! ]|q?quad(?![a-zA-Z]))/g, '')
+    .replace(/\\sqrt\s*\[[^\]]*\]/g, '\\sqrt'); // \sqrt[3]{x}：根指数是个小角标，不算字
   for (let i = 0; i < 6; i += 1) {
     const before = t;
-    t = t.replace(/\\(?:text|textrm|textbf|mathrm|mathbf|mathit|operatorname|boldsymbol)\s*\{([^{}]*)\}/g, '$1');
+    t = t.replace(/\\(?:text|textrm|textbf|textit|textsf|texttt|mathrm|mathbf|mathit|mathsf|mathtt|operatorname|boldsymbol|bm)\s*\{([^{}]*)\}/g, '$1');
     t = t.replace(/\\[dt]?frac\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))\s*(?:\{([^{}]*)\}|([0-9A-Za-z]))/g,
       (_, a1?: string, a2?: string, b1?: string, b2?: string) => `${a1 ?? a2 ?? ''}/${b1 ?? b2 ?? ''}`);
     if (t === before) break;
@@ -57,18 +60,27 @@ export function texDisplayText(tex: string): string {
   return t.replace(/\\sqrt/g, '√').replace(/\\(?:[a-zA-Z]+|.)/g, '·').replace(/[\^_{}\s]/g, '');
 }
 
-/** 字幕 sub 在屏幕上显示的字数：** 不算，$…$ 按 texDisplayText 算（$ 不算），其余每个码点算 1 个字。 */
+/**
+ * 字幕 sub 在屏幕上显示的字数：$…$ 按 texDisplayText 算（$ 不算），公式外面的 ** 不算，其余每个码点算 1 个字。
+ * 和播放器同一个顺序：先认出公式，再在公式外面找 **（公式里的 * 会显示出来）。
+ */
 export function subDisplayLength(sub: string): number {
-  return cp(sub.replaceAll('**', '').replace(/\$([^$]+)\$/g, (_, tex: string) => texDisplayText(tex)));
+  return sub.split(/\$([^$]+)\$/).reduce((n, part, i) => n + (i % 2 === 1 ? cp(texDisplayText(part)) : cp(part.replaceAll('**', ''))), 0);
 }
+
+/** 字幕里的公式用和播放器一样的 KaTeX 参数检查（client/src/explainer/text.ts 的 KATEX_OPTS）。 */
+const SUB_KATEX = { output: 'mathml', throwOnError: true, strict: 'ignore', trust: false, maxExpand: 100, maxSize: 10 } as const;
 
 /** 字幕里的公式写成 $…$，播放器用 KaTeX 排（和题干、选项一样）：$ 要成对，公式要能排出来，$ 外面不能有 LaTeX 命令。 */
 function checkSub(id: string, sub: string, errors: string[]): void {
   const n = subDisplayLength(sub);
   if (n < 1 || n > 36) errors.push(`句子「${id}」的 sub 显示出来必须为 1–36 字，当前 ${n} 字（** 和 $ 不算，公式按显示出来的字算）`);
+  if (sub.includes('$$')) { errors.push(`句子「${id}」的 sub「${sub}」里有 $$：字幕里的公式只能写成行内的 $…$`); return; }
   if ((sub.match(/\$/g) ?? []).length % 2 === 1) { errors.push(`句子「${id}」的 sub「${sub}」里 $ 没有成对：公式要写成 $…$`); return; }
   for (const [, tex] of sub.matchAll(/\$([^$]+)\$/g)) {
-    try { katex.renderToString(tex!, { throwOnError: true, strict: 'ignore', trust: false, maxExpand: 100 }); }
+    // 字幕只有一两行高：方程组、换行（\begin{cases}、\\）会撑破字幕框，这种推导放进画面的 rows。
+    if (/\\begin\s*\{|\\\\/.test(tex!)) { errors.push(`句子「${id}」的 sub 里的公式「${tex}」不能换行（方程组、\\begin 环境放进推导行 rows）`); continue; }
+    try { katex.renderToString(tex!, SUB_KATEX); }
     catch { errors.push(`句子「${id}」的 sub 里的公式「${tex}」无法用 KaTeX 渲染`); }
   }
   checkPlain(sub, `句子「${id}」的 sub`, errors);
@@ -128,7 +140,9 @@ const FALSE_WORDS = new Set(['错', '错误', '不对', '否', 'false', '×', '�
 export function normalizeExplainerScript(raw: unknown): unknown {
   if (!isObj(raw) || !Array.isArray(raw.lines) || !Array.isArray(raw.scenes)) return raw;
   // 字幕和画面里的公式：少写一个反斜杠被 JSON 吃成控制字符的，先改回来（和 AI 解答同一个修法；say 是口播，不动）。
-  const lines = raw.lines.map(line => (isObj(line) ? { ...line, ...(isStr(line.sub) ? { sub: repairLatexEscapes(line.sub) } : {}) } : line)) as unknown[];
+  // 取舍：真的制表符、回车后面紧跟字母时也会被当成 \t、\r 改回去（再被校验打回重写），和线上 AI 解答一样，宁可多重写一次，也不让 \times、\text 坏掉。
+  // 字幕里的 $$…$$（显示公式）改成行内 $…$：字幕只有一行，播放器只认 $…$。
+  const lines = raw.lines.map(line => (isObj(line) ? { ...line, ...(isStr(line.sub) ? { sub: inlineFormulas(repairLatexEscapes(line.sub)) } : {}) } : line)) as unknown[];
   // json_schema 严格模式下用不到的字段写成 null（每个场景都写全九个字段）：场景里的 null 一律当没写，再按场景类型校验。
   const scenes = raw.scenes.map(dropNulls).map(repairStrings).map(scene => {
     if (!isObj(scene)) return scene;

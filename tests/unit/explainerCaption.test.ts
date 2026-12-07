@@ -55,8 +55,13 @@ describe('字幕字数按显示出来的算', () => {
     expect(result.errors.join('\n')).toContain('句子「s1」的 sub 显示出来必须为 1–36 字，当前 37 字');
   });
 
-  it('只有 $$ 也算空字幕', async () => {
+  it('只有空白公式 $ $ 也算空字幕', async () => {
     expect((await check('$ $')).ok).toBe(false);
+  });
+
+  it('和播放器同一个顺序：公式外面的 ** 不算，公式里的 * 算；\\sqrt[3] 的根指数、\\textit 外壳不算', () => {
+    expect(subDisplayLength('**舍去** $2**10$ 种')).toBe(10); // 舍去 + 空格 + 2**10 + 空格 + 种
+    expect(texDisplayText('\\sqrt[3]{x}+\\textit{kg}+\\mathsf{m}')).toBe('√x+kg+m');
   });
 });
 
@@ -80,6 +85,24 @@ describe('字幕里的公式要能排出来', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.errors.join('\n')).toContain('句子「s1」的 sub 里的公式「x^{2」无法用 KaTeX 渲染');
+  });
+
+  it('$$：成对的 $$…$$ 改成行内 $…$ 后通过；落单的 $$ 打回', async () => {
+    const script = await scriptWithSub('列方程：$$(1+x)^2=121$$');
+    const result = validateExplainerScript(normalizeExplainerScript(script));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.script.lines[2]!.sub).toBe('列方程：$(1+x)^2=121$');
+    const stray = await check('答案$$');
+    expect(stray.ok).toBe(false);
+    if (!stray.ok) expect(stray.errors.join('\n')).toContain('字幕里的公式只能写成行内的 $…$');
+  });
+
+  it('方程组、换行的公式撑破字幕框：打回', async () => {
+    for (const sub of ['联立 $\\begin{cases}x+y=3\\\\x-y=1\\end{cases}$', '$x=1\\\\y=2$']) {
+      const result = await check(sub);
+      expect(result.ok, sub).toBe(false);
+      if (!result.ok) expect(result.errors.join('\n')).toContain('不能换行');
+    }
   });
 
   it('公式里有中文下标（I_乙）、占位方块（■）、化学式：照常通过', async () => {
