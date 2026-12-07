@@ -68,6 +68,27 @@ beforeEach(() => {
 });
 afterEach(() => { stop(); });
 
+describe('讲解视频在排队时只停后台回填（#206 独立审查）', () => {
+  it('deferBackfill 为真：新收的题不自动做，学生打开的题照常做；恢复后再回填', async () => {
+    stop();
+    let defer = true;
+    stop = startInsightQueue({ busy: () => busy, provider: stub, intervalMs: 0, backfillDays: 30, deferBackfill: () => defer });
+    const backlog = seed(evidence([WORK], '甲题：一共 121 个人患了流感，每轮平均传染几个人？'));
+    const opened = seed(evidence([WORK], '乙题：一共 256 个人患了流感，每轮平均传染几个人？'));
+    await drainInsightQueue();
+    expect(stub.explains).toHaveLength(0);
+    requestInsight(opened);
+    await drainInsightQueue();
+    expect(stub.explains.map(r => r.context.questionText)).toEqual(['乙题：一共 256 个人患了流感，每轮平均传染几个人？']);
+    expect(insightState(opened).state).toBe('ready');
+    expect(insightState(backlog).state).not.toBe('ready');
+    defer = false;
+    await drainInsightQueue();
+    expect(stub.explains.map(r => r.context.questionText)).toContain('甲题：一共 121 个人患了流感，每轮平均传染几个人？');
+    expect(insightState(backlog).state).toBe('ready');
+  });
+});
+
 describe('详情页 AI 解答在后台排队生成', () => {
   it('新收的题不用打开详情页，空闲时就生成；同一内容只调用一次模型', async () => {
     const item = seed(evidence([WORK]));

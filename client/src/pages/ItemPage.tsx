@@ -1,12 +1,12 @@
 import {
   IonActionSheet, IonBackButton, IonButton, IonButtons, IonContent, IonHeader, IonIcon, IonInput, IonItem, IonLabel, IonList, IonModal, IonPage, IonPopover, IonSelect, IonSelectOption,
-  IonSkeletonText, IonTextarea, IonTitle, IonToast, IonToolbar,
+  IonSkeletonText, IonSpinner, IonTextarea, IonTitle, IonToast, IonToolbar,
 } from '@ionic/react';
 import { cameraOutline, chevronBack, ellipsisHorizontal } from 'ionicons/icons';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
-import type { ItemAnswerPhoto, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
+import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
 import { SolutionModal } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
 import { TextEditModal, type TextEdit } from '../components/TextEditModal';
@@ -14,6 +14,9 @@ import { VoiceButton } from '../components/VoiceButton';
 import { api } from '../lib/api';
 import { useLoad } from '../lib/hooks';
 import { prepare } from '../lib/uploader';
+
+/** 讲解视频播放器按需加载：学生点开才下载这一块（动画引擎 + 音频解码）。 */
+const ExplainerPlayer = lazy(() => import('../explainer/ExplainerPlayer'));
 
 /** 解答在后台排队生成：打开着详情页就每 4 秒看一眼，最多看 10 分钟。 */
 const POLL_MS = 4000;
@@ -81,6 +84,31 @@ export function ItemPage(): ReactNode {
     polls.current = 0;
     setInsight({ state: 'queued' });
     api.requestInsight(id, true).then(setInsight, () => setInsight({ state: 'failed', message: '暂时连不上，稍后再试。', retryable: true }));
+  };
+
+  // 讲解视频：服务器在后台排队写脚本、配音。和解答一样每 4 秒看一眼，最多看 10 分钟；学生点开才加载播放器。
+  const [explainer, setExplainer] = useState<ItemExplainer | null>(null);
+  const [playerOpen, setPlayerOpen] = useState(false);
+  const explainerPolls = useRef(0);
+  // 解答就绪前讲解块是「AI 解答好了才能生成」；解答一旦就绪要再问一次讲解状态，否则停在旧状态。
+  const insightReady = insight?.state === 'ready';
+  useEffect(() => {
+    if (!data) return;
+    explainerPolls.current = 0;
+    api.explainer(id).then(setExplainer, () => undefined);
+  }, [data, id, insightReady]);
+  const explainerPending = explainer?.state === 'queued' || explainer?.state === 'generating';
+  useEffect(() => {
+    if (!explainerPending || explainerPolls.current >= MAX_POLLS) return;
+    const timer = setTimeout(() => {
+      explainerPolls.current += 1;
+      api.explainer(id).then(setExplainer, () => setTick(value => value + 1));
+    }, POLL_MS);
+    return () => clearTimeout(timer);
+  }, [explainerPending, explainer, id, tick]);
+  const requestExplainer = (retry: boolean): void => {
+    explainerPolls.current = 0;
+    api.requestExplainer(id, retry).then(setExplainer, () => setExplainer({ state: 'failed', message: '暂时连不上，稍后再试。', retryable: true, remainingToday: 0 }));
   };
 
   // 备注：停笔 1 秒或离开输入框就存；一次只发一个请求，按顺序存，最后存下的就是最后写的。
@@ -248,6 +276,31 @@ export function ItemPage(): ReactNode {
         <input ref={answerInput} type="file" accept="image/*" hidden data-testid="answer-photo-input"
           onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void addAnswer(file); }} />
 
+        <h2 className="item-section-title">讲解视频</h2>
+        <IonList inset lines="full" className="item-section">
+          <IonItem data-testid="item-explainer">
+            <IonLabel className="ion-text-wrap">
+              {explainer === null ? <p className="muted" data-testid="explainer-status">稍后就好</p>
+                : explainer.state === 'unavailable' ? <p className="muted" data-testid="explainer-status">{explainer.message}</p>
+                : explainer.state === 'none' ? <>
+                  <IonButton size="small" onClick={() => requestExplainer(false)} data-testid="explainer-generate">生成讲解视频</IonButton>
+                  <p className="muted" data-testid="explainer-status">今天还能生成 {explainer.remainingToday} 条</p>
+                </>
+                : explainer.state === 'queued' || explainer.state === 'generating' ? <p className="explainer-progress" data-testid="explainer-status"><IonSpinner name="dots" aria-hidden /> {explainer.stage === 'voice' ? '正在配音…' : '正在写讲解稿…'}</p>
+                : explainer.state === 'ready' ? <>
+                  <IonButton size="small" onClick={() => setPlayerOpen(true)} data-testid="explainer-play">播放讲解视频</IonButton>
+                  {explainer.warnings.map(warning => <p key={warning} className="item-hint tone-orange">{warning}</p>)}
+                  <p className="muted" data-testid="explainer-status">AI 讲解，仅供参考</p>
+                </>
+                : explainer.state === 'failed' ? <>
+                  <p data-testid="explainer-status">{explainer.message}</p>
+                  {explainer.retryable ? <IonButton size="small" onClick={() => requestExplainer(true)} data-testid="explainer-retry">重试</IonButton> : null}
+                </>
+                : explainer.state === 'limit' ? <p className="muted" data-testid="explainer-status">{explainer.message}</p> : null}
+            </IonLabel>
+          </IonItem>
+        </IonList>
+
         <h2 className="item-section-title">错因（我的备注）</h2>
         <IonList inset lines="full" className="item-section" data-testid="item-cause">
           <IonItem lines="none">
@@ -280,6 +333,7 @@ export function ItemPage(): ReactNode {
         onRetryPhoto={photo => void photoAction(() => api.retryAnswerPhoto(id, photo.id), '重新识别了，稍后就好')}
         onDeletePhoto={setDeleting}
         onRetryInsight={retryInsight} />
+      {playerOpen && explainer?.state === 'ready' ? <Suspense fallback={null}><ExplainerPlayer state={explainer} onClose={() => setPlayerOpen(false)} /></Suspense> : null}
       <TextEditModal edit={textEdit} onClose={() => setTextEdit(null)} />
       <IonModal isOpen={viewerOpen} onDidDismiss={() => setViewerOpen(false)} className="photo-viewer" data-testid="photo-viewer">
         <IonHeader className="ion-no-border"><IonToolbar>

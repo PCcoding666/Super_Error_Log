@@ -30,6 +30,7 @@ import {
   prioritizeInsight, requestInsight, retryAnswerPhoto, saveItemNote, type AnswerPhotoRecord, type InsightState,
 } from '../v2/insightService.js';
 import { directCorrection, getEvidenceView } from '../v2/correctionService.js';
+import { explainerAudio, explainerState, requestExplainer } from '../v2/explainerService.js';
 import { discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
@@ -317,6 +318,25 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       response.setHeader('content-security-policy', FIGURE_CSP);
       response.setHeader('x-frame-options', 'SAMEORIGIN');
       response.type('html').send(figureDocument((state as Extract<InsightState, { state: 'ready' }>).insight.figure!));
+    } catch (error) { next(error); }
+  });
+  // 讲解短视频：脚本 JSON 和每句配音在后台排队生成（explainerService），只在 AI 解答就绪后生成；浏览器里播放，服务器不产视频文件。
+  r.get('/items/:id/explainer', handler((request) => {
+    const card = learningItem(String(request.params.id));
+    return explainerState(card.id);
+  }));
+  r.post('/items/:id/explainer', handler((request) => {
+    const card = learningItem(String(request.params.id));
+    return requestExplainer(card.id, { retry: request.body?.retry === true });
+  }));
+  r.get('/items/:id/explainer/audio/:lineId', (request, response, next) => {
+    try {
+      const card = learningItem(String(request.params.id));
+      const lineId = String(request.params.lineId);
+      if (!/^[a-z][0-9]{1,2}$/.test(lineId)) fail(404, 'not_found', '这句配音不存在。');
+      const clip = explainerAudio(card.id, lineId) ?? fail(404, 'not_found', '这句配音不存在。');
+      response.setHeader('cache-control', 'private, max-age=86400');
+      response.type(clip.mime).send(clip.audio);
     } catch (error) { next(error); }
   });
   r.post('/items/:id/remark', handler((request) => {

@@ -14,9 +14,12 @@ function nonNegativeInt(value: string | undefined, fallback: number): number {
   return value !== undefined && value.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 const defaultModel = process.env.SEL_AI_MODEL ?? (aiMode === 'bailian' ? 'qwen3.8-27b' : '');
-/** 学生端详情页的解答（要看图、可能带交互图）和拍照答案转写：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。
+/** 学生端详情页的解答（要看图、可能带交互图）、拍照答案转写、讲解视频脚本：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。
  * 单页快速录入（SEL_INTAKE_FAST_MODE=1，issue #209）：百炼默认用 qwen3.8-27b，不跟通用模型走。 */
-const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', material_fast: 'qwen3.8-27b' } : {};
+const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', material_fast: 'qwen3.8-27b', explainer: 'qwen3.8-max' } : {};
+/** 配音语速（倍率）；非法值回退到 1.15。 */
+const ttsRateRaw = Number(process.env.SEL_TTS_RATE ?? 1.15);
+const ttsRate = Number.isFinite(ttsRateRaw) && ttsRateRaw > 0 ? ttsRateRaw : 1.15;
 
 export const config = {
   port: Number(process.env.PORT ?? 3100),
@@ -27,10 +30,16 @@ export const config = {
   aiBaseUrl: process.env.SEL_AI_BASE_URL ?? '',
   aiApiKey: process.env.SEL_AI_API_KEY || process.env.DASHSCOPE_API_KEY || '',
   aiModel: defaultModel,
-  aiModels: Object.fromEntries(['layout', 'transcribe', 'diagnose', 'coach', 'match', 'crop_inventory', 'crop_verify', 'followup', 'correct', 'material_extract', 'material_fast', 'material_verify', 'material_answer', 'material_grade', 'explain', 'answer_read'].map(stage =>
+  aiModels: Object.fromEntries(['layout', 'transcribe', 'diagnose', 'coach', 'match', 'crop_inventory', 'crop_verify', 'followup', 'correct', 'material_extract', 'material_fast', 'material_verify', 'material_answer', 'material_grade', 'explain', 'answer_read', 'explainer'].map(stage =>
     [stage, process.env[`SEL_AI_MODEL_${stage.toUpperCase()}`] || stageDefaults[stage] || defaultModel])),
   /** 语音转写模型（学生网页版「说说为什么错」）；不回退到通用 SEL_AI_MODEL（文本模型不能转写）。 */
   aiAsrModel: process.env.SEL_AI_MODEL_ASR || 'qwen-audio-3.1-asr-flash',
+  /** 讲解视频配音（CosyVoice）：模型、音色、语速；只在 bailian 模式真实调用，mock 给静音 WAV，openai 不支持。 */
+  ttsModel: process.env.SEL_TTS_MODEL || 'cosyvoice-v3-flash',
+  ttsVoice: process.env.SEL_TTS_VOICE || 'longanyang',
+  ttsRate,
+  /** 每个学生每个北京自然日最多生成几条讲解视频（失败不计）。 */
+  explainerDailyLimit: nonNegativeInt(process.env.SEL_EXPLAINER_DAILY_LIMIT, 5),
   aiTimeoutMs: Number(process.env.SEL_AI_TIMEOUT_MS ?? 90000),
   /** 详情页解答的后台预生成：只自动处理最近多少天录入的题（0 = 只处理学生打开过的题）；队列多久看一次。 */
   insightBackfillDays: nonNegativeInt(process.env.SEL_INSIGHT_BACKFILL_DAYS, 30),

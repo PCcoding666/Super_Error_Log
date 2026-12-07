@@ -17,6 +17,7 @@ import { bridgePending } from '../bridge/recognitionToItems.js';
 import { createV2Router } from '../v2/router.js';
 import { printWorkPending, resumePendingSnapshots } from '../v2/printService.js';
 import { startInsightQueue } from '../v2/insightService.js';
+import { explainerQueueBusy, startExplainerQueue } from '../v2/explainerService.js';
 import { createWebClientRouter } from '../web/router.js';
 import { getTranscriber, type SpeechTranscriber } from '../ai/asr.js';
 import type { MobileVisionBoundary } from './vision.js';
@@ -97,7 +98,14 @@ export async function assembleCloudService(configuration: MobileConfiguration, o
   const materialJobs = (app.locals.materials as { jobs?: MaterialJobs } | undefined)?.jobs;
   const stopInsights = studentHost ? null : startInsightQueue({
     busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending(),
+    // 学生主动要的讲解视频排在后台解答回填之前：有讲解在跑或排着时只停回填；学生正打开的题照常解（独立审查发现原先连它也挡）。
+    deferBackfill: explainerQueueBusy,
     intervalMs: config.insightQueueIntervalMs, backfillDays: config.insightBackfillDays,
+  });
+  // 讲解视频脚本/配音也在后台排队：同一个「不忙」条件，网关进程不开。
+  const stopExplainers = studentHost ? null : startExplainerQueue({
+    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending(),
+    intervalMs: config.insightQueueIntervalMs,
   });
   let server: Awaited<ReturnType<typeof app.listen>> | null = null;
   const listen = (): Promise<void> => new Promise((resolve, reject) => {
@@ -118,6 +126,7 @@ export async function assembleCloudService(configuration: MobileConfiguration, o
     // 先停学生 worker（不再接新请求后再杀子进程，避免半截 multipart 写入）。
     // Each resource still gets its cleanup attempt if an earlier shutdown write fails.
     stopInsights?.();
+    stopExplainers?.();
     if (studentHost) await cleanup(() => studentHost.close());
     await cleanup(() => app.locals.mobileRecognitionService.stop());
     if (admin) await cleanup(() => admin.close());

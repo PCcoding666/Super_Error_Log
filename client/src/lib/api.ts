@@ -1,4 +1,4 @@
-import type { ApiError, DiscardResponse, IntakeCandidateDetail, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemInsight, ItemRemark, NotebookResponse, SettingsResponse, UploadModeResponse } from '../../../src/web/apiTypes';
+import type { ApiError, DiscardResponse, IntakeCandidateDetail, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemExplainer, ItemInsight, ItemRemark, NotebookResponse, SettingsResponse, UploadModeResponse } from '../../../src/web/apiTypes';
 import { report } from './report';
 
 export class RequestError extends Error {
@@ -45,6 +45,8 @@ export const api = {
   restore: (id: string) => call<{ ok: true }>(`/s/api/items/${encodeURIComponent(id)}/restore`, { method: 'POST', body: '{}' }),
   insight: (id: string) => call<ItemInsight>(`/s/api/items/${encodeURIComponent(id)}/insight`),
   requestInsight: (id: string, retry = false) => call<ItemInsight>(`/s/api/items/${encodeURIComponent(id)}/insight`, { method: 'POST', body: JSON.stringify({ retry }) }),
+  explainer: (id: string) => call<ItemExplainer>(`/s/api/items/${encodeURIComponent(id)}/explainer`),
+  requestExplainer: (id: string, retry = false) => call<ItemExplainer>(`/s/api/items/${encodeURIComponent(id)}/explainer`, { method: 'POST', body: JSON.stringify({ retry }) }),
   /** 改识别出的文字：target 是 'question'（题干）或观察 ID。 */
   editText: (id: string, revision: number, target: string, text: string) => call<{ revision: number }>(`/s/api/items/${encodeURIComponent(id)}/text`, { method: 'POST', body: JSON.stringify({ revision, target, text }) }),
   addAnswerPhoto: (id: string, jpeg: Blob) => call<{ photo: ItemAnswerPhoto }>(`/s/api/items/${encodeURIComponent(id)}/answer-photos`, { method: 'POST', body: jpeg, headers: { 'content-type': 'image/jpeg' } }),
