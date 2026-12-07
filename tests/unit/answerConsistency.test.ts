@@ -13,9 +13,10 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('答案栏是不是选项字母', () => {
   it.each([
     ['B', 'B'], ['BD', 'BD'], ['DB', 'BD'], ['A、C', 'AC'], ['A,C', 'AC'], ['$B$', 'B'], ['**C**', 'C'], ['选 B', 'B'], ['B 选项', 'B'], ['C。', 'C'],
+    ['B（$k = 4$）', 'B'], ['B（$I = 0.6\\ \\text{A}$）', 'B'], ['BD (均为正确项)', 'BD'], ['选 A（200 m）。', 'A'],
   ])('%s → %s', (answer, letters) => { expect(choiceLetters(answer)).toBe(letters); });
 
-  it.each(['12', '$x=10$', '10%', 'n = 13', 'AB = 5', 'Cu₂O', '题目条件不完整，无法确定'])('%s 不是选项', answer => {
+  it.each(['12', '$x=10$', '10%', 'n = 13', 'AB = 5', 'A + B = 10', 'Cu₂O', '题目条件不完整，无法确定', '(1) A (2) B'])('%s 不是选项', answer => {
     expect(choiceLetters(answer)).toBeNull();
   });
 });
@@ -70,6 +71,12 @@ describe('答案栏和结论是否一致', () => {
   it('多选：答案栏 BD、结论 AD → 不一致；DB 和 BD 算一致', () => {
     expect(checkAnswerConsistency('BD', '综上所述，正确选项为 AD。').ok).toBe(false);
     expect(checkAnswerConsistency('DB', '综上所述，正确选项为 BD。').ok).toBe(true);
+  });
+
+  it('选择题带括号补充值：答案栏 B（$k = 4$）与结论 B 一致；答案栏 A（$k = 2$）与结论 B 不一致 (#237)', () => {
+    expect(checkAnswerConsistency('B（$k = 4$）', '1. 判别式 $\\Delta = 16 - 4k = 0$，得 $k = 4$。\n\n**答案：B**').ok).toBe(true);
+    expect(checkAnswerConsistency('B（$I = 0.6\\ \\text{A}$）', '由欧姆定律得 $I = 0.6\\text{ A}$。\n\n**答案：B**').ok).toBe(true);
+    expect(checkAnswerConsistency('A（$k = 2$）', '1. 判别式 $\\Delta = 0$ 得 $k = 4$。\n\n**答案：B**').ok).toBe(false);
   });
 
   it('选择题一致、或者取不到结论：一致', () => {
