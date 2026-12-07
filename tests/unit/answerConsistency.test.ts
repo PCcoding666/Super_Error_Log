@@ -91,6 +91,43 @@ describe('答案栏和结论是否一致', () => {
   });
 });
 
+describe('独立审查发现的写法（PR #234）', () => {
+  it('多选题逐项写「故选项 X 正确」「因此选项 X 符合题意」：逐项判断不算结论，不会只剩最后一个字母', () => {
+    expect(checkAnswerConsistency('ABD', '逐项分析：故选项 A 正确。\n故选项 B 正确。\n故选项 C 错误。\n故选项 D 正确。')).toEqual({ ok: true });
+    expect(checkAnswerConsistency('AB', '因此选项 A 符合题意；因此选项 B 符合题意；因此选项 C 不符合题意。')).toEqual({ ok: true });
+    // 逐项之后有总结：照总结比。
+    expect(checkAnswerConsistency('AB', '故选项 A 正确。故选项 B 正确。故选项 D 正确。\n综上，选 ABD。')).toMatchObject({ ok: false, conclusion: 'ABD' });
+  });
+
+  it('结论后面的易错点驳斥了别的选项：「有同学认为答案是 A，这是错误的」不算结论', () => {
+    expect(checkAnswerConsistency('B', '……故选 B。\n易错点：有同学认为答案是 A，这是错误的。')).toEqual({ ok: true });
+    expect(checkAnswerConsistency('B', '……故选 B。\n注意：「答案为 A」是错误的。')).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['故本题选 B。'], ['所以本题应选 B。'], ['综上，B 正确。'], ['综上所述，选项 B 正确。'], ['综上，B 符合题意。'],
+  ])('答案栏 A、解题过程「%s」→ 不一致', ending => {
+    expect(checkAnswerConsistency('A', `……${ending}`)).toMatchObject({ ok: false, conclusion: 'B' });
+  });
+
+  it('「故选 B 或 D」和答案栏 BD 一致', () => {
+    expect(choiceLetters('B 或 D')).toBe('BD');
+    expect(checkAnswerConsistency('BD', '……故选 B 或 D。')).toEqual({ ok: true });
+  });
+
+  it.each([
+    ['± 和「或」', 'x=3 或 x=-3', '$x=\\pm 3$'],
+    ['m 和 米', '$200\\ \\text{m}$', '200 米'],
+    ['「、」和（1）（2）分小问', '3、5', '（1）3（2）5'],
+  ])('非选择题只是写法、单位不同（%s）：一致，不白白重解', (_label, answer, line) => {
+    expect(checkAnswerConsistency(answer, `……\n答案：${line}`)).toEqual({ ok: true });
+  });
+
+  it.each([['x=2', 'x=3'], ['x=3', 'x=-3'], ['12 米', '15 米']])('非选择题数不一样（%s 和 %s）：仍判不一致', (answer, line) => {
+    expect(checkAnswerConsistency(answer, `……\n答案：${line}`)).toMatchObject({ ok: false, conclusion: line });
+  });
+});
+
 describe('解答提示词和重解请求', () => {
   it('提示词要先写 solution 再写 answer、最后一行写「答案：」；重解时把不一致的说明带给模型', async () => {
     const bodies: Array<{ messages: Array<{ role: string; content: unknown }> }> = [];

@@ -10,7 +10,8 @@ import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightPr
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
-import { drainInsightQueue, insightState, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
+import { drainInsightQueue, insightState, requestInsight, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
+import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import { drainExplainerQueue, explainerState, requestExplainer, resetExplainerQueueForTest, startExplainerQueue } from '../../src/v2/explainerService.js';
 import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
@@ -32,12 +33,14 @@ function seed(): string {
 }
 const run = (stage: 'explain' | 'explainer' | 'answer_read') => ({ stage, model: 'stub', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false as const, promptVersion: 'stub' });
 
-/** 按顺序返回 answers 里的解答，用完了重复最后一个。 */
+/** 按顺序返回 answers 里的解答，用完了重复最后一个；preemptCalls 里的第 n 次调用（从 1 数）模拟名额被前台抢走。 */
 class StubInsight implements InsightProvider {
   explains: InsightRequest[] = [];
   answers: Insight[] = [CONSISTENT];
+  preemptCalls = new Set<number>();
   async explainItem(request: InsightRequest) {
     this.explains.push(request);
+    if (this.preemptCalls.has(this.explains.length)) throw new PreemptedError();
     const value = this.answers[Math.min(this.explains.length - 1, this.answers.length - 1)]!;
     return { value, run: run('explain') };
   }
@@ -103,18 +106,34 @@ describe('生成解答：答案栏和解题过程的结论要一致', () => {
     expect(fix[0]).toContain('answer 写的是「A」');
     expect(fix[0]).toContain('结论是「B」');
     expect(insightState(item)).toMatchObject({ state: 'ready', insight: { answer: 'B', solution: CONSISTENT.solution } });
-    expect(insightRows(item)).toHaveLength(1);
+    // 两次模型调用各记一行：每小时上限按行数算，重解那次也算进去。
+    const rows = insightRows(item);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toEqual({ content_json: null, error: 'inconsistent' });
+    expect(JSON.parse(rows[1]!.content_json!)).toMatchObject({ answer: 'B' });
   });
 
-  it('重解后还矛盾：这次算失败（inconsistent），不展示矛盾的解答', async () => {
+  it('重解后还矛盾：两次都记 inconsistent，自动尝试用完、不再从头重来，不展示矛盾的解答', async () => {
     insightStub.answers = [CONTRADICTORY];
     const item = seed();
     await drainInsightQueue();
-    expect(insightStub.explains.length).toBeGreaterThanOrEqual(2);
-    expect(insightState(item).state).not.toBe('ready');
-    const rows = insightRows(item);
-    expect(rows.length).toBeGreaterThanOrEqual(1);
-    expect(rows.every(row => row.content_json === null && row.error === 'inconsistent')).toBe(true);
+    expect(insightStub.explains).toHaveLength(2);
+    expect(insightState(item)).toMatchObject({ state: 'failed' });
+    expect(insightRows(item)).toEqual([{ content_json: null, error: 'inconsistent' }, { content_json: null, error: 'inconsistent' }]);
+    await drainInsightQueue();
+    expect(insightStub.explains).toHaveLength(2);
+  });
+
+  it('学生点重试后名额被前台抢走：排回去时仍是学生的重试，空出来接着做', async () => {
+    insightStub.answers = [CONTRADICTORY, CONTRADICTORY, CONSISTENT];
+    const item = seed();
+    await drainInsightQueue();
+    expect(insightState(item)).toMatchObject({ state: 'failed' });
+    insightStub.preemptCalls.add(3);
+    expect(requestInsight(item, { retry: true })).toMatchObject({ state: 'queued' });
+    await drainInsightQueue();
+    expect(insightStub.explains).toHaveLength(4);
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { answer: 'B' } });
   });
 });
 
