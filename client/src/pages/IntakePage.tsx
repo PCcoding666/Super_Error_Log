@@ -14,6 +14,7 @@ import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
 import { Problem } from '../components/Problem';
+import { StageGate } from '../components/StageGate';
 import { api, RequestError } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
@@ -741,6 +742,8 @@ export function IntakePage(): ReactNode {
   const currentIds = new Set(current.map(photo => photo.id));
   const currentGroups = groups.filter(group => group.photoIds.some(id => currentIds.has(id)));
   const earlierGroups = groups.filter(group => !currentGroups.includes(group) && group.photoIds.some(id => earlier.some(photo => photo.id === id)));
+
+  if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
 
   return <IonPage>
     <IonContent fullscreen className="intake" ref={setContent}>

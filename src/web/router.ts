@@ -75,6 +75,7 @@ import {
   WhyAskPage, WhyConfirmPage, WhyDonePage, WhyIntroPage, COMPLETIONS, type DayOption, type PrintState, type RecordAnswer,
 } from './views/practice.js';
 import { createMaterialsRouter } from './materialsRouter.js';
+import { legacyPageRedirect } from './legacyRedirects.js';
 import type { WebClientDeps } from '../mobile/router.js';
 import type { BarButton, BarModel } from './views/layout.js';
 import { itemNotebookReturn, itemContextUrl, removedNotebookUrl, withHistoryAnchors, type ItemPracticeRecord } from './itemLearning.js';
@@ -359,6 +360,12 @@ export function createWebClientRouter(options: WebClientOptions): Router {
   // 页面脚本记下的点按（cookie sel_tap）在这里收下；不跳页的点按发来的 HEAD 到这里就结束。
   r.use(trailTaps());
 
+  // #217：学生界面已是单页应用（/s/、/s/new、/s/q/:id、/s/me）。旧服务端页面的 GET 一律 303 到对应新屏，
+  // 重定向表集中在 legacyRedirects.ts，挂在所有旧页面路由（含材料路由）之前，旧处理器保留但不再可达。
+  // 只拦 GET：HEAD /s/settings 仍是页面脚本的连接探测（clientScript.ts，redirect:'error'，要求 r.ok）；
+  // POST/PUT/DELETE 表单端点、图片与 JSON 接口不受影响。
+  r.use(legacyPageRedirect);
+
   const page = (handler: (request: Request, response: Response) => Promise<void> | void) =>
     async (request: Request, response: Response, next: express.NextFunction): Promise<void> => {
       try { await handler(request, response); } catch (error) { next(error); }
@@ -401,7 +408,8 @@ export function createWebClientRouter(options: WebClientOptions): Router {
   }
 
   // 根地址和三个子路径下发学生端单页应用（Ionic React，client/）；数据走 /s/api。
-  // 旧的服务端页面（/s/items、/s/photos、/s/settings …）仍然保留，直到单页应用完全接管。
+  // 旧的服务端页面（/s/items、/s/photos、/s/settings …）自 #217 起 GET 被上面的重定向表拦下，
+  // 处理器保留但不再可达；仍由服务端渲染的页面（/s/install、材料题目页等）不在表里。
   // 新账号先在服务端的选学段页选好（关掉脚本也能用）；深链接直接打接口时单页应用自己也会处理 409 stage_required。
   for (const route of CLIENT_SHELL_ROUTES) r.get(route, (_request, response) => sendClientShell(response));
   r.use('/api', createStudentApi(ctx, { studentHostWorker: options.studentHostWorker === true, service: options.service, materialsJobs: options.materials?.jobs, accountRoleOf: response => accountRoleOf(response), inviteExpiresOf: response => inviteExpiresOf(response) }));

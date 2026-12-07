@@ -24,6 +24,9 @@ test.afterAll(async () => {
   });
 });
 
+// 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
+test.skip(true, 'legacy page unreachable since #217');
+
 for (const scripting of [true, false]) test.describe(`root page layout ${scripting ? 'with' : 'without'} JavaScript`, () => {
   test.use({ javaScriptEnabled: scripting, serviceWorkers: 'block' });
 

@@ -6,6 +6,7 @@ import { cameraOutline, chevronBack, ellipsisHorizontal } from 'ionicons/icons';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
+import { StageGate } from '../components/StageGate';
 import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
 import { SolutionModal } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
@@ -208,6 +209,8 @@ export function ItemPage(): ReactNode {
     : <IonItem data-testid={testId}><IonLabel>{title}</IonLabel><IonLabel slot="end" className="muted">没识别到</IonLabel></IonItem>;
   // 还没好只是淡淡一句，不强调；没解出来才给醒目的「重试」。
   const answerNote = ready ? 'AI 解答，仅供参考' : insight?.state === 'failed' || insight?.state === 'unavailable' ? insight.message : '稍后就好';
+  if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
+
   return <IonPage>
     <IonHeader className="plain-header ion-no-border">
       <IonToolbar>

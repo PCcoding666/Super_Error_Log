@@ -61,27 +61,36 @@ it('a new account must pick 初中 or 高中 before the notebook, once', async (
   expect(chosen.status).toBe(303); expect(chosen.headers.get('location')).toBe('/s/');
   const home = await (await browser.get('/s/')).text();
   expect(home).not.toContain(STAGE_QUESTION);
-  // 根地址是单页应用的壳；旧的服务端错题本页也不再被门槛拦住。
+  // 根地址是单页应用的壳；旧错题本 / 设置页的 GET 自 #217 起 303 到单页应用，不再渲染旧页面。
   expect(home).toContain('<div id="root"></div>');
-  expect(await (await browser.get('/s/items')).text()).toContain('0 道错题');
-  expect(await (await browser.get('/s/settings')).text()).toMatch(/<option[^>]*selected[^>]*>高中</);
+  const items = await browser.get('/s/items');
+  expect(items.status).toBe(303); expect(items.headers.get('location')).toBe('/s/');
+  const settings = await browser.get('/s/settings');
+  expect(settings.status).toBe(303); expect(settings.headers.get('location')).toBe('/s/me');
 }, 60_000);
 
-it('deep links and uploads cannot bypass the stage choice; settings and the choice itself stay reachable', async () => {
+it('deep links and uploads cannot bypass the stage choice; legacy GET pages redirect to the SPA', async () => {
   const browser = await login();
-  for (const page of ['/s/capture', '/s/items', '/s/materials', '/s/practices', '/s/choose']) {
+  // #217：旧页面的 GET 一律 303 到单页应用（学段门槛由单页应用按 409 stage_required 处理）。
+  const redirects: Array<[string, string]> = [['/s/capture', '/s/new'], ['/s/items', '/s/'], ['/s/materials', '/s/new'], ['/s/practices', '/s/'], ['/s/choose', '/s/'], ['/s/settings', '/s/me']];
+  for (const [page, location] of redirects) {
     const response = await browser.get(page);
-    expect(response.status, page).toBe(200);
-    expect(await response.text(), page).toContain(STAGE_QUESTION);
+    expect(response.status, page).toBe(303);
+    expect(response.headers.get('location'), page).toBe(location);
   }
+  // 仍由服务端渲染的页面照旧被学段门槛拦住。
+  expect(await (await browser.get('/s/materials/answers/imports')).text()).toContain(STAGE_QUESTION);
   const upload = await browser.request('/s/materials/uploads?uploadId=' + crypto.randomUUID(), { method: 'POST', headers: { accept: 'application/json', 'x-upload-id': crypto.randomUUID() }, body: new FormData() });
   expect(upload.status).toBe(409);
   expect(await upload.json()).toEqual({ error: { code: 'stage_required', message: '请先选择初中或高中，再上传或整理。' } });
   const legacy = await browser.post('/s/capture', {});
   expect(legacy.status).toBe(303); expect(legacy.headers.get('location')).toBe('/s/');
-  expect(await (await browser.get('/s/settings')).text()).toContain('我的学段');
   expect((await browser.post('/s/stage', { grade: '初中' })).status).toBe(303);
-  expect(await (await browser.get('/s/capture')).text()).not.toContain(STAGE_QUESTION);
+  // 选好之后旧页面仍是 303（不再渲染），上传不再被学段门槛拦。
+  const capture = await browser.get('/s/capture');
+  expect(capture.status).toBe(303); expect(capture.headers.get('location')).toBe('/s/new');
+  const after = await browser.request('/s/materials/uploads?uploadId=' + crypto.randomUUID(), { method: 'POST', headers: { accept: 'application/json', 'x-upload-id': crypto.randomUUID() }, body: new FormData() });
+  expect(after.status).not.toBe(409);
 }, 60_000);
 
 it('a new account can still log out before choosing a stage (the logout draft check is not gated)', async () => {

@@ -62,6 +62,9 @@ async function enter(page: Page, gateway: {
 // Each call is a different synthetic page: byte-identical photos are deduplicated per student (P1-1).
 let shade = 0;
 async function jpeg() { shade += 1; return { name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer: await sharp({ create: { width: 240, height: 320, channels: 3, background: { r: (shade * 53) % 256, g: (shade * 97) % 256, b: (shade * 31) % 256 } } }).jpeg().toBuffer() }; }
+// 整个文件在旧服务端拍照/上传页（/s/capture、/s/photos、/s/items）上跑；#217 起这些 GET 一律 303 到单页应用。
+test.skip(true, 'legacy page unreachable since #217');
+
 test('finishes continuous and multi-photo capture without a per-photo picker', async ({ page, gateway }) => {
     await enter(page, gateway);
     await page.locator('#camera-input').setInputFiles(await jpeg());

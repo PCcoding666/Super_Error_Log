@@ -519,9 +519,11 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
   const inclusion = (title: string, value: boolean): BarButton => ({ title, key: 'include', form: 'inclusion-form', name: 'included', value: String(value) });
   const primary: BarButton | null = unplaced ? null
     : included === false ? inclusion('恢复收录', true)
-    : q.itemId ? { title: '去练习', key: 'practice', href: '/s/practices' }
+    // #217：练习模块「即将推出」，不再链去旧练习页；已收录的题回单页应用的详情页。
+    : q.itemId ? { title: '查看这道题', key: 'view-item', href: `/s/q/${q.itemId}` }
     : !offerInclusion ? null
-    : included === true ? { title: '补拍题目', key: 'capture', href: `/s/capture?questionId=${q.id}` }
+    // #217：补拍入口会被重定向到录入页并丢掉题目上下文，已移除。
+    : included === true ? null
     : inclusion('收录到错题本', true);
   const caption = unplaced ? '没认出题号。对照原图，在下面把它归到对应的题。'
     : included === false ? '已取消后续推荐，原材料和练习历史仍保留。'
@@ -537,16 +539,16 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
     q.missing.length ? '缺' + q.missing.map(x => missingNames[x]).join('、') : '', q.unresolved.length ? '归属待确定' : ''].filter(Boolean).join(' · ');
   const conflictInContent = q.answerConflict && !selectedAnswerIds.some(id => q.answers.some(a => a.id === id && !a.stale));
   return (
-    <Page title="题目材料" back={{ href: '/s/materials', label: '我的材料' }} flash={{ ok: notice }} bar={{ caption, primary, secondary: [] }}>
+    // #217：返回单页应用——已收录的题回详情页（/s/q/<错题 id>），未收录的回录入态；不显示旧设置齿轮。
+    <Page title="题目材料" back={{ href: q.itemId ? `/s/q/${q.itemId}` : '/s/new', label: q.itemId ? '题目详情' : '录入' }} showSettings={false} flash={{ ok: notice }} bar={{ caption, primary, secondary: [] }}>
       <div className="material-surface" data-draft-namespace={namespace}>
         <h1>{unplaced ? '没对上题号的内容' : q.number ? `第 ${q.number} 题` : '题号不清'}</h1>
         {unplaced ? null : <p className="meta-line muted" data-testid="material-question-status">{status}</p>}
         {legacy ? <p className="hint">这道旧题的学习转写沿用原识别版本；后来补充的页在这里独立保留。原题文字修正会同步到原材料转写。</p> : null}
         {offerInclusion ? <form id="inclusion-form" method="post" action={`/s/materials/questions/${q.id}/inclusion`}><Hidden namespace={namespace} revision={q.revision} /></form> : null}
-        {stemMissing && !unplaced && primary?.key !== 'capture' ? (
+        {stemMissing && !unplaced ? (
           <div className="inset-group">
-            <p className="group-pad">还没找到这道题的题目，拍到题目后才能练习。</p>
-            <NavRow href={`/s/capture?questionId=${q.id}`}>补拍题目</NavRow>
+            <p className="group-pad">还没找到这道题的题目。</p>
           </div>
         ) : null}
         <MaterialBlock title="题目" fragments={q.stem} note={f => f.check !== 'passed' ? '识别还有不确定处，请对照原图。' : ''} />
@@ -556,8 +558,6 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
         <MaterialBlock title={unplaced ? '这段内容' : '其他材料'} fragments={others} note={f => roleNames[f.role]} />
 
         <ToolGroup title="补充或调整材料" id="adjust" open={unplaced}>
-          <NavRow href={`/s/capture?questionId=${q.id}`}>补充材料</NavRow>
-          {q.attempts.map((a, i) => <NavRow key={a.id} href={`/s/capture?questionId=${q.id}&attemptId=${a.id}`}>补充第 {i + 1} 次作答</NavRow>)}
           {materials.length ? (
             <form method="post" action="/s/materials/links">
               <Hidden namespace={namespace} revision={revision} />
@@ -632,7 +632,7 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
           </ToolGroup>
           {q.itemId && included !== false ? (
             <ToolGroup title="错题本">
-              <NavRow href={`/s/items/${q.itemId}`}>查看错题与修改转写</NavRow>
+              <NavRow href={`/s/q/${q.itemId}`}>查看错题与修改转写</NavRow>
               <form method="post" action={`/s/materials/questions/${q.id}/inclusion`}>
                 <Hidden namespace={namespace} revision={q.revision} />
                 <button className="btn" name="included" value="false" type="submit">取消后续推荐</button>
@@ -654,7 +654,7 @@ export function MaterialMatchPage({ namespace, asset, candidates, page, hasMore 
   hasMore: boolean;
 }): ReactNode {
   return (
-    <Page title="对照整页材料" back={{ href: '/s/materials', label: '我的材料' }}>
+    <Page title="对照整页材料" back={{ href: '/s/', label: '错题本' }} showSettings={false}>
       <div className="material-surface">
         <h1>对照整页材料</h1>
         <p className="lead">这是要补充的这一页。对照下面的原图，找到同一份试卷，一次确认整页归属。</p>
@@ -737,7 +737,7 @@ function backToQuestion(questionId: string | undefined, title: string): BarButto
 export function MaterialAnswerActionPage({ namespace, action, imported, questionId }: { namespace: string; action?: BatchAction; imported?: { saved: ReferenceAnswer[]; pending: { number: string; text: string }[] }; questionId?: string }): ReactNode {
   const primary = backToQuestion(questionId, '查看这道题的参考答案');
   return (
-    <Page title="参考答案处理" back={{ href: '/s/materials', label: '我的材料' }} bar={primary ? { caption: '没有自动批改。', primary, secondary: [] } : null}>
+    <Page title="参考答案处理" back={{ href: '/s/', label: '错题本' }} showSettings={false} bar={primary ? { caption: '没有自动批改。', primary, secondary: [] } : null}>
       <div className="material-surface" data-draft-namespace={namespace}>
         <h1>参考答案处理</h1>
         {action ? <>
@@ -763,7 +763,7 @@ export function MaterialAnswerActionPage({ namespace, action, imported, question
 
 export function MaterialAnswerHistoryPage({ questionId, history, page }: { questionId: string; history: { answer: ReferenceAnswer; createdAt: string }[]; page: number }): ReactNode {
   return (
-    <Page title="答案版本记录" back={{ href: `/s/materials/questions/${questionId}`, label: '返回题目' }}>
+    <Page title="答案版本记录" back={{ href: '/s/', label: '错题本' }} showSettings={false}>
       <div className="material-surface">
         <h1>答案版本记录</h1>
         <p className="hint">历史版本和真实来源会保留。</p>
@@ -788,7 +788,7 @@ export function MaterialAnswerHistoryPage({ questionId, history, page }: { quest
 
 export function MaterialImportHistoryPage({ imports, page }: { imports: { original_text: string; pending_json: string; created_at: string }[]; page: number }): ReactNode {
   return (
-    <Page title="粘贴导入记录" back={{ href: '/s/materials', label: '我的材料' }}>
+    <Page title="粘贴导入记录" back={{ href: '/s/', label: '错题本' }} showSettings={false}>
       <div className="material-surface">
         <h1>粘贴导入记录</h1>
         <p className="hint">未确定的答案保留原文，可按题单独填写。</p>
@@ -881,7 +881,7 @@ function BatchGradeForms({ namespace, documents, questions }: { namespace: strin
 export function MaterialGradeActionPage({ namespace, action, questionId }: { namespace: string; action: BatchAction; questionId?: string }): ReactNode {
   const primary = backToQuestion(questionId, '查看这道题的批改');
   return (
-    <Page title="批改请求" back={{ href: '/s/materials', label: '我的材料' }} bar={primary ? { caption: 'AI 建议单独保存，刷新不会发起新批改。', primary, secondary: [] } : null}>
+    <Page title="批改请求" back={{ href: '/s/', label: '错题本' }} showSettings={false} bar={primary ? { caption: 'AI 建议单独保存，刷新不会发起新批改。', primary, secondary: [] } : null}>
       <div className="material-surface" data-draft-namespace={namespace}>
         <h1>批改请求</h1>
         <p>已接收或复用 {action.jobs.length} 道题。</p>

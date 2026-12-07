@@ -350,7 +350,7 @@ export function AccountPage(props: { code: string | null; expiresAt: Date | null
   const daysLeft = expiry ? Math.ceil((expiry.getTime() - props.now.getTime()) / 86_400_000) : null;
   const expiring = daysLeft === null || daysLeft <= 7;
   return (
-    <Page title="我的邀请码" back={{ href: '/s/settings', label: '设置' }} showSettings={false}
+    <Page title="我的邀请码" back={{ href: '/s/me', label: '设置' }} showSettings={false}
       bar={{ caption: '重新生成后，旧邀请码立刻作废；其他手机要用新码再登录一次', primary: { title: '重新生成邀请码', key: 'regenerate-invitation', form: 'regenerate-form' }, secondary: [] }}>
       <h1>我的邀请码</h1>
       {props.regenerated ? <div className="flash" role="status" data-testid="flash-ok">已经换成新邀请码，旧的不能再用了。请复制或截图保存。</div> : null}

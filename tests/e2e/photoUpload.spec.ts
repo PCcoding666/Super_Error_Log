@@ -57,6 +57,9 @@ async function uploaded(page: Page) {
   await expect(page.locator('#library-input')).toBeEnabled();
 }
 
+// 整个文件在旧服务端拍照/上传页（/s/capture、/s/photos、/s/items）上跑；#217 起这些 GET 一律 303 到单页应用。
+test.skip(true, 'legacy page unreachable since #217');
+
 test('5-question paper stays intact after adding 2 questions from home, refresh and invitation relogin', async ({ page, gateway }, info) => {
   test.setTimeout(120000);
   await page.addInitScript(() => { window.print = () => window.dispatchEvent(new Event('afterprint')); });
