@@ -91,3 +91,9 @@ export function verdictGroups<T extends { id: string; verdict?: unknown }>(candi
 export function showsVerdictGroups<T>(groups: VerdictGroups<T>): boolean {
   return groups.wrong.length > 0 || groups.other.some(row => row.verdict === 'right');
 }
+
+/** Heading for the second group. Only a group the teacher ticked throughout is called 「识别为不是错题」;
+ * rows with no usable verdict (confirm / none) are not claimed to be right, so a mixed group stays neutral. */
+export function otherGroupTitle<T>(other: readonly OrderedCandidate<T>[]): string {
+  return other.length > 0 && other.every(row => row.verdict === 'right') ? '识别为不是错题' : '其他题';
+}

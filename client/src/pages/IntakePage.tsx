@@ -8,7 +8,7 @@ import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, sel
 import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
-import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, processLabel, readVerdict, shouldPreselect, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
+import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, otherGroupTitle, processLabel, readVerdict, shouldPreselect, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
@@ -575,7 +575,7 @@ export function IntakePage(): ReactNode {
       {groups.wrong.length ? <div className="intake-group-heading intake-group-heading-wrong" data-testid="intake-group-wrong">识别为错题<span className="intake-group-hint">默认已勾选</span></div> : null}
       {rows(groups.wrong)}
       {groups.wrong.length && groups.other.length ? <div className="intake-group-divider" data-testid="intake-group-divider" role="separator" aria-orientation="horizontal" /> : null}
-      {groups.other.length ? <div className="intake-group-heading" data-testid="intake-group-other">识别为不是错题<span className="intake-group-hint">勾选后也能加入错题本</span></div> : null}
+      {groups.other.length ? <div className="intake-group-heading" data-testid="intake-group-other">{otherGroupTitle(groups.other)}<span className="intake-group-hint">勾选后也能加入错题本</span></div> : null}
       {rows(groups.other)}
     </>;
   };

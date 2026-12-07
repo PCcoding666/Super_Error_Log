@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  canAddCandidate, detailLead, focusScrollPlan, orderCandidates, processLabel, readVerdict, shouldPreselect,
+  canAddCandidate, detailLead, focusScrollPlan, orderCandidates, otherGroupTitle, processLabel, readVerdict, shouldPreselect,
   showsVerdictGroups, verdictGroups,
 } from '../../client/src/lib/intakeVerdict.js';
 
@@ -137,5 +137,12 @@ describe('intake verdict presentation', () => {
       expect(source).not.toContain(banned);
       for (const stamp of rowStamps) expect(source).not.toContain(stamp);
     }
+  });
+  it('calls the second group 识别为不是错题 only when every row there was judged right', () => {
+    const row = (verdict: 'right' | 'confirm' | null) => ({ candidate: {}, verdict, focus: false });
+    expect(otherGroupTitle([row('right'), row('right')])).toBe('识别为不是错题');
+    expect(otherGroupTitle([row('right'), row('confirm')])).toBe('其他题');
+    expect(otherGroupTitle([row(null)])).toBe('其他题');
+    expect(otherGroupTitle([])).toBe('其他题');
   });
 });
