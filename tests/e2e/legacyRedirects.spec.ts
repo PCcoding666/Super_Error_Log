@@ -109,3 +109,38 @@ test('直接访问旧错题本 /s/items 落在单页应用错题本', async ({ p
     await expect(page.getByTestId('settings-my-invite')).toBeVisible();
   } finally { await g.close(); }
 });
+
+test('未选学段的新账号访问旧入口 /s/capture 与 /s/items/:id 时先选学段，不卡在错误页', async ({ page }) => {
+  const g = await materialGateway();
+  try {
+    await page.goto(g.base + '/s/');
+    await page.getByLabel('12 位邀请码').fill(g.codes[0]!);
+    await page.getByRole('button', { name: '进入我的错题本' }).click();
+    await expect(page.getByRole('heading', { name: '你现在读初中还是高中？' })).toBeVisible();
+
+    // 不选学段直接进旧题目详情书签 → 303 /s/q/...，应进入学段选择页而非死胡同错误页。
+    await page.goto(g.base + '/s/items/itm_missing');
+    await page.waitForURL(/\/s\/q\/itm_missing$/);
+    await expect(page.getByRole('button', { name: '初中', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0);
+
+    // 不选学段直接进旧拍照书签 → 303 /s/new，同样应进入学段选择页，选完即可进入应用。
+    await page.goto(g.base + '/s/capture');
+    await page.waitForURL(/\/s\/new$/);
+    await expect(page.getByRole('button', { name: '初中', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '初中', exact: true }).click();
+    await expect(page.getByTestId('empty-notebook')).toBeVisible();
+
+    // SPA 内部遇到 409 stage_required（例如直接渲染 /s/new 或 /s/q/:id）时，也必须展示 StageGate 而不是死胡同错误页。
+    const stage409 = { status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'stage_required', message: '请先选择初中或高中。' } }) };
+    await page.route('**/s/api/intake*', route => route.fulfill(stage409));
+    await page.goto(g.base + '/s/new');
+    await expect(page.getByTestId('stage-gate')).toBeVisible();
+    await page.unroute('**/s/api/intake*');
+
+    await page.route('**/s/api/items/itm_missing', route => route.fulfill(stage409));
+    await page.goto(g.base + '/s/q/itm_missing');
+    await expect(page.getByTestId('stage-gate')).toBeVisible();
+    await page.unroute('**/s/api/items/itm_missing');
+  } finally { await g.close(); }
+});
