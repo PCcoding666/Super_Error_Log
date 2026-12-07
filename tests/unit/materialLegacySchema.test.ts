@@ -135,7 +135,7 @@ describe('legacy schemas and their validators agree on synthetic data (#220)', (
 
 describe('verify regions keep the #162 mark recovery reachable (#220)', () => {
   const regionNode = verifyRoot.properties!.regions!.items!;
-  const marks = MARK_ROLES.map((role, i) => ({ role, box: box(0.6, 0.1 + i / 10, 0.08, 0.05), text: `mark-${role}`, number: i === 0 ? '7' : null, subpart: null, check: i === 0 ? 'passed' : null, uncertainties: [] }));
+  const marks = MARK_ROLES.map((role, i) => ({ candidateKey: null as string | null, role, box: box(0.6, 0.1 + i / 10, 0.08, 0.05), text: `mark-${role}`, number: i === 0 ? '7' : null, subpart: null, check: i === 0 ? 'passed' : null, uncertainties: [] }));
 
   it('marks seen elsewhere are schema-valid inside regions and are harvested as recovered regions', () => {
     const sample = { ...verifyMinimal, regions: marks };
@@ -147,6 +147,15 @@ describe('verify regions keep the #162 mark recovery reachable (#220)', () => {
       ['student_work', 'mark-student_work', null, 'unchecked'],
       ['correction', 'mark-correction', null, 'unchecked'],
     ]);
+  });
+
+  it('echoing the same candidateKey inside regions stays schema-valid and is skipped by recoverMarks', () => {
+    const markCandidate = { ...verifyCandidate, role: 'teacher_mark' as const };
+    const verifyMark = materialReplayValidator({ operation: 'verify', source, candidate: markCandidate, fragment: { uncertainties: [] } })!;
+    const echoed = { ...verifyMinimal, regions: [{ ...marks[0]!, candidateKey: markCandidate.key }] };
+    expect(schemaValid(verifyRoot, echoed)).toBe(true);
+    const result = verifyMark(echoed) as { recovered: unknown[] };
+    expect(result.recovered).toEqual([]);
   });
 
   it('regions is required, its role enum is MARK_ROLES and its items are closed', () => {

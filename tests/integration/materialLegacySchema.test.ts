@@ -79,7 +79,7 @@ describe('legacy calls carry their own strict json_schema (#220)', () => {
     });
     expect(context(f.requests[0]!).schema).toMatchObject({ document: expect.anything(), candidates: expect.anything(), warnings: expect.anything() });
     expect(context(f.requests[1]!).schema).toMatchObject({ candidateKey: 'q-a', text: expect.any(String) });
-    expect(context(f.requests[2]!).schema).toMatchObject({ candidateKey: 'q-a', check: 'passed|low|failed' });
+    expect(context(f.requests[2]!).schema).toMatchObject({ candidateKey: 'q-a', check: 'passed|low|failed', coverage: 'complete|incomplete|uncertain|null', regions: expect.any(Array) });
     // The extraction is exactly what the unconstrained flow produced for these answers.
     expect(result.document).toEqual(document);
     expect(result.warnings).toEqual([]);
@@ -149,7 +149,7 @@ describe('legacy calls carry their own strict json_schema (#220)', () => {
         // The only shape the strict schema allows: one object, with the cross it saw in passing under regions.
         send(res, {
           candidateKey: 'q1', check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [],
-          regions: [{ role: 'teacher_mark', box: { x: 0.85, y: 0.10, width: 0.08, height: 0.06 }, text: '×', number: null, subpart: null, check: null, uncertainties: [] }],
+          regions: [{ candidateKey: null, role: 'teacher_mark', box: { x: 0.85, y: 0.10, width: 0.08, height: 0.06 }, text: '×', number: null, subpart: null, check: null, uncertainties: [] }],
         });
         return;
       }
