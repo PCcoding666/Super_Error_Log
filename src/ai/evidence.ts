@@ -140,11 +140,23 @@ export function validateFigure(value: unknown): Figure | null {
     const html = typeof f.html === 'string' ? f.html.trim() : '';
     return html.length <= INSIGHT_FIGURE_MAX_CHARS && /<(svg|canvas|div|html|body)\b/i.test(html) ? { kind: 'html', html } : null;
   }
-  if (f.kind !== 'solid' || !f.points || typeof f.points !== 'object' || Array.isArray(f.points)) return null;
+  if (f.kind !== 'solid' || !f.points || typeof f.points !== 'object') return null;
   const points: SolidFigure['points'] = {};
-  for (const [name, xyz] of Object.entries(f.points as Record<string, unknown>)) {
-    if (!POINT_NAME.test(name) || !Array.isArray(xyz) || xyz.length !== 3 || !xyz.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1000)) return null;
-    points[name] = xyz as [number, number, number];
+  if (Array.isArray(f.points)) {
+    // strict json_schema（#235）不支持动态键字典，3D 顶点改为 [{name, x, y, z}] 数组；同时保留旧对象格式兼容历史回放。
+    for (const raw of f.points) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+      const p = raw as Record<string, unknown>;
+      if (typeof p.name !== 'string' || !POINT_NAME.test(p.name) || p.name in points) return null;
+      const xyz = [p.x, p.y, p.z];
+      if (!xyz.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1000)) return null;
+      points[p.name] = xyz as [number, number, number];
+    }
+  } else {
+    for (const [name, xyz] of Object.entries(f.points as Record<string, unknown>)) {
+      if (!POINT_NAME.test(name) || !Array.isArray(xyz) || xyz.length !== 3 || !xyz.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= 1000)) return null;
+      points[name] = xyz as [number, number, number];
+    }
   }
   const names = Object.keys(points);
   const pair = (raw: unknown): [string, string] | null => Array.isArray(raw) && raw.length === 2 && raw.every(n => typeof n === 'string' && n in points) && raw[0] !== raw[1] ? [raw[0], raw[1]] : null;

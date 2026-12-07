@@ -5,7 +5,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ChatClient } from '../../src/ai/chatClient.js';
-import { StagedProvider } from '../../src/ai/stagedProvider.js';
+import { EXPLAIN_RESPONSE_FORMAT, StagedProvider } from '../../src/ai/stagedProvider.js';
 import { validateEvidence } from '../../src/ai/evidence.js';
 
 describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效果评测）', () => {
@@ -67,7 +67,9 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
     const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false });
     expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figure: { kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>' } });
-    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v4', maxTokens: 16384 });
+    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v5', maxTokens: 16384 });
+    // #235：explain 阶段必须携带 strict json_schema，防止 qwen4-max 在 json_object 下返回数组。
+    expect(requests.at(-1)?.response_format).toEqual(EXPLAIN_RESPONSE_FORMAT);
     // 不再让模型推测错因（#213）：提示词里没有 mistake / cause；模型多给了也丢掉。
     const system = String((requests.at(-1)?.messages as Array<{ role: string; content: unknown }>)[0]!.content);
     expect(system).toContain('solution');
