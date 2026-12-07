@@ -25,9 +25,9 @@ export interface ChatTrace {
   error: { kind: string; message: string } | null;
 }
 /**
- * Per-call response format (#220). `json_object` is the default for every stage; only fast intake opts into
- * `json_schema` so the API enforces its page structure. A model that rejects the schema fails the call as-is:
- * there is no automatic downgrade back to json_object.
+ * Per-call response format (#220). `json_object` is the default; fast intake and the legacy material
+ * locate/read/verify calls opt into `json_schema` so the API enforces their structures. A model that rejects
+ * the schema fails the call as-is: there is no automatic downgrade back to json_object.
  */
 export type ChatResponseFormat =
   | { type: 'json_object' }

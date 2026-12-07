@@ -14,7 +14,7 @@ import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { registerMaterialExtraction } from '../../src/materials/extraction.js';
 import { includeQuestions, questionIntakeVerdict, setQuestionIncluded, syncMaterialLearning } from '../../src/materials/learning.js';
-import { createMaterialProvider, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { createMaterialProvider, LOCATE_JSON_SCHEMA, LOCATE_SET_JSON_SCHEMA, READ_JSON_SCHEMA, VERIFY_JSON_SCHEMA, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
 import { FAST_JSON_SCHEMA } from '../../src/materials/fastExtract.js';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
@@ -146,15 +146,18 @@ describe('fast intake call counts and progress', () => {
     expect(result.fragments.find(item => item.role === 'question')).toMatchObject({ number: '4', text: '计算 4×5', check: 'passed' });
   });
 
-  it('legacy locate/read/verify requests keep json_object with the flag off (#220)', async () => {
+  // #220 phase 2 widened the constraint to the legacy pipeline: each call now carries its own strict schema.
+  it('legacy locate/read/verify requests carry their own json_schema with the flag off (#220)', async () => {
     flag('0');
     const f = await local((body, res) => send(res, legacyResponse(body)));
     await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
     expect(f.requests.map(body => context(body).operation)).toEqual(['locate', 'read', 'verify']);
-    for (const body of f.requests) expect(body.response_format).toEqual({ type: 'json_object' });
+    expect(f.requests[0]!.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'locate_page', strict: true, schema: LOCATE_JSON_SCHEMA } });
+    expect(f.requests[1]!.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'read_fragment', strict: true, schema: READ_JSON_SCHEMA } });
+    expect(f.requests[2]!.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'verify_fragment', strict: true, schema: VERIFY_JSON_SCHEMA } });
   });
 
-  it('a multi-page set with the flag on keeps json_object on every request (#220)', async () => {
+  it('a multi-page set with the flag on carries the legacy json_schema on every request (#220)', async () => {
     flag('1');
     const f = await local((body, res) => {
       if (context(body).operation === 'locate-set') { send(res, { pages: [{ assetId: source.assetId, document, candidates: [candidate], warnings: [] }] }); return; }
@@ -165,7 +168,9 @@ describe('fast intake call counts and progress', () => {
       pages: [{ assetId: 'paper', pageIndex: 1, pageKind: 'paper', bytes: await image() }, { assetId: source.assetId, pageIndex: 2, pageKind: null, bytes: await image() }],
     }, new AbortController().signal);
     expect(f.requests.map(body => context(body).operation)).toEqual(['locate-set', 'read', 'verify']);
-    for (const body of f.requests) expect(body.response_format).toEqual({ type: 'json_object' });
+    expect(f.requests[0]!.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'locate_set', strict: true, schema: LOCATE_SET_JSON_SCHEMA } });
+    expect(f.requests[1]!.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'read_fragment', strict: true, schema: READ_JSON_SCHEMA } });
+    expect(f.requests[2]!.response_format).toEqual({ type: 'json_schema', json_schema: { name: 'verify_fragment', strict: true, schema: VERIFY_JSON_SCHEMA } });
   });
 
   it('a page wrapped in a one-element array is accepted by the first call (#218)', async () => {
