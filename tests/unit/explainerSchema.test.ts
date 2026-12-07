@@ -28,6 +28,26 @@ async function mockScript(): Promise<ExplainerScript> {
   return (await new MockAiProvider().writeExplainerScript({ context: context(), insight: { answer: '13', solution: '1. 列式\n2. 求解' }, background: true })).value as ExplainerScript;
 }
 
+/** 选择题写法：question 带选项和 mark，加一个 options 场景（ok 有 true 有 false），at 带 word。mock 讲解稿没有这些，单独补上。 */
+async function choiceScript(): Promise<ExplainerScript> {
+  const base = await mockScript();
+  const question = base.scenes[0] as Extract<ExplainerScript['scenes'][number], { type: 'question' }>;
+  return {
+    ...base,
+    lines: [...base.lines,
+      { id: 'o1', say: '再看选项，A 选项写的是四，和结果一致。', sub: 'A：4，和结果一致' },
+      { id: 'o2', say: 'B 选项写的是八，代回去不成立。', sub: 'B：8，代回不成立' }],
+    scenes: [
+      { ...question, options: [{ label: 'A', text: '4' }, { label: 'B', text: '8' }], mark: 'A' },
+      base.scenes[1]!,
+      { type: 'options', from: 'o1', items: [
+        { label: 'A', text: '4', ok: true, reason: '和结果一致', at: { line: 'o1', word: '一致' } },
+        { label: 'B', text: '8', ok: false, reason: '代回不成立', at: { line: 'o2' } },
+      ] },
+    ],
+  };
+}
+
 /** 按 schema 的写法：每个场景写全九个字段、用不到的写 null；at.word、rows 的 tex/text 不用的也写 null。 */
 function schemaShaped(script: ExplainerScript): unknown {
   const at = (a: { line: string; word?: string }) => ({ line: a.line, word: a.word ?? null });
@@ -73,6 +93,9 @@ describe('EXPLAINER_JSON_SCHEMA 满足 strict 模式', () => {
 
   it('请求格式是 strict json_schema，带的就是这个 schema', () => {
     expect(EXPLAINER_RESPONSE_FORMAT).toEqual({ type: 'json_schema', json_schema: { name: 'explainer_script', strict: true, schema: EXPLAINER_JSON_SCHEMA } });
+    const scene = (EXPLAINER_JSON_SCHEMA.properties.scenes as { items: { properties: Record<string, { enum?: unknown[] }> } }).items;
+    expect(scene.properties.type!.enum).toEqual(['question', 'steps', 'options']);
+    expect(Object.keys(scene.properties).sort()).toEqual(['from', 'items', 'mark', 'options', 'result', 'rows', 'stem', 'title', 'type']);
   });
 });
 
@@ -87,6 +110,24 @@ describe('按 schema 写全字段、用不到的写 null', () => {
     if (!plain.ok) return;
     expect(checked.script).toEqual(plain.script);
     expect(JSON.stringify(checked.script)).not.toContain('null');
+  });
+
+  it('选择题：question 的选项和 mark、options 场景（ok 为 false 也保留）、at.word 去掉 null 后都不变', async () => {
+    const script = await choiceScript();
+    const plain = validateExplainerScript(normalizeExplainerScript(script));
+    expect(plain.ok).toBe(true);
+    if (!plain.ok) return;
+    const shaped = schemaShaped(script) as { scenes: Array<Record<string, unknown>> };
+    expect(shaped.scenes[2]!.stem).toBeNull();
+    const checked = validateExplainerScript(normalizeExplainerScript(shaped));
+    expect(checked.ok).toBe(true);
+    if (!checked.ok) return;
+    expect(checked.script).toEqual(plain.script);
+    expect(checked.script.scenes[0]).toMatchObject({ options: [{ label: 'A', text: '4' }, { label: 'B', text: '8' }], mark: 'A' });
+    expect(checked.script.scenes[2]).toEqual({ type: 'options', from: 'o1', items: [
+      { label: 'A', text: '4', ok: true, reason: '和结果一致', at: { line: 'o1', word: '一致' } },
+      { label: 'B', text: '8', ok: false, reason: '代回不成立', at: { line: 'o2' } },
+    ] });
   });
 
   it('steps 场景的 rows 写成 null 仍然判不合格（null 只当没写，不放过缺字段）', async () => {
@@ -121,6 +162,7 @@ describe('讲解稿请求带 json_schema', () => {
     await client.call('followup', [{ role: 'user', content: 'x' }]);
     expect(bodies[0]!.model).toBe('explainer-model');
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
+    expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
     expect(result.run.promptVersion).toBe('explainer-v5');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);

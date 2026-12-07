@@ -35,6 +35,7 @@ export const EXPLAIN_PROMPT_VERSION = 'item-explain-v3';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
 /** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
 const EXPLAIN_MAX_TOKENS = 16384;
+const EXPLAINER_MAX_TOKENS = 12288;
 const EXPLAIN_TIMEOUT_MS = 240_000;
 const EXPLAIN_PROMPT = [
   '你是中学错题讲解助手。材料是一道题：题目照片（裁图，可能含学生的手写和老师的批改），以及识别出的文字——题干 questionText，学生原作 student_work、订正 correction、老师批改 teacher_note、资料自带的参考答案 reference_answer、看不出是谁写的笔迹 unknown；providedAnswers 是学生自己拍照录入的答案。',
@@ -132,7 +133,8 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
     let userText = JSON.stringify(material);
     if (request.fixErrors?.length) userText += `\n上一版脚本有这些问题，请全部改掉后重新输出完整 JSON：\n${request.fixErrors.join('\n')}`;
     // json_schema 严格约束输出结构（2026-12-07：qwen4-max 在 json_object 下常回数组）；模型不支持就照常报错，不退回 json_object。
-    const client = new ChatClient({ ...this.client.options, maxTokens: 6000, timeoutMs: Math.max(this.client.options.timeoutMs, EXPLAIN_TIMEOUT_MS), background: request.background, responseFormat: EXPLAINER_RESPONSE_FORMAT });
+    // 结构化输出被 max_tokens 截断就是坏 JSON，上限给足（同 #223 快速识别的 12288）；按实际输出计费，上限大不多花钱。
+    const client = new ChatClient({ ...this.client.options, maxTokens: EXPLAINER_MAX_TOKENS, timeoutMs: Math.max(this.client.options.timeoutMs, EXPLAIN_TIMEOUT_MS), background: request.background, responseFormat: EXPLAINER_RESPONSE_FORMAT });
     const result = await client.call('explainer', [{ role: 'system', content: `${STAGED_SAFETY}\n${EXPLAINER_PROMPT}` },
       { role: 'user', content: [{ type: 'text', text: userText }] }]);
     return { value: result.value, run: { ...result.run, promptVersion: EXPLAINER_PROMPT_VERSION } };
