@@ -135,6 +135,8 @@ export type IntakePhotoState = 'finding' | 'located' | 'enriching' | 'done' | 'n
 export interface IntakeQuestion {
   /** 错题本里的题目 id（itm_…）。 */
   id: string;
+  /** 题号，如「第 4 题」；旧流程没有题号时省略。 */
+  label?: string;
   excerpt: string;
   chapter: string;
   thumb: string;

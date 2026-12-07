@@ -6,6 +6,7 @@ import { inclusionIntents } from '../materials/learning.js';
 import type { MaterialStore } from '../materials/store.js';
 import { stemFirstSentence } from './views/materials.js';
 import type { IntakeCandidate, IntakeGroup, IntakeQuestion } from './apiTypes.js';
+import { questionLabel } from './questionLabel.js';
 
 type AssetFace = {
   id: string;
@@ -117,7 +118,7 @@ export function buildIntakeGroups(store: MaterialStore, questions: readonly Ques
         : stemFirstSentence(question, 60);
       candidates.push({
         id: `${question.id}:${question.revision}`,
-        label: subpart ? subpart : (number ? `第 ${number} 题` : '题号不清'),
+        label: subpart ? subpart : (questionLabel(number)),
         excerpt,
         crop: cropOf(question),
         photoId,
@@ -129,7 +130,7 @@ export function buildIntakeGroups(store: MaterialStore, questions: readonly Ques
     const photoIds = [...new Set(used.map(face => face.id))];
     groups.push({
       id: key,
-      title: number ? `第 ${number} 题` : '题号不清',
+      title: questionLabel(number),
       status: statusLine(used),
       thumbs: used.map(face => ({ src: assetImageUrl(face.id, face.sourceHash, 'thumb'), pageKind: face.pageKind === 'answer_sheet' ? 'answer_sheet' : 'paper' })),
       photoIds,

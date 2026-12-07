@@ -8,6 +8,7 @@ import { coveredOptionRow, selectableQuestion } from '../materials/regionPolicy.
 import { unsupportedSubject } from '../materials/subjects.js';
 import type { IntakeCandidate, IntakePhoto } from './apiTypes.js';
 import type { DisplaySize } from './images.js';
+import { questionLabel } from './questionLabel.js';
 
 export function previewCrop(fragment: Fragment, size: DisplaySize): string {
   return fragmentCropUrl(fragment, size, 'preview');
@@ -24,7 +25,7 @@ export function previewCandidates(progress: SavedIntakeProgress, questions: Ques
     const q = questions.find(q => q.stem.some(f => f.fragmentId === fragment.fragmentId));
     // #216: a teacher tick no longer hides the row; right questions stay offered until filed or removed.
     if (q && (q.itemId || intents.get(q.id) === false)) return [];
-    return [{ id: `${fragment.fragmentId}:${progress.extraction.revision}`, label: fragment.number ? `第 ${fragment.number} 题` : '题号不清',
+    return [{ id: `${fragment.fragmentId}:${progress.extraction.revision}`, label: questionLabel(fragment.number),
       excerpt: fragment.text.slice(0, 60), crop: previewCrop(fragment, 'list'),
       status: previewStatus(progress, fragment, q), submitted: progress.selected.includes(fragment.fragmentId), ...intakeVerdict(q, store) }];
   });

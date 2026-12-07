@@ -25,20 +25,6 @@ export function processLabel(status: string | undefined): string | null {
   return null;
 }
 
-/** A same-page worksheet. A card that has joined marks uses `groupNote` instead. */
-export function pageNote(hasProgress: boolean, hasFocus: boolean, hasRight = false): string {
-  if (hasFocus) return '做错的题排在前面，勾上就能加入错题本。';
-  if (hasProgress) return '可以先看图勾出做错的题，整理完成后加入错题本。';
-  // #216: a page whose rows the teacher ticked is not a page without marks.
-  if (hasRight) return '老师判为对的题也能勾上加入错题本。';
-  return '这页没有批改痕迹，勾出做错的题';
-}
-
-/** A question card. Joined marks are not described as having no mark. */
-export function groupNote(hasFocus: boolean): string {
-  return hasFocus ? '做错的题排在前面，勾上就能加入错题本。' : '勾出做错的题';
-}
-
 /** Detail only repeats in-progress copy. A verdict is not announced in the sheet. */
 export function detailLead(status: string | undefined): string | null {
   const process = processLabel(status);
@@ -104,4 +90,10 @@ export function verdictGroups<T extends { id: string; verdict?: unknown }>(candi
  * While nothing is decided yet — an in-progress photo or an unmarked page — the flat list stays as it was. */
 export function showsVerdictGroups<T>(groups: VerdictGroups<T>): boolean {
   return groups.wrong.length > 0 || groups.other.some(row => row.verdict === 'right');
+}
+
+/** Heading for the second group. Only a group the teacher ticked throughout is called 「识别为不是错题」;
+ * rows with no usable verdict (confirm / none) are not claimed to be right, so a mixed group stays neutral. */
+export function otherGroupTitle<T>(other: readonly OrderedCandidate<T>[]): string {
+  return other.length > 0 && other.every(row => row.verdict === 'right') ? '识别为不是错题' : '其他题';
 }
