@@ -14,6 +14,8 @@ import type {
   InsightProvider,
   InsightRequest,
   AnswerPhotoRequest,
+  ExplainerProvider,
+  ExplainerRequest,
   MatchInput,
   MatchResult,
   SuggestInput,
@@ -21,6 +23,7 @@ import type {
 import { FOLLOWUP_FALLBACK_QUESTION, validateAnswerReading, validateInsight, validateLearningContext, type AnswerReading, type Coaching, type Insight, type Diagnosis, type FollowupAsk, type FollowupSummarize, type CorrectionProposalResult } from './evidence.js';
 import { ATTEMPT_STATES, CAUSES, type Subject } from '../domain/types.js';
 import type { StageResult } from './chatClient.js';
+import type { ExplainerScript } from '../explainer/script.js';
 
 export interface FixtureManifestItem {
   filename: string;
@@ -64,26 +67,24 @@ const TYPE_POOL = ['计算题', '选择题', '填空题', '证明题', '实验�
  */
 /**
  * Help-page captures only. When SEL_HELP_REAL_ANSWERS points at a JSON file of
- * { includes, answer, solution, mistake? }, a stem that contains `includes` gets that
+ * { includes, answer, solution }, a stem that contains `includes` gets that
  * answer instead of the mock explanation. Unset (tests, demo, production mock) is unchanged.
  */
 function scriptedHelpInsight(questionText: string): Insight | null {
   const file = process.env.SEL_HELP_REAL_ANSWERS?.trim();
   if (!file) return null;
-  const items = JSON.parse(fs.readFileSync(file, 'utf8')) as Array<{ includes?: string; answer?: string; solution?: string; mistake?: string | null }>;
+  const items = JSON.parse(fs.readFileSync(file, 'utf8')) as Array<{ includes?: string; answer?: string; solution?: string }>;
   const hit = items.find(item => item.includes && questionText.includes(item.includes));
   if (!hit) return null;
   return validateInsight({
     answer: hit.answer,
     solution: hit.solution,
-    mistake: hit.mistake ?? null,
-    cause: null,
     uncertain: null,
     figure: null,
   });
 }
 
-export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider {
+export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider, ExplainerProvider {
   readonly name = 'mock';
   private manifest: Map<string, FixtureManifestItem> | null = null;
   private fault: string;
@@ -229,14 +230,13 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
     };
   }
 
-  /** 确定性详情页解答：解题过程覆盖 Markdown 列表、加粗、表格和 LaTeX 公式，附一张会运行脚本的交互图；有学生原作才推测错因。 */
+  /** 确定性详情页解答：解题过程覆盖 Markdown 列表、加粗、表格和 LaTeX 公式，附一张会运行脚本的交互图；不推测错因。 */
   async explainItem(request: InsightRequest): Promise<StageResult<Insight>> {
     const e = validateLearningContext(request.context);
     const scripted = scriptedHelpInsight(e.questionText);
     if (scripted) {
       return { value: scripted, run: { stage: 'explain', model: 'help-real-paper', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'help-real-paper' } };
     }
-    const work = e.observations.find(o => o.kind === 'student_work');
     const value = validateInsight({
       answer: `【mock】第 ${e.questionNumber} 题参考答案`,
       solution: [
@@ -253,8 +253,6 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
         '| 去分母 | 等式的性质 |',
         ...(request.providedAnswers.length ? ['', `对照你拍的答案：${request.providedAnswers[0]!.slice(0, 40)}`] : []),
       ].join('\n'),
-      mistake: work ? `【mock】你写的「${work.text.slice(0, 20)}」这一步和题目条件对不上，回头看看移项。` : null,
-      cause: work ? '推理步骤' : null,
       uncertain: null,
       // 有三角形的题给立体图数据（程序画、能拖动旋转），其他给一段会运行脚本的 HTML：两条路都有确定的样子可测。
       figure: /△|三角形/.test(e.questionText)
@@ -268,6 +266,31 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
     const e = validateLearningContext(request.context);
     const value = validateAnswerReading({ found: true, text: `【mock】第 ${e.questionNumber} 题答案：$x = 4$` });
     return { value, run: { stage: 'answer_read', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
+  }
+
+  /** 确定性讲解脚本：question（题干前 60 字）+ steps（tex x+2=6），answer 用传入的 insight 答案；必然通过 validateExplainerScript。 */
+  async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
+    const e = validateLearningContext(request.context);
+    const script: ExplainerScript = {
+      version: 1,
+      title: '这道题怎么解',
+      answer: request.insight.answer,
+      lines: [
+        { id: 'q1', say: '这道题要求未知数，已知条件都写在题干里。', sub: '求未知数，条件在题干里' },
+        { id: 'q2', say: '题目告诉我们，一个数加上二等于六。', sub: '一个数加 2 等于 6' },
+        { id: 's1', say: '先设这个数为 x ，把已知条件列成方程。', sub: '设这个数为 x，列方程' },
+        { id: 's2', say: '方程就是 x 加二等于六。', sub: '**x + 2 = 6**' },
+        { id: 's3', say: '两边同时减去二，等号仍然成立。', sub: '两边同时减 2' },
+        { id: 's4', say: '左边只剩 x ，右边六减二等于四。', sub: '左边 x，右边 6 − 2 = 4' },
+        { id: 's5', say: '把四代回原题检验，四加二正好等于六。', sub: '代回检验：4 + 2 = 6' },
+        { id: 's6', say: '所以这道题的最终答案就是 x 等于四。', sub: '答案：x = 4' },
+      ],
+      scenes: [
+        { type: 'question', from: 'q1', stem: e.questionText.slice(0, 60) },
+        { type: 'steps', from: 's1', title: '列式求解', rows: [{ text: '设这个数为 x', at: { line: 's1' } }, { tex: 'x+2=6', at: { line: 's2' } }, { tex: 'x=6-2', at: { line: 's3' } }, { tex: 'x=4', at: { line: 's4' } }, { tex: '4+2=6', at: { line: 's5' } }], result: { text: 'x=4', at: { line: 's6' } } },
+      ],
+    };
+    return { value: script, run: { stage: 'explainer', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
 
   async proposeCorrection(evidence: LearningContext, instruction: string): Promise<CorrectionProposalResult> {

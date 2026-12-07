@@ -8,7 +8,7 @@ import { withProcessImage } from '../mobile/admission.js';
 import { PreemptedError, withParentPermit } from '../studentHost/parentPermit.js';
 import { BackgroundFallbackBlockedError, FALLBACK_BLOCKED_MESSAGE, withFallbackBudget } from './fallbackBudget.js';
 
-export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_fast' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read';
+export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_fast' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read' | 'explainer';
 export interface StageRun { stage: ModelStage; model: string; durationMs: number; promptTokens: number | null; completionTokens: number | null; maxTokens: number; thinking: false; promptVersion: string }
 /** usageId: the ai-usage / ai-raw row of the HTTP attempt that produced this value (absent for stubs and replays). */
 export interface StageResult<T> { value: T; run: StageRun; usageId?: string }
@@ -24,12 +24,20 @@ export interface ChatTrace {
   usage: { prompt_tokens: number | null; completion_tokens: number | null };
   error: { kind: string; message: string } | null;
 }
+/**
+ * Per-call response format (#220). `json_object` is the default for every stage; only fast intake opts into
+ * `json_schema` so the API enforces its page structure. A model that rejects the schema fails the call as-is:
+ * there is no automatic downgrade back to json_object.
+ */
+export type ChatResponseFormat =
+  | { type: 'json_object' }
+  | { type: 'json_schema'; json_schema: { name: string; strict: boolean; schema: Record<string, unknown> } };
 /** Passed to beforeRequest for the pay-as-you-go retry inside one call(): it is the same stage attempt,
  * not a new one (#215). Request budgets must still run their abort/stale checks but skip the increment. */
 export interface BeforeRequestInfo { failover?: boolean }
 /** background：后台任务（详情页解答的预生成），向父进程借名额时排在前台请求之后。
  * rejectDuplicateKeys：正文对象里出现重复字段即判 invalid_json（JSON.parse 会静默只留最后一个值）。 */
-export interface ChatOptions { baseUrl: string; apiKey: string; models: Record<string, string>; timeoutMs: number; bailianOnly: boolean; maxTokens?: number; trace?: (trace: ChatTrace) => void | Promise<void>; signal?: AbortSignal; beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>; background?: boolean; rejectDuplicateKeys?: boolean }
+export interface ChatOptions { baseUrl: string; apiKey: string; models: Record<string, string>; timeoutMs: number; bailianOnly: boolean; maxTokens?: number; trace?: (trace: ChatTrace) => void | Promise<void>; signal?: AbortSignal; beforeRequest?: (info?: BeforeRequestInfo) => Promise<void>; background?: boolean; rejectDuplicateKeys?: boolean; responseFormat?: ChatResponseFormat }
 export interface Message { role: 'system' | 'user'; content: unknown }
 export const PROMPT_VERSION = 'evidence-v1-20260907';
 export const MAX_INPUT_TOKEN_RESERVATION = 100_000;
@@ -242,8 +250,9 @@ export class ChatClient {
     const model = o.models[stage]!;
     const maxTokens = o.maxTokens ?? 8192;
     if (!Number.isInteger(maxTokens) || maxTokens < 128 || maxTokens > 16384 || !Number.isFinite(o.timeoutMs) || o.timeoutMs < 1) throw new AiError('unsupported', '模型 token/超时限制无效');
+    const responseFormat: ChatResponseFormat = o.responseFormat ?? { type: 'json_object' };
     const request = { model, messages: traceMessages(messages), temperature: 0, max_tokens: maxTokens,
-      response_format: { type: 'json_object' }, ...(o.bailianOnly || model.startsWith('qwen') ? { enable_thinking: false } : {}) };
+      response_format: responseFormat, ...(o.bailianOnly || model.startsWith('qwen') ? { enable_thinking: false } : {}) };
     // Reservation errors must never be classified as provider failures.
     o.signal?.throwIfAborted();
     await o.beforeRequest?.(failover ? { failover: true } : undefined);
@@ -259,7 +268,7 @@ export class ChatClient {
         method: 'POST', redirect: 'error', signal: o.signal ? AbortSignal.any([controller.signal, o.signal]) : controller.signal,
         headers: { 'content-type': 'application/json', authorization: `Bearer ${o.apiKey}` },
         body: JSON.stringify({ model, messages, temperature: 0, max_tokens: maxTokens,
-          response_format: { type: 'json_object' }, ...(o.bailianOnly || model.startsWith('qwen') ? { enable_thinking: false } : {}) }),
+          response_format: responseFormat, ...(o.bailianOnly || model.startsWith('qwen') ? { enable_thinking: false } : {}) }),
       });
       httpStatus = res.status;
       const received = await readResponse(res); raw = received.raw;

@@ -1,19 +1,20 @@
 /**
- * 学生端详情页：AI 参考答案、解题过程、推测错因、交互图，学生拍照录入的答案，以及学生自己记的备注。
+ * 学生端详情页：AI 参考答案、解题过程、交互图（不推测错因，#213），学生拍照录入的答案，以及学生自己记的备注。
  *
  * 全部在后台排队做（2026-10-24 用户要求）：题收进错题本后，等这个学生没有在上传 / 识别 / 整理材料 / 准备打印时，
  * 一次一道地生成；向父进程借模型名额时也排在所有学生的前台请求之后（permits.ts）。打开详情页只是把这道题排到最前，不会马上调用模型。
  * - 看题目照片（旧流程整题图、材料裁图）和识别出的文字，学生拍的答案转写作参考；
- * - 推测错因只依据学生原作，没有原作就不推测（服务器强制，不靠模型自觉）；
  * - 按题目内容指纹缓存：同一内容成功一次就不再调用模型；修改识别结果、录入答案后指纹变了，重新排队；
- * - 失败自动再试一次；还不行就等学生点「重试」。每题每小时最多 6 次讲解调用（成功、失败都计入）；
+ * - 失败自动再试一次（答案栏和结论对不上时立即带说明重解，这次也算一次）；还不行就等学生点「重试」。
+ *   每次模型调用都记一行，每题每小时最多 6 次讲解调用（成功、失败都计入）；
  * - 只自动处理最近 SEL_INSIGHT_BACKFILL_DAYS 天（缺省 30）录入的题，更早的题打开详情页时再排队。
- * 解答、错因、答案照片、备注只存库、只给学生本人看：audit 只记 ID。
+ * 解答、答案照片、备注只存库、只给学生本人看：audit 只记 ID。
  */
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { getInsightProvider } from '../ai/index.js';
 import { AiError } from '../ai/errors.js';
+import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import type { Insight } from '../ai/evidence.js';
 import type { InsightProvider } from '../ai/provider.js';
 import { getDb, newId, now } from '../db/connection.js';
@@ -40,7 +41,12 @@ const MAX_IMAGES = 6;
 const SCAN_BATCH = 20;
 const SCAN_PAUSE_MS = 10 * 60 * 1000;
 const UNAVAILABLE_RECHECK_MS = 30 * 60 * 1000;
-/** 改了提示词或输入材料的形状就升版本，旧缓存随之失效。 */
+/**
+ * 改了提示词或输入材料的形状就升版本，旧缓存随之失效。
+ * 2026-12-04 提示词去掉了推测错因（#213），答案和解题过程不变，所以没升：旧缓存里多出的 mistake / cause 读出来也不用。
+ * 2026-12-07 提示词改成先写解题过程再写答案、并核对两者一致（#232），也没升：升了会把线上已有的解答全部重新生成，
+ * 改线上已有数据要维护者另外同意。已有的矛盾解答由讲解视频那边拦住（explainerService），要不要重新生成单独问维护者。
+ */
 const BASIS_VERSION = 'item-explain-v2';
 
 /**
@@ -70,6 +76,8 @@ export interface InsightQueueOptions {
   provider?: InsightProvider;
   /** 只自动处理最近多少天录入的题；0 表示只处理学生打开过的题。 */
   backfillDays?: number;
+  /** 后台回填先停一停（学生主动要的讲解视频在排队或生成）。只挡回填，学生打开 / 重试的题照常做。 */
+  deferBackfill?: () => boolean;
 }
 
 const running = new Map<string, string>();
@@ -145,27 +153,42 @@ async function questionImages(itemId: string): Promise<Buffer[]> {
   } catch { return []; }
 }
 
-async function runInsight(itemId: string, basis: Basis, explainer: InsightProvider): Promise<void> {
+/** 记一次模型调用的结果（一次调用一行：每小时上限、自动尝试次数都按行数算）。 */
+function recordInsight(itemId: string, hash: string, content: StoredInsight | null, error: string | null): void {
+  // 生成期间题目可能被删（外键写不进去）：后台任务吞掉，不能拖垮 worker。
+  try {
+    getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
+      .run(newId('ins'), itemId, hash, content ? JSON.stringify(content) : null, error, now());
+    audit(content ? 'item_insight_ready' : 'item_insight_failed', 'item', itemId);
+  } catch { /* 题目已不在 */ }
+}
+
+/** manual：学生点了重试；名额被前台抢走时原样排回去，不把学生的重试降成自动的。 */
+async function runInsight(itemId: string, basis: Basis, explainer: InsightProvider, manual = false): Promise<void> {
   running.set(itemId, basis.hash);
   try {
     let content: StoredInsight | null = null;
     let error: string | null = null;
     try {
       const images = await questionImages(itemId);
-      const value = (await explainer.explainItem({ context: basis.context, images, providedAnswers: basis.providedAnswers, background: true })).value;
-      const noWork = !basis.context.observations.some(o => o.kind === 'student_work');
-      content = { ...value, ...(noWork ? { mistake: null, cause: null } : {}), images: images.length };
+      const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true };
+      let value = (await explainer.explainItem(request)).value;
+      // 答案栏和解题过程的结论对不上（#232）：这次记成失败（inconsistent），带上哪里不一致立即重解一次；
+      // 还对不上也记失败，不给学生看、也不拿去做讲解视频。两次调用各记一行，自动尝试就此用完，不会再从头重来。
+      let check = checkAnswerConsistency(value.answer, value.solution);
+      if (!check.ok) {
+        recordInsight(itemId, basis.hash, null, 'inconsistent');
+        value = (await explainer.explainItem({ ...request, fixErrors: [check.message] })).value;
+        check = checkAnswerConsistency(value.answer, value.solution);
+      }
+      if (check.ok) content = { ...value, images: images.length };
+      else error = 'inconsistent';
     } catch (caught) {
       // 名额让给了前台请求：不算失败，排回最前，等下次空闲再做。
-      if (caught instanceof PreemptedError) { priority.unshift({ itemId, manual: false }); return; }
+      if (caught instanceof PreemptedError) { priority.unshift({ itemId, manual }); return; }
       error = caught instanceof AiError ? caught.kind : 'internal';
     }
-    // 生成期间题目可能被删（外键写不进去）：后台任务吞掉，不能拖垮 worker。
-    try {
-      getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
-        .run(newId('ins'), itemId, basis.hash, content ? JSON.stringify(content) : null, error, now());
-      audit(content ? 'item_insight_ready' : 'item_insight_failed', 'item', itemId);
-    } catch { /* 题目已不在 */ }
+    recordInsight(itemId, basis.hash, content, error);
   } finally { running.delete(itemId); }
 }
 
@@ -221,7 +244,7 @@ function nextJob(options: InsightQueueOptions): { label: string; run: (provider:
   while (priority.length) {
     const entry = priority.shift()!;
     const basis = getLearningSource(entry.itemId) ? basisOf(entry.itemId) : null;
-    if (basis && wantsWork(entry.itemId, basis, entry.manual)) return { label: `insight:${entry.itemId}`, run: provider => runInsight(entry.itemId, basis, provider) };
+    if (basis && wantsWork(entry.itemId, basis, entry.manual)) return { label: `insight:${entry.itemId}`, run: provider => runInsight(entry.itemId, basis, provider, entry.manual) };
   }
   // 学生要过的题：失败后的自动再试不受录入时间范围限制；解出来、自动次数用完或题目没了就不再留着。
   for (const itemId of [...requested]) {
@@ -230,6 +253,7 @@ function nextJob(options: InsightQueueOptions): { label: string; run: (provider:
     if (!basis || !record || record.content || record.failures >= AUTO_ATTEMPTS) { requested.delete(itemId); continue; }
     if (wantsWork(itemId, basis, false)) return { label: `insight:${itemId}`, run: provider => runInsight(itemId, basis, provider) };
   }
+  if (options.deferBackfill?.()) return null;
   for (const itemId of eligibleItems(options, true)) {
     const basis = autoCandidate(itemId);
     if (basis) return { label: `insight:${itemId}`, run: provider => runInsight(itemId, basis, provider) };

@@ -2,6 +2,7 @@
  * 学生端单页应用（client/）和服务器 JSON 接口（src/web/api.ts）共用的数据形状。
  * 只放类型，不放实现：客户端用 Bundler 解析直接引用这个文件。
  */
+import type { ExplainerScript } from '../explainer/script.js';
 
 /** requestId：这次请求的编号（响应头 x-sel-request-id 同一个值）；页面上显示成「错误编号」，排查时在服务器日志里按它找。 */
 export interface ApiError { error: { code: string; message: string; requestId?: string } }
@@ -58,7 +59,7 @@ export interface ItemImage { url: string; fullUrl: string; title: string }
 export interface ItemTrace { id: string; label: string | null; text: string }
 
 /**
- * 详情页的 AI 参考答案与推测错因（未经老师核验），在后台排队生成。
+ * 详情页的 AI 参考答案（未经老师核验；不推测错因，错因由学生自己写在备注里），在后台排队生成。
  * none：还没轮到；queued：排上了，等空闲；generating：正在生成——这三种都只是「稍后就有」，不用强调；
  * unavailable：题目文字不完整等，没法生成；failed：没生成出来，retryable 为 false 时是一小时内问得太多。
  */
@@ -74,10 +75,6 @@ export type ItemInsight =
     answer: string;
     /** Markdown 解题过程，公式用 $…$ / $$…$$。 */
     solution: string;
-    /** 根据学生原作推测的错因；没有原作时为 null。 */
-    mistake: string | null;
-    /** 错因类别（知识概念、计算……）；没有时为 null。 */
-    cause: string | null;
     /** 提醒：题目可能认错、AI 没看到照片、要对照原题核实的地方。 */
     warnings: string[];
     /** 几何、函数图像这类题的交互图（无网络的沙箱页）；没有时为 null。 */
@@ -86,6 +83,20 @@ export type ItemInsight =
 
 /** 学生拍照录入的答案：reading 转写中；done 有文字（可改）；not_found 照片里没找到这道题；failed 没转写出来。 */
 export interface ItemAnswerPhoto { id: string; status: 'reading' | 'done' | 'not_found' | 'failed'; text: string | null; imageUrl: string }
+
+/**
+ * 详情页的讲解短视频（浏览器里播放；服务器只产脚本 JSON 和每句一条音频）。只在 AI 解答就绪后生成。
+ * unavailable：解答没就绪 / 失败 / 当前 AI 模式不支持；none：还没生成；limit：今天 5 条用完；
+ * queued/generating：排队 / 正在生成（stage 区分写脚本还是配音）；ready：可播放（script + 每句音频地址）；
+ * failed：没生成出来，retryable 为 true 时可点重试（尝试次数被限时为 false）。remainingToday：今天还能生成几条（北京自然日，失败不计）。
+ */
+export type ItemExplainer =
+  | { state: 'unavailable'; message: string }
+  | { state: 'none'; remainingToday: number }
+  | { state: 'limit'; remainingToday: 0; message: string }
+  | { state: 'queued' | 'generating'; stage: 'script' | 'voice' | null; remainingToday: number }
+  | { state: 'ready'; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; remainingToday: number; warnings: string[] }
+  | { state: 'failed'; message: string; retryable: boolean; remainingToday: number };
 
 /** 学生自己记的备注；没记过时 text 为空串、updatedAt 为 null。 */
 export interface ItemRemark { text: string; updatedAt: string | null }
@@ -139,6 +150,8 @@ export type IntakePhotoState = 'finding' | 'located' | 'enriching' | 'done' | 'n
 export interface IntakeQuestion {
   /** 错题本里的题目 id（itm_…）。 */
   id: string;
+  /** 题号，如「第 4 题」；旧流程没有题号时省略。 */
+  label?: string;
   excerpt: string;
   chapter: string;
   thumb: string;

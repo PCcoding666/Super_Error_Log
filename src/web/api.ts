@@ -30,6 +30,7 @@ import {
   prioritizeInsight, requestInsight, retryAnswerPhoto, saveItemNote, type AnswerPhotoRecord, type InsightState,
 } from '../v2/insightService.js';
 import { directCorrection, getEvidenceView } from '../v2/correctionService.js';
+import { explainerAudio, explainerState, requestExplainer } from '../v2/explainerService.js';
 import { discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
@@ -56,6 +57,7 @@ import { stemFirstSentence } from './views/materials.js';
 import { readIntakeCandidateDetail } from './intakeCandidateDetail.js';
 import { buildIntakeGroups } from './intakeGroups.js';
 import { INTAKE_SELECT_LIMIT } from './intakeSelection.js';
+import { questionLabel } from './questionLabel.js';
 import type {
   DiscardResponse, IntakeCandidate, IntakePhoto, IntakeQuestion, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemInsight, ItemTrace,
   NotebookGroup, NotebookItem, NotebookResponse, SettingsResponse, UploadModeResponse,
@@ -98,7 +100,7 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
         ...(state.requiresDiagram && state.images === 0 ? ['这题有图，但 AI 没看到照片，只看了文字。'] : []),
         ...(insight.uncertain ? [insight.uncertain] : []),
       ];
-      return { state: 'ready', answer: insight.answer, solution: insight.solution, mistake: insight.mistake, cause: insight.cause, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null };
+      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null };
     }
     default: return state;
   }
@@ -318,6 +320,25 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       response.type('html').send(figureDocument((state as Extract<InsightState, { state: 'ready' }>).insight.figure!));
     } catch (error) { next(error); }
   });
+  // 讲解短视频：脚本 JSON 和每句配音在后台排队生成（explainerService），只在 AI 解答就绪后生成；浏览器里播放，服务器不产视频文件。
+  r.get('/items/:id/explainer', handler((request) => {
+    const card = learningItem(String(request.params.id));
+    return explainerState(card.id);
+  }));
+  r.post('/items/:id/explainer', handler((request) => {
+    const card = learningItem(String(request.params.id));
+    return requestExplainer(card.id, { retry: request.body?.retry === true });
+  }));
+  r.get('/items/:id/explainer/audio/:lineId', (request, response, next) => {
+    try {
+      const card = learningItem(String(request.params.id));
+      const lineId = String(request.params.lineId);
+      if (!/^[a-z][0-9]{1,2}$/.test(lineId)) fail(404, 'not_found', '这句配音不存在。');
+      const clip = explainerAudio(card.id, lineId) ?? fail(404, 'not_found', '这句配音不存在。');
+      response.setHeader('cache-control', 'private, max-age=86400');
+      response.type(clip.mime).send(clip.audio);
+    } catch (error) { next(error); }
+  });
   r.post('/items/:id/remark', handler((request) => {
     const card = learningItem(String(request.params.id));
     const remark = saveItemNote(card.id, request.body?.text);
@@ -449,7 +470,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const toPhoto = (photo: PhotoView): IntakePhoto => {
       const questions: IntakeQuestion[] = (byJob.get(photo.jobId) ?? []).map(item => ({ id: item.id, excerpt: item.questionExcerpt ?? '', chapter: item.chapter || '未分类', thumb: `/s/img/item/${item.id}?s=thumb` }));
       const candidates: IntakeCandidate[] = photo.state === 'needsPick' || (photo.job && !photo.pickDone)
-        ? (photo.job?.questions ?? []).filter(q => q.status === 'unselected').map(q => ({ id: q.id, label: `第 ${q.number} 题`, excerpt: '', crop: `/s/img/cand/${photo.jobId}/${q.id}?s=list`, verdict: 'confirm' as const, preselected: false }))
+        ? (photo.job?.questions ?? []).filter(q => q.status === 'unselected').map(q => ({ id: q.id, label: questionLabel(q.number), excerpt: '', crop: `/s/img/cand/${photo.jobId}/${q.id}?s=list`, verdict: 'confirm' as const, preselected: false }))
         : [];
       // Skipping a candidate moves it off `unselected`, which used to make the whole page look finished
       // while the other candidates were still waiting. Keep the page in the pick state when nothing was filed.
@@ -504,8 +525,8 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       try { if (job?.error) retryable = canRecover({ ...JSON.parse(job.error), stage: 'transcribe' }); } catch { retryable = false; }
       const processing = job?.state === 'queued' || job?.state === 'running';
       const failed = job?.state === 'failed' || job?.state === 'interrupted';
-      const questions: IntakeQuestion[] = (included.get(asset.id) ?? []).map(q => ({ id: q.itemId!, excerpt: stemFirstSentence(q, 60), chapter: (() => { try { return categoryForItem(q.itemId!).chapter || '未分类'; } catch { return q.subject ?? '未分类'; } })(), thumb: cropOf(q, 'thumb') ?? `/s/img/item/${q.itemId}?s=thumb` }));
-      const candidates: IntakeCandidate[] = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q)).map(q => ({ id: `${q.id}:${q.revision}`, label: q.number ? `第 ${q.number} 题` : '题号不清', excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...intakeVerdict(q, store) }));
+      const questions: IntakeQuestion[] = (included.get(asset.id) ?? []).map(q => ({ id: q.itemId!, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), chapter: (() => { try { return categoryForItem(q.itemId!).chapter || '未分类'; } catch { return q.subject ?? '未分类'; } })(), thumb: cropOf(q, 'thumb') ?? `/s/img/item/${q.itemId}?s=thumb` }));
+      const candidates: IntakeCandidate[] = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q)).map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...intakeVerdict(q, store) }));
       if (preview) candidates.push(...previewCandidates(preview, all, intents, store));
       const state = processing ? (preview ? (preview.phase === 'located' ? 'located' : 'enriching') : 'finding') : failed ? 'failed' : other ? 'unsupported' : candidates.length ? 'needsPick' : 'done';
       const correct = all.filter(q => assetOf(q) === asset.id && markedRight(q)).length;

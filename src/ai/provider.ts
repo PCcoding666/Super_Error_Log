@@ -108,10 +108,10 @@ export interface CoachProvider {
   coachForPrint(evidence: LearningContext, diagnosis: Diagnosis): Promise<Coaching>;
 }
 
-// ---------- 学生端详情页：答案、解题过程与推测错因 ----------
+// ---------- 学生端详情页：答案与解题过程（不推测错因） ----------
 
 /**
- * 详情页的 AI 参考解答与推测错因（explain 阶段）、拍照答案转写（answer_read 阶段）。StagedProvider 与 MockAiProvider 实现。
+ * 详情页的 AI 参考解答（explain 阶段，不推测错因）、拍照答案转写（answer_read 阶段）。StagedProvider 与 MockAiProvider 实现。
  * 只读题目识别结果和照片，不改证据、不写反思；结果由 insightService 在后台生成、按题目内容缓存。
  */
 export interface InsightProvider {
@@ -120,5 +120,25 @@ export interface InsightProvider {
 }
 
 /** images：题目照片（旧流程整题图或材料裁图，JPEG）；providedAnswers：学生拍照录入的答案转写；background：后台任务，排在前台请求之后。 */
-export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean }
+/** fixErrors：上一版答案栏和解题过程结论不一致（#232），带着具体说明重新解一遍。 */
+export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[] }
 export interface AnswerPhotoRequest { context: LearningContext; photo: Buffer; background: boolean }
+
+// ---------- 学生端详情页：讲解短视频脚本 ----------
+
+/**
+ * 讲解短视频的脚本生成（explainer 阶段）。StagedProvider 与 MockAiProvider 实现。
+ * 只读题目识别文字和已就绪的 AI 解答（insight），不看图、不改证据；返回原始解析 JSON，
+ * 校验在 explainerService 里做，好把错误清单（fixErrors）回传给模型重试。答案必须与 insight.answer 一致。
+ */
+export interface ExplainerProvider {
+  writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>>;
+}
+
+/** insight：这道题已就绪的 AI 解答（答案/过程）；fixErrors：上一版脚本的校验错误，要求全部改掉后重输出；background：后台任务。 */
+export interface ExplainerRequest {
+  context: LearningContext;
+  insight: { answer: string; solution: string };
+  fixErrors?: string[];
+  background: boolean;
+}

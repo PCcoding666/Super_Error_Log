@@ -220,14 +220,19 @@ ion-fab-button.corner-search { width: 56px; height: 56px; --color: var(--ion-tex
 /* #216：「识别为错题 / 其他题」两组。组标题、分隔线和行内小标签。
    对比度按 WCAG AA 核过：红底白字 4.96:1；错题组标题浅色 #d7282f/白 4.96:1、深色 #ff6b6b/#1c1c1e 6.13:1；
    灰标签用 --sel-muted，浅底 4.61:1、深底 >6:1。 */
-.intake-group-heading { padding: 10px 12px 6px; font-size: 13px; font-weight: 600; color: var(--sel-muted); background: var(--ion-item-background); }
-.intake-group-heading-wrong { color: #d7282f; }
+.intake-group-heading { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 10px 12px 6px; font-size: 14px; font-weight: 700; color: var(--sel-muted); background: var(--ion-item-background); }
+/* 错题组标题是一条红底白字的标签条，和下面的红底行连成一块。 */
+.intake-group-heading-wrong { color: #fff; background: #d7282f; padding: 8px 12px; }
+.intake-group-hint { font-size: 12px; font-weight: 500; opacity: .85; }
+/* 题号放在题目文字前面，一眼能对上纸上的题。 */
+.intake-number { display: inline-block; margin-right: 6px; font-weight: 700; color: var(--ion-color-primary); }
+.intake-candidate-focus .intake-number { color: #d7282f; }
 .intake-group-divider { height: 2px; margin: 4px 0; background: var(--sel-line); }
 .intake-candidate-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .intake-tag { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 .intake-tag-wrong { background: #d7282f; color: #fff; }
 .intake-tag-right, .intake-tag-filed { background: rgba(120, 120, 128, .08); color: var(--sel-muted); }
-@media (prefers-color-scheme: dark) { .intake-group-heading-wrong { color: #ff6b6b; } }
+@media (prefers-color-scheme: dark) { .intake-group-heading-wrong { color: #fff; background: #b3262c; } .intake-candidate-focus .intake-number { color: #ff6b6b; } }
 .intake-selected { margin: 0; text-align: center; font-size: 14px; line-height: 1.4; color: var(--sel-muted); }
 /* #128: the count is in the main button; a redundant 已选 line stays in the DOM (role=status,
    data-testid) but takes no space. Only hidden-pick info makes it visible again. */
@@ -313,6 +318,10 @@ ion-fab-button.corner-search { width: 56px; height: 56px; --color: var(--ion-tex
 .answer-photo-body p { margin: 0 0 4px; }
 .figure-frame { display: block; width: 100%; border: 0; border-radius: 12px; background: var(--ion-item-background); }
 .insight-failed p { margin: 0 0 8px; }
+.explainer-progress { display: flex; align-items: center; gap: 8px; margin: 0; }
+.explainer-progress ion-spinner { width: 20px; height: 20px; }
+.item-section .item-hint { margin: 8px 0 0; }
+.item-section ion-label > ion-button { margin: 0 0 6px; }
 .text-edit { padding: 16px 20px; }
 .text-edit ion-textarea { --background: var(--ion-item-background); --padding-start: 12px; --padding-end: 12px; --padding-top: 10px; --padding-bottom: 10px; border-radius: 12px; font-size: 17px; }
 .item-remove { margin: 24px 20px; }

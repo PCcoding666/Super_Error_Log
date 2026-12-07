@@ -1,7 +1,7 @@
 import { config } from '../config.js';
 import { MockAiProvider } from './mockProvider.js';
 import { StagedProvider } from './stagedProvider.js';
-import type { AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider } from './provider.js';
+import type { AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider, ExplainerProvider } from './provider.js';
 
 let provider: AiProvider | null = null;
 
@@ -43,11 +43,20 @@ export function getCoachProvider(): CoachProvider {
   return p as AiProvider & CoachProvider;
 }
 
-/** 学生端详情页的答案与推测错因。两种内置 provider 都实现；外部 provider 未实现时 fail-fast。 */
+/** 学生端详情页的答案与解题过程（不推测错因）。两种内置 provider 都实现；外部 provider 未实现时 fail-fast。 */
 export function getInsightProvider(): InsightProvider {
   const p = getAiProvider();
   if (typeof (p as Partial<InsightProvider>).explainItem !== 'function') {
     throw new Error('当前 AI 提供者不支持题目讲解');
   }
   return p as AiProvider & InsightProvider;
+}
+
+/** 学生端详情页的讲解视频脚本。两种内置 provider 都实现；外部 provider 未实现时 fail-fast。 */
+export function getExplainerProvider(): ExplainerProvider {
+  const p = getAiProvider();
+  if (typeof (p as Partial<ExplainerProvider>).writeExplainerScript !== 'function') {
+    throw new Error('当前 AI 提供者不支持讲解视频脚本');
+  }
+  return p as AiProvider & ExplainerProvider;
 }

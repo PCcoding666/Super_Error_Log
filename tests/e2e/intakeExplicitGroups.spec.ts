@@ -43,9 +43,9 @@ test('wrong/right/undecided split into two groups; unchecking wrong and checking
     expect((await g.snapshot()).error_item ?? []).toHaveLength(0);
 
     // Two groups with a divider: 识别为错题 first, 其他题 below.
-    await expect(page.getByTestId('intake-group-wrong')).toHaveText('识别为错题');
+    await expect(page.getByTestId('intake-group-wrong')).toHaveText('识别为错题默认已勾选');
     await expect(page.getByTestId('intake-group-divider')).toBeVisible();
-    await expect(page.getByTestId('intake-group-other')).toHaveText('其他题');
+    await expect(page.getByTestId('intake-group-other')).toHaveText('其他题勾选后也能加入错题本');
     const wrong = page.locator('[data-testid="pick-candidate"]', { hasText: 'GROUPS-WRONG' });
     const right = page.locator('[data-testid="pick-candidate"]', { hasText: 'GROUPS-RIGHT' });
     const undecided = page.locator('[data-testid="pick-candidate"]', { hasText: 'GROUPS-UNDECIDED' });
@@ -125,9 +125,10 @@ test('a grouped card spanning two photos shows the same two groups and files onl
     expect((await g.snapshot()).error_item ?? []).toHaveLength(0);
 
     // The grouped card uses the same two-group presentation.
-    await expect(card.getByTestId('intake-group-wrong')).toHaveText('识别为错题');
+    await expect(card.getByTestId('intake-group-wrong')).toHaveText('识别为错题默认已勾选');
     await expect(card.getByTestId('intake-group-divider')).toBeVisible();
-    await expect(card.getByTestId('intake-group-other')).toHaveText('其他题');
+    // Every row below the divider was ticked, so the group is named as judged right.
+    await expect(card.getByTestId('intake-group-other')).toHaveText('识别为不是错题勾选后也能加入错题本');
     const wrong = card.locator('[data-testid="pick-candidate"]', { hasText: 'CARD-WRONG' });
     const right = card.locator('[data-testid="pick-candidate"]', { hasText: 'CARD-RIGHT' });
     await expect(wrong.getByTestId('pick-checkbox')).toBeChecked();
