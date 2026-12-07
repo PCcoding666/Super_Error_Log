@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { getInsightProvider } from '../ai/index.js';
 import { AiError } from '../ai/errors.js';
+import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import type { Insight } from '../ai/evidence.js';
 import type { InsightProvider } from '../ai/provider.js';
 import { getDb, newId, now } from '../db/connection.js';
@@ -42,6 +43,8 @@ const UNAVAILABLE_RECHECK_MS = 30 * 60 * 1000;
 /**
  * 改了提示词或输入材料的形状就升版本，旧缓存随之失效。
  * 2026-12-04 提示词去掉了推测错因（#213），答案和解题过程不变，所以没升：旧缓存里多出的 mistake / cause 读出来也不用。
+ * 2026-12-07 提示词改成先写解题过程再写答案、并核对两者一致（#232），也没升：升了会把线上已有的解答全部重新生成，
+ * 改线上已有数据要维护者另外同意。已有的矛盾解答由讲解视频那边拦住（explainerService），要不要重新生成单独问维护者。
  */
 const BASIS_VERSION = 'item-explain-v2';
 
@@ -156,8 +159,16 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
     let error: string | null = null;
     try {
       const images = await questionImages(itemId);
-      const value = (await explainer.explainItem({ context: basis.context, images, providedAnswers: basis.providedAnswers, background: true })).value;
-      content = { ...value, images: images.length };
+      const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true };
+      let value = (await explainer.explainItem(request)).value;
+      // 答案栏和解题过程的结论对不上（#232）：带上哪里不一致重解一次；还对不上就算这次失败，不给学生看、也不拿去做讲解视频。
+      let check = checkAnswerConsistency(value.answer, value.solution);
+      if (!check.ok) {
+        value = (await explainer.explainItem({ ...request, fixErrors: [check.message] })).value;
+        check = checkAnswerConsistency(value.answer, value.solution);
+      }
+      if (check.ok) content = { ...value, images: images.length };
+      else error = 'inconsistent';
     } catch (caught) {
       // 名额让给了前台请求：不算失败，排回最前，等下次空闲再做。
       if (caught instanceof PreemptedError) { priority.unshift({ itemId, manual: false }); return; }

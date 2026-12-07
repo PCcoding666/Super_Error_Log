@@ -120,7 +120,8 @@ export interface InsightProvider {
 }
 
 /** images：题目照片（旧流程整题图或材料裁图，JPEG）；providedAnswers：学生拍照录入的答案转写；background：后台任务，排在前台请求之后。 */
-export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean }
+/** fixErrors：上一版答案栏和解题过程结论不一致（#232），带着具体说明重新解一遍。 */
+export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[] }
 export interface AnswerPhotoRequest { context: LearningContext; photo: Buffer; background: boolean }
 
 // ---------- 学生端详情页：讲解短视频脚本 ----------

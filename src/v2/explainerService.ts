@@ -18,6 +18,7 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
+import { checkAnswerConsistency, choiceLetters } from '../ai/answerConsistency.js';
 import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 
@@ -85,13 +86,23 @@ function recordAttempt(itemId: string): string {
   return id;
 }
 
+/**
+ * 讲解稿的答案照抄了解答的答案；选择题口播里最后说的选项也得是它（#232：解答自相矛盾时，模型抄了答案栏、口播却照解题过程讲）。
+ * 非选择题不比口播：口播把数字写成念法（「七十八」），和答案逐字比会误判。
+ */
+function answerAgrees(script: ExplainerScript, basis: Basis): boolean {
+  if (!answersMatch(script.answer, basis.answer)) return false;
+  return !choiceLetters(script.answer) || checkAnswerConsistency(script.answer, script.lines.map(line => line.say).join('\n')).ok;
+}
+
 function basisOf(itemId: string): Basis | null {
   const insight = insightState(itemId);
   if (insight.state !== 'ready') return null;
   const current = getLearningContext(itemId);
   if (!current?.context.questionText.trim()) return null;
   const { answer, solution } = insight.insight;
-  const uncertain = hasInsightUncertainty(insight.insight.uncertain);
+  // 答案栏和解题过程的结论对不上（#232）：和「拿不准」一样先不做讲解视频，免得讲出「答案条写 A、口播说 B」。
+  const uncertain = hasInsightUncertainty(insight.insight.uncertain) || !checkAnswerConsistency(answer, solution).ok;
   const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, current.context.questionText])).digest('hex');
   return { hash, answer, solution, uncertain, context: current.context };
 }
@@ -244,13 +255,13 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       if (!validated.ok) { failRow(row, 'invalid_script'); return; }
     }
     let script = validated.script;
-    if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
+    if (!answerAgrees(script, basis)) { failRow(row, 'answer_mismatch'); return; }
     if (estimateSeconds(script) > MAX_SECONDS) {
       result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true });
       validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) { failRow(row, 'invalid_script'); return; }
       script = validated.script;
-      if (!answersMatch(script.answer, basis.answer)) { failRow(row, 'answer_mismatch'); return; }
+      if (!answerAgrees(script, basis)) { failRow(row, 'answer_mismatch'); return; }
       if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
     }
     db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
