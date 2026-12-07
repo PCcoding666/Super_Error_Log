@@ -43,10 +43,14 @@ export function appendBold(el: HTMLElement, text: string): void {
 
 /**
  * 字幕：只在标点处换行（与原型 capHTML 一致）——按标点切成不可断的小段 <i class="nw">，
- * **加粗** 跨段保持状态，包进 <b>。全部用 DOM API。
+ * **加粗** 跨段保持状态，包进 <b>；$…$ 是公式，用 KaTeX 排（和题干、选项同一条安全路径），公式整个留在一段里、不拆开。
+ * 全部用 DOM API。
  */
 export function appendCaption(el: HTMLElement, sub: string): void {
-  const chunks = sub.match(/[^，：；。！？→、]+[，：；。！？→、]*|[，：；。！？→、]+/g) || [sub];
+  // 公式先换成占位符再按标点切段：公式里的符号不当断行点，**、标点也不会把公式切开。占位用的控制字符先从原文里去掉。
+  const formulas: string[] = [];
+  const masked = sub.replace(/[\u0000\u0001]/g, '').replace(/\$([^$]+)\$/g, (_, tex: string) => `\u0000${formulas.push(tex) - 1}\u0001`);
+  const chunks = masked.match(/[^，：；。！？→、]+[，：；。！？→、]*|[，：；。！？→、]+/g) || [masked];
   let bold = false;
   for (const chunk of chunks) {
     const i = document.createElement('i');
@@ -54,8 +58,11 @@ export function appendCaption(el: HTMLElement, sub: string): void {
     chunk.split('**').forEach((part, j) => {
       if (j > 0) bold = !bold;
       if (!part) return;
-      if (bold) { const b = document.createElement('b'); b.textContent = part; i.appendChild(b); }
-      else i.appendChild(document.createTextNode(part));
+      const host: HTMLElement = bold ? i.appendChild(document.createElement('b')) : i;
+      part.split(/\u0000(\d+)\u0001/).forEach((piece, k) => {
+        if (k % 2 === 1) appendFormula(host, formulas[Number(piece)]!);
+        else if (piece) host.appendChild(document.createTextNode(piece));
+      });
     });
     el.appendChild(i);
   }

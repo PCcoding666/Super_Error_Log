@@ -173,6 +173,9 @@ test('脚本里的不可信文本按字面渲染：无 img / 无链接 / 不弹�
   const steps = script.scenes.find(scene => scene.type === 'steps')!;
   (steps.rows as Array<Record<string, unknown>>)[0]!.tex = '\\href{javascript:alert(1)}{x}';
   script.lines[0]!.sub = evil;
+  // 字幕里的公式（$…$）用 KaTeX 排，不露出 $；公式里的 \href 也不能变成链接。
+  script.lines[1]!.sub = '读图：$U=1\\text{ V}$ 时 $I_乙=0.4\\text{ A}$';
+  script.lines[2]!.sub = `${evil}$\\href{javascript:alert(1)}{x}$`;
 
   const dialogs: string[] = [];
   page.on('dialog', dialog => { dialogs.push(dialog.message()); void dialog.dismiss(); });
@@ -192,6 +195,18 @@ test('脚本里的不可信文本按字面渲染：无 img / 无链接 / 不弹�
   expect(await page.locator('.xp-stage a').count()).toBe(0);
   await expect(page.locator('.xp-stage .qcard')).toContainText(evil);
   await expect(page.locator('.xp-stage .opts li span').first()).toContainText(evil);
+  const caps = page.locator('.xp-stage .cap');
+  await expect(caps.nth(0)).toContainText(evil);
+  expect(await caps.nth(1).locator('.xp-katex').count()).toBe(2);
+  const plainCaption = await caps.nth(1).evaluate(cap => {
+    const copy = cap.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll('.xp-katex').forEach(node => node.remove());
+    return copy.textContent;
+  });
+  expect(plainCaption).toBe('读图： 时 ');
+  // 公式整个留在同一个不断行的小段里（只在标点处换行）。
+  expect(await caps.nth(1).locator('i.nw').count()).toBe(2);
+  await expect(caps.nth(2)).toContainText(evil);
   expect(dialogs).toEqual([]);
   expect(pageErrors).toEqual([]);
 });
