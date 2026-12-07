@@ -49,8 +49,8 @@ const test = baseTest.extend<{ explainerServer: ExplainerServer }>({
 async function notebookIds(page: Page, web: string): Promise<string[]> {
   const res = await page.request.get(`${web}/s/api/notebook`, { headers: { accept: 'application/json' } });
   expect(res.status()).toBe(200);
-  const data = await res.json() as { items: Array<{ id: string }> };
-  return data.items.map(item => item.id);
+  const data = await res.json() as { groups: Array<{ items: Array<{ id: string }> }> };
+  return data.groups.flatMap(group => group.items.map(item => item.id));
 }
 /** 配对 → 上传偏红合成照片（3 道自动精读题）→ 返回这 3 道题的 id。 */
 async function pairAndUpload(page: Page, request: APIRequestContext, { WEB, CONTROL }: ExplainerServer): Promise<string[]> {
