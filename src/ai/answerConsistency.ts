@@ -49,10 +49,15 @@ function numbersOf(s: string): string | null {
 const plain = (s: string): string => s.replace(/\*\*/g, '');
 const sortedLetters = (s: string): string => [...new Set(s.match(/[A-G]/g) ?? [])].sort().join('');
 
-/** 答案栏是纯选项字母时返回排好序的字母（「BD」「A」），否则 null。 */
+/**
+ * 答案栏是选项字母时返回排好序的字母（「BD」「A」），否则 null。
+ * 兼容选项字母后紧跟成对括号补充值（如「B（$k = 4$）」「BD (均为正确项)」），
+ * 不误匹配几何线段或代数式（如「AB = 5」「A + B = 10」）。
+ */
 export function choiceLetters(answer: string): string | null {
-  const t = plain(answer).replace(/[$\s。.]/g, '').replace(/^(?:选项|选)/, '').replace(/选项$/, '');
-  return /^[A-G](?:[、,，和与及或]?[A-G])*$/.test(t) ? sortedLetters(t) : null;
+  const t = plain(answer).trim().replace(/[。.]+$/, '').replace(/\s+/g, '');
+  const m = t.match(/^(?:选项|选)?\$?([A-G](?:[、,，和与及或]?[A-G])*)\$?(?:选项)?(?:（[^（）]{1,60}）|\([^()]{1,60}\))?$/);
+  return m ? sortedLetters(m[1]!) : null;
 }
 
 /** 解题过程里最后一处选择题结论的字母；没有就 null。 */

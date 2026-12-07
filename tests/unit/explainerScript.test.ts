@@ -379,7 +379,11 @@ describe('hasInsightUncertainty（拿不准字段）', () => {
     ['   ', false],
     ['无', false],
     ['  无\n', false],
-    ['无。', true],
+    ['无。', false],
+    ['暂无', false],
+    ['没有。', false],
+    ['无不确定项', false],
+    ['none', false],
     ['图中有手写痕迹干扰，需确认题目问的是"不正确的是"', true],
   ])('%j → %s', (value, expected) => { expect(hasInsightUncertainty(value as string | null | undefined)).toBe(expected); });
 });

@@ -137,7 +137,9 @@ describe('hasInsightUncertainty：空白边界', () => {
     ['\t无\n', false],
     ['\n无\t', false],
     ['　无　', false], // 全角空格 U+3000
-    ['无。', true],    // 带句号已不是「正好是无」，按现规则算有内容、阻止生成
+    ['无。', false],   // #237：带末尾句号的无不确定项放行
+    ['暂无。', false],
+    ['没有', false],
     ['　', false],      // 只有一个全角空格
     ['\t \n', false],
   ] as Array<[string, boolean]>)('%j → %s', (value, expected) => {
