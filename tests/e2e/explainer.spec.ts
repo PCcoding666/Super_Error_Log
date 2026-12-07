@@ -46,20 +46,25 @@ const test = baseTest.extend<{ explainerServer: ExplainerServer }>({
   },
 });
 
-const idsIn = (html: string) => [...html.matchAll(/name="itemIds"(?: checked="")? value="(itm_[0-9a-f]+)"/g)].map(match => match[1]!);
+async function notebookIds(page: Page, web: string): Promise<string[]> {
+  const res = await page.request.get(`${web}/s/api/notebook`, { headers: { accept: 'application/json' } });
+  expect(res.status()).toBe(200);
+  const data = await res.json() as { items: Array<{ id: string }> };
+  return data.items.map(item => item.id);
+}
 /** 配对 → 上传偏红合成照片（3 道自动精读题）→ 返回这 3 道题的 id。 */
 async function pairAndUpload(page: Page, request: APIRequestContext, { WEB, CONTROL }: ExplainerServer): Promise<string[]> {
   const { link } = await (await request.get(`${CONTROL}/pairing-link`)).json() as { link: string };
   await page.goto(link.replace('https://study.pccoding666.com', WEB));
   await page.getByTestId('next-step-primary').click();
-  const before = new Set(idsIn(await (await page.request.get(`${WEB}/s/choose`)).text()));
+  const before = new Set(await notebookIds(page, WEB));
   const rows = [0, 1, 2].map(i => `<g transform="translate(100 ${100 + i * 420})"><text y="35" font-size="38">${i + 1}) ${i + 1}x + 3 = ${(i + 1) * 2 + 3}</text><text x="120" y="130" font-size="38" fill="#374151">x = ${i + 3}</text><path d="M420 95 l35 45 m0 -45 l-35 45" stroke="#ae2932" stroke-width="6"/><text x="150" y="220" font-size="34" fill="#ae2932">Correction: x = 2</text></g>`).join('');
   const photo = await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1350"><rect width="100%" height="100%" fill="white"/><g font-family="sans-serif"><text x="20" y="30" font-size="18">Synthetic ${crypto.randomBytes(4).toString('hex')}</text>${rows}</g></svg>`)).jpeg().toBuffer();
   const upload = await page.request.post(`${WEB}/s/capture`, { headers: { origin: WEB, accept: 'application/json' }, multipart: { key: crypto.randomUUID(), photo: { name: 'synthetic-explainer.jpg', mimeType: 'image/jpeg', buffer: photo } } });
   expect(upload.status()).toBe(200);
   let ids: string[] = [];
   await expect(async () => {
-    ids = idsIn(await (await page.request.get(`${WEB}/s/choose`)).text()).filter(value => !before.has(value));
+    ids = (await notebookIds(page, WEB)).filter(value => !before.has(value));
     expect(ids).toHaveLength(3);
   }).toPass({ timeout: 30000 });
   return ids;
