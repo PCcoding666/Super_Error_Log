@@ -21,6 +21,9 @@ const SAY_PUNCT = new Set([...'，。！？、：；“”"（）']);
 const CJK = /[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 
 const cp = (s: string): number => [...s].length;
+/** 去掉对象里值为 null 的字段（递归进数组和对象）。 */
+const dropNulls = (v: unknown): unknown => (Array.isArray(v) ? v.map(dropNulls)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== null).map(([k, x]) => [k, dropNulls(x)])) : v);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isStr = (v: unknown): v is string => typeof v === 'string';
 
@@ -92,7 +95,8 @@ const FALSE_WORDS = new Set(['错', '错误', '不对', '否', 'false', '×', '�
 export function normalizeExplainerScript(raw: unknown): unknown {
   if (!isObj(raw) || !Array.isArray(raw.lines) || !Array.isArray(raw.scenes)) return raw;
   const lines = raw.lines.map(line => (isObj(line) ? { ...line } : line)) as unknown[];
-  const scenes = raw.scenes.map(scene => {
+  // json_schema 严格模式下用不到的字段写成 null（每个场景都写全九个字段）：场景里的 null 一律当没写，再按场景类型校验。
+  const scenes = raw.scenes.map(dropNulls).map(scene => {
     if (!isObj(scene)) return scene;
     if (isStr(scene.type)) return { ...scene };
     const nested = SCENE_TYPES.filter(type => isObj(scene[type]));

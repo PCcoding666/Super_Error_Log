@@ -14,9 +14,10 @@ function nonNegativeInt(value: string | undefined, fallback: number): number {
   return value !== undefined && value.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 const defaultModel = process.env.SEL_AI_MODEL ?? (aiMode === 'bailian' ? 'qwen3.8-27b' : '');
-/** 学生端详情页的解答（要看图、可能带交互图）、拍照答案转写、讲解视频脚本：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。
+/** 学生端详情页的解答（要看图、可能带交互图）、拍照答案转写：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。
+ * 讲解视频脚本（issue #206）：百炼默认用 qwen4-max（2026-12-07 用户指定），可用 SEL_AI_MODEL_EXPLAINER 改。
  * 单页快速录入（SEL_INTAKE_FAST_MODE=1，issue #209）：百炼默认用 qwen3.8-27b，不跟通用模型走。 */
-const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', material_fast: 'qwen3.8-27b', explainer: 'qwen3.8-max' } : {};
+const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', material_fast: 'qwen3.8-27b', explainer: 'qwen4-max' } : {};
 /** 配音语速（倍率）；非法值回退到 1.15。 */
 const ttsRateRaw = Number(process.env.SEL_TTS_RATE ?? 1.15);
 const ttsRate = Number.isFinite(ttsRateRaw) && ttsRateRaw > 0 ? ttsRateRaw : 1.15;
