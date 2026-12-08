@@ -201,6 +201,14 @@ describe('answersMatch', () => {
     ['B', 'B', true],
     ['A', 'B', false],
     ['BD', 'DB', true],
+    ['A', 'A（$1.26 \\times 10^5\\ \\text{J}$）', true],
+    ['A（1.26×10⁵J）', 'A', true],
+    ['A（1.26×10⁵J）', 'A（$1.26 \\times 10^5\\ \\text{J}$）', true],
+    ['选 A', 'A：$1.26 \\times 10^5\\ \\text{J}$', true],
+    ['B', 'A（$1.26 \\times 10^5\\ \\text{J}$）', false],
+    ['BD', 'DB (均为正确项)', true],
+    ['F', 'F(x)', false],
+    ['F', 'F(x) = x + 1', false],
     ['氧化亚铜', '答案是氧化亚铜', true],
   ] as Array<[string, string, boolean]>)('(%s, %s) → %s', (a, b, expected) => {
     expect(answersMatch(a, b)).toBe(expected);
