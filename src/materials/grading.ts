@@ -10,6 +10,7 @@ import { answerEligibility, answersConflict, generateAnswerForBasis, selectedAns
 import { answerBasis, dependenciesCurrent, effectiveFragmentCheck, effectiveQuestionStem, gradeBasis, readQuestion, type MaterialBasis } from './queries.js';
 import { blocksProvisionalGrade, createMaterialActionProvider, validateMaterialGrade, type MaterialGradingProvider, type MaterialProviderOptions } from './provider.js';
 import { unsupportedSubject } from './subjects.js';
+import { runWithTrace } from '../observability/aiTrace.js';
 const invalid = (message:string):never=>{throw new MobileRequestError(400,'invalid_request',message);};
 const conflict = ():never=>{throw new MobileRequestError(409,'idempotency_conflict','请求键已用于不同题目、作答或依据。');};
 function question(store:MaterialStore,id:string){const q=readQuestion(store,id);if(!q)throw new MobileRequestError(404,'not_found','题目不存在。');return q;}
@@ -79,7 +80,7 @@ export async function gradeQuestion(store:MaterialStore,provider:MaterialGrading
  if(!current())return;
  const basis=input.prepared??input.original;
  const provisional=input.source==='intake';
- const output=validateMaterialGrade(await provider.grade({questionId:input.questionId,attemptId:input.attemptId,basisKey:basis.basisKey,stem:input.stem,work:input.work,answers:input.answers,...(provisional?{provisional:true}:{})},signal),{stem:input.stem,work:input.work},provisional?{provisional:true}:undefined);signal.throwIfAborted();
+ const output=await runWithTrace({kind:'material_grade',entityType:'question',entityId:input.questionId,jobId},async()=>validateMaterialGrade(await provider.grade({questionId:input.questionId,attemptId:input.attemptId,basisKey:basis.basisKey,stem:input.stem,work:input.work,answers:input.answers,...(provisional?{provisional:true}:{})},signal),{stem:input.stem,work:input.work},provisional?{provisional:true}:undefined));signal.throwIfAborted();
  store.transaction(()=>{
   const stale=!current();const grade:Grade={id:newId('mgr'),attemptId:input.attemptId,answerIds:input.answers.map(a=>a.id),basisKey:basis.basisKey,...output,stale,...(input.source==='intake'?{source:'intake' as const}:{})};
   if(row()!.result_json)return;

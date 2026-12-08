@@ -7,6 +7,7 @@ import { MobileRecognitionService, MobileRequestError } from '../mobile/service.
 import { SET_HOLD_MS, SET_PAGE_MISSING } from './captureHints.js';
 import type { CaptureHints, JobTicket, MaterialJobKind } from './contracts.js';
 import { MaterialStore } from './store.js';
+import { currentRequestRid, runWithRequestRid } from '../observability/aiTrace.js';
 
 type JobRow = JobTicket & { request_id: string; question_id: string | null; asset_id: string | null; basis_key: string; input_json: string; error: string | null };
 /** `detail`: head of a model body that failed validation (invalid_output); stays in this student's job record, never in logs or responses. */
@@ -34,6 +35,7 @@ export class MaterialJobs {
   private readonly active = new Map<string, Promise<void>>();
   private readonly signals = new Map<string, AbortSignal>();
   private readonly requests = new Map<string, Promise<unknown>>();
+  private readonly jobRids = new Map<string, string>();
   private readonly shutdown = new AbortController();
   private stopped = false;
   private readonly holdTimer: ReturnType<typeof setInterval>;
@@ -90,6 +92,8 @@ export class MaterialJobs {
       throw error;
     }
     if (deferred || follower) return ticket(this.require(id));
+    const rid = currentRequestRid();
+    if (rid) this.jobRids.set(id, rid);
     this.occupancy.add(id);
     if (supplied) options.reservation!.handoff = true;
     this.schedule(id);
@@ -177,6 +181,8 @@ export class MaterialJobs {
       execution.retryRequestIds.push(requestId);
       this.store.transaction(() => { this.saveExecution(jobId, execution); this.transition(jobId, 'queued', null); });
     } catch (error) { if (acquired && this.admission) this.admission.releaseJobCapacity(); throw error; }
+    const rid = currentRequestRid();
+    if (rid) this.jobRids.set(jobId, rid);
     this.occupancy.add(jobId); this.schedule(jobId); return ticket(this.require(jobId));
   }
 
@@ -410,9 +416,10 @@ export class MaterialJobs {
     if (!pending(row.state)) { this.release(id); return; }
     if (!handler) return;
     this.signals.set(id, signal);
+    const rid = this.jobRids.get(id);
     try {
       signal.throwIfAborted(); this.transition(id, 'running', null);
-      await handler(id, signal); signal.throwIfAborted();
+      await runWithRequestRid(rid, () => handler(id, signal)); signal.throwIfAborted();
       // A handler may atomically mark a result stale when its dependency revision changed.
       if (this.require(id).state === 'running') {
         if (this.shouldIsolateLead(id)) {

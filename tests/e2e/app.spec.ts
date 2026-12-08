@@ -279,6 +279,7 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
   await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
   await page.getByTestId('item-answer').click();
+  await expect(page.getByTestId('solution-sheet')).toHaveClass(/show-modal/);
   const figure = page.frameLocator('[data-testid="solution-figure"]');
   await expect(figure.locator('#s line')).not.toHaveCount(0);
   await expect(figure.locator('#cap')).toHaveText('【mock】红线是 BD');
@@ -288,6 +289,7 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   const solid = figure.locator('#s');
   const face = figure.locator('#s polygon').first();
   const hint = figure.locator('.hint').first();
+  await page.getByTestId('solution-figure').hover();
   await solid.hover();
   const svgBox = await solid.boundingBox();
   const faceBox = await face.boundingBox();

@@ -21,6 +21,8 @@ import { insightState } from './insightService.js';
 import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, optionLetters, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
+import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
+import { isDebugStudent } from '../observability/debugMode.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
 const BASIS_VERSION = 'explainer-v2';
@@ -67,12 +69,15 @@ function beijingDay(at: number = Date.now()): string {
 
 /** 现在还能不能开始一次尝试：配置 > 0 时，每题最近一小时或本学生今天（北京日）达到上限即拒绝；配置为 0 则不限制。 */
 function attemptCap(itemId: string): 'item_rate_limited' | 'day_rate_limited' | null {
+  if (isDebugStudent()) return null;
   const hourlyLimit = config.explainerItemHourlyLimit;
   const dailyLimit = config.explainerStudentDailyAttemptLimit;
   if (hourlyLimit <= 0 && dailyLimit <= 0) return null;
   const db = getDb();
   if (hourlyLimit > 0) {
-    const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    let cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const resetAt = readRateLimitReset('explainer', itemId);
+    if (resetAt && resetAt > cutoff) cutoff = resetAt;
     const hourly = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number }).n;
     if (hourly >= hourlyLimit) return 'item_rate_limited';
   }
@@ -211,13 +216,52 @@ export function requestExplainer(itemId: string, options: { retry?: boolean } = 
   if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
   const basis = basisOf(itemId);
   if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
-  if (basis.uncertain) return { state: 'unavailable', message: UNCERTAIN_MESSAGE };
+  if (basis.uncertain) {
+    recordAiTrace({
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      kind: 'explainer',
+      outcome: 'blocked',
+      entityType: 'item',
+      entityId: itemId,
+      ruleCode: 'explainer.insight_uncertain',
+      ruleDetail: UNCERTAIN_MESSAGE,
+    });
+    return { state: 'unavailable', message: UNCERTAIN_MESSAGE };
+  }
   const current = explainerState(itemId);
-  if (current.state === 'ready' || current.state === 'queued' || current.state === 'generating' || current.state === 'limit') return current;
+  if (current.state === 'ready' || current.state === 'queued' || current.state === 'generating') return current;
+  if (current.state === 'limit') {
+    recordAiTrace({
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      kind: 'explainer',
+      outcome: 'blocked',
+      entityType: 'item',
+      entityId: itemId,
+      ruleCode: 'explainer.daily_ready_limit',
+      ruleDetail: current.message,
+      errorCode: 'rate_limited',
+    });
+    return current;
+  }
   if (current.state === 'failed' && options.retry !== true) return current;
   // 尝试次数被限：不排队、不落行，直接告诉学生等一会儿 / 明天再来。
   const capped = attemptCap(itemId);
-  if (capped) return { state: 'failed', message: failureMessage(capped), retryable: false, remainingToday: remainingToday() };
+  if (capped) {
+    recordAiTrace({
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      kind: 'explainer',
+      outcome: 'blocked',
+      entityType: 'item',
+      entityId: itemId,
+      ruleCode: `explainer.${capped}`,
+      ruleDetail: failureMessage(capped),
+      errorCode: capped,
+    });
+    return { state: 'failed', message: failureMessage(capped), retryable: false, remainingToday: remainingToday() };
+  }
   const at = now();
   getDb().prepare("INSERT INTO item_explainer (id, item_id, basis_hash, status, attempts, created_at, updated_at) VALUES (?,?,?,'queued',0,?,?)").run(newId('exp'), itemId, basis.hash, at, at);
   if (queue?.timer) setImmediate(() => { void drainExplainerQueue(); });
@@ -263,71 +307,114 @@ async function synthesizeAll(lines: ExplainerLine[], tts: (text: string) => Prom
 async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: string) => Promise<SynthesizedAudio>): Promise<void> {
   const itemId = row.item_id;
   const db = getDb();
-  // 自动重试和学生请求一样受尝试次数限制：被限就失败（不自动再试），不开始调用模型。
-  const capped = attemptCap(itemId);
-  if (capped) { failRow(row, capped, true); return; }
-  db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
-  const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution });
-  let attemptId: string | null = null;
-  try {
-    const basis = basisOf(itemId);
-    // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
-    if (!basis || basis.hash !== row.basis_hash || basis.uncertain) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
-
-    attemptId = recordAttempt(itemId);
-    let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
-    let validated = validateExplainerScript(normalizeExplainerScript(result.value));
-    if (!validated.ok) {
-      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true });
-      validated = validateExplainerScript(normalizeExplainerScript(result.value));
-      if (!validated.ok) { failRow(row, 'invalid_script'); return; }
-    }
-    let script = validated.script;
-    if (!answerAgrees(script, basis)) { failRow(row, 'answer_mismatch'); return; }
-    if (estimateSeconds(script) > MAX_SECONDS) {
-      result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true });
-      validated = validateExplainerScript(normalizeExplainerScript(result.value));
-      if (!validated.ok) { failRow(row, 'invalid_script'); return; }
-      script = validated.script;
-      if (!answerAgrees(script, basis)) { failRow(row, 'answer_mismatch'); return; }
-      if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
-    }
-    // 画面答案条直接透传权威的 AI 解答答案（#240），不依赖第二个模型重抄格式。
-    script = { ...script, answer: basis.answer };
-    db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
-    const audio = await synthesizeAll(script.lines, tts);
-    const day = beijingDay();
-    // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
-    const current = basisOf(itemId);
-    if (!current || current.hash !== row.basis_hash || current.uncertain) { db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id); return; }
-    db.exec('BEGIN');
-    try {
-      const insert = db.prepare('INSERT INTO item_explainer_audio (explainer_id, line_id, mime, audio) VALUES (?,?,?,?)');
-      for (const clip of audio) insert.run(row.id, clip.lineId, clip.mime, clip.audio);
-      const changed = db.prepare("UPDATE item_explainer SET status = 'ready', stage = NULL, script_json = ?, error = NULL, ready_day = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(script), day, now(), row.id).changes;
-      // 同一道题更早的讲解（只动比这条早建的）：配音删掉（不再有地方播放，免得库越来越大），就绪过的留脚本标成 superseded
-      // 给额度计数，其余的删掉。比这条晚建的新请求一律不动。
-      const older = 'SELECT id FROM item_explainer WHERE item_id = ? AND rowid < (SELECT rowid FROM item_explainer WHERE id = ?)';
-      db.prepare(`DELETE FROM item_explainer_audio WHERE explainer_id IN (${older})`).run(itemId, row.id);
-      db.prepare(`UPDATE item_explainer SET status = 'superseded', updated_at = ? WHERE status = 'ready' AND id IN (${older})`).run(now(), itemId, row.id);
-      db.prepare(`DELETE FROM item_explainer WHERE status IN ('queued','failed') AND id IN (${older})`).run(itemId, row.id);
-      db.exec('COMMIT');
-      if (changed) audit('item_explainer_ready', 'item', itemId);
-    } catch (error) {
-      if (db.isTransaction) db.exec('ROLLBACK');
-      throw error;
-    }
-  } catch (caught) {
-    // 名额让给了前台请求：不算失败、不计次数（删掉这次记的尝试，Qoder 独立审查发现原先会计入每小时 3 次），排回去等下次空闲再做。
-    if (caught instanceof PreemptedError) {
-      try {
-        if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
-        db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
-      } catch { /* 题目已不在 */ }
+  return runWithTrace({ kind: 'explainer', entityType: 'item', entityId: itemId, jobId: row.id }, async () => {
+    // 自动重试和学生请求一样受尝试次数限制：被限就失败（不自动再试），不开始调用模型。
+    const capped = attemptCap(itemId);
+    if (capped) {
+      setTraceOutcome({ outcome: 'blocked', ruleCode: `explainer.${capped}`, errorCode: capped, ruleDetail: failureMessage(capped) });
+      failRow(row, capped, true);
       return;
     }
-    failRow(row, caught instanceof AiError ? caught.kind : 'internal');
-  }
+    db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
+    const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution });
+    let attemptId: string | null = null;
+    try {
+      const basis = basisOf(itemId);
+      // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
+      if (!basis || basis.hash !== row.basis_hash || basis.uncertain) {
+        skipCurrentTrace();
+        db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
+        return;
+      }
+
+      attemptId = recordAttempt(itemId);
+      let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
+      let validated = validateExplainerScript(normalizeExplainerScript(result.value));
+      if (!validated.ok) {
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true });
+        validated = validateExplainerScript(normalizeExplainerScript(result.value));
+        if (!validated.ok) {
+          setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
+          failRow(row, 'invalid_script');
+          return;
+        }
+      }
+      let script = validated.script;
+      if (!answerAgrees(script, basis)) {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.answer_gate_rejected', errorCode: 'answer_mismatch', ruleDetail: failureMessage('answer_mismatch') });
+        failRow(row, 'answer_mismatch');
+        return;
+      }
+      if (estimateSeconds(script) > MAX_SECONDS) {
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true });
+        validated = validateExplainerScript(normalizeExplainerScript(result.value));
+        if (!validated.ok) {
+          setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
+          failRow(row, 'invalid_script');
+          return;
+        }
+        script = validated.script;
+        if (!answerAgrees(script, basis)) {
+          setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.answer_gate_rejected', errorCode: 'answer_mismatch', ruleDetail: failureMessage('answer_mismatch') });
+          failRow(row, 'answer_mismatch');
+          return;
+        }
+        if (estimateSeconds(script) > MAX_SECONDS) {
+          setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.too_long', errorCode: 'too_long', ruleDetail: failureMessage('too_long') });
+          failRow(row, 'too_long');
+          return;
+        }
+      }
+      // 画面答案条直接透传权威的 AI 解答答案（#240），不依赖第二个模型重抄格式。
+      script = { ...script, answer: basis.answer };
+      db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
+      const audio = await synthesizeAll(script.lines, tts);
+      const day = beijingDay();
+      // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
+      const current = basisOf(itemId);
+      if (!current || current.hash !== row.basis_hash || current.uncertain) {
+        skipCurrentTrace();
+        db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
+        return;
+      }
+      db.exec('BEGIN');
+      try {
+        const insert = db.prepare('INSERT INTO item_explainer_audio (explainer_id, line_id, mime, audio) VALUES (?,?,?,?)');
+        for (const clip of audio) insert.run(row.id, clip.lineId, clip.mime, clip.audio);
+        const changed = db.prepare("UPDATE item_explainer SET status = 'ready', stage = NULL, script_json = ?, error = NULL, ready_day = ?, updated_at = ? WHERE id = ?").run(JSON.stringify(script), day, now(), row.id).changes;
+        // 同一道题更早的讲解（只动比这条早建的）：配音删掉（不再有地方播放，免得库越来越大），就绪过的留脚本标成 superseded
+        // 给额度计数，其余的删掉。比这条晚建的新请求一律不动。
+        const older = 'SELECT id FROM item_explainer WHERE item_id = ? AND rowid < (SELECT rowid FROM item_explainer WHERE id = ?)';
+        db.prepare(`DELETE FROM item_explainer_audio WHERE explainer_id IN (${older})`).run(itemId, row.id);
+        db.prepare(`UPDATE item_explainer SET status = 'superseded', updated_at = ? WHERE status = 'ready' AND id IN (${older})`).run(now(), itemId, row.id);
+        db.prepare(`DELETE FROM item_explainer WHERE status IN ('queued','failed') AND id IN (${older})`).run(itemId, row.id);
+        db.exec('COMMIT');
+        if (changed) audit('item_explainer_ready', 'item', itemId);
+      } catch (error) {
+        if (db.isTransaction) db.exec('ROLLBACK');
+        throw error;
+      }
+    } catch (caught) {
+      // 名额让给了前台请求：不算失败、不计次数（删掉这次记的尝试，Qoder 独立审查发现原先会计入每小时 3 次），排回去等下次空闲再做。
+      if (caught instanceof PreemptedError) {
+        skipCurrentTrace();
+        try {
+          if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+          db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+        } catch { /* 题目已不在 */ }
+        return;
+      }
+      const code = caught instanceof AiError ? caught.kind : 'internal';
+      const isRule = caught instanceof AiError && caught.kind === 'invalid_json';
+      setTraceOutcome({
+        outcome: isRule ? 'rule_failed' : 'model_failed',
+        errorCode: code,
+        ruleCode: isRule ? 'explainer.invalid_json' : null,
+        ruleDetail: caught instanceof Error ? caught.message : undefined,
+      });
+      failRow(row, code);
+    }
+  });
 }
 
 /** 找下一条要做的：排队中的，或失败但自动次数没用完的；只处理当前指纹的最新一条，过期的清掉。 */

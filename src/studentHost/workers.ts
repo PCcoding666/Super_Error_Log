@@ -251,6 +251,7 @@ export class StudentWorkerPool {
       execArgv: resolved.execArgv,
       env: {
         ...process.env,
+        SEL_STUDENT_ID: studentId,
         SEL_STUDENT_DATA_DIR: studentDir,
         SEL_DATA_DIR: studentDir,
         SEL_MOBILE_DATA_DIR: studentDir,

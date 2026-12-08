@@ -18,6 +18,8 @@ import { audit } from '../services/eventLog.js';
 import { getEvidence } from '../services/evidenceService.js';
 import { getItem } from '../services/itemService.js';
 import { questionExcerpt } from '../text/stemBlocks.js';
+import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceOutcome } from '../observability/aiTrace.js';
+import { isDebugStudent } from '../observability/debugMode.js';
 
 /** 每题每小时最多 6 次"生成修改建议"（规则 4）。 */
 export const PROPOSE_RATE_LIMIT = 6;
@@ -102,21 +104,64 @@ export async function proposeCorrection(itemId: string, body: unknown, provider?
   if (record.revision !== revision) return { ok: false, httpStatus: 409, message: '识别结果已更新，请重新加载。', revision: record.revision };
 
   // 规则 4：每题每小时最多 6 次实际模型调用（成功与失败都计入；重放不调用模型、不计数）。
-  const cutoff = new Date(Date.now() - PROPOSE_RATE_WINDOW_MS).toISOString();
-  const recent = db.prepare('SELECT COUNT(*) AS n FROM correction_proposal WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number };
-  if (recent.n >= PROPOSE_RATE_LIMIT) return { ok: false, httpStatus: 429, message: '这题改得太频繁了，请一小时后再试，或用键盘直接改。' };
+  if (!isDebugStudent()) {
+    let cutoff = new Date(Date.now() - PROPOSE_RATE_WINDOW_MS).toISOString();
+    const resetAt = readRateLimitReset('correction', itemId);
+    if (resetAt && resetAt > cutoff) cutoff = resetAt;
+    const recent = db.prepare('SELECT COUNT(*) AS n FROM correction_proposal WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number };
+    if (recent.n >= PROPOSE_RATE_LIMIT) {
+      recordAiTrace({
+        startedAt: new Date().toISOString(),
+        durationMs: 0,
+        kind: 'correction',
+        outcome: 'blocked',
+        entityType: 'item',
+        entityId: itemId,
+        ruleCode: 'correction.hourly_rate_limited',
+        ruleDetail: `${recent.n}/${PROPOSE_RATE_LIMIT} in 60m`,
+        errorCode: 'rate_limited',
+      });
+      return { ok: false, httpStatus: 429, message: '这题改得太频繁了，请一小时后再试，或用键盘直接改。' };
+    }
+  }
 
   let proposal: CorrectionProposalResult | null = null;
-  try {
-    proposal = await (provider ?? getCorrectionProvider()).proposeCorrection(record.content, instruction);
-  } catch {
-    // 模型/校验失败：不重试。
-    proposal = null;
-  }
-  const notes = proposal?.rejected.map(r => r.reason) ?? [];
-  const clarify = [proposal?.clarify, ...notes].filter(Boolean).join('；') || null;
-  const changes = proposal?.changes ?? [];
-  if (!proposal || (changes.length === 0 && !clarify)) {
+  await runWithTrace({ kind: 'correction', entityType: 'item', entityId: itemId }, async () => {
+    try {
+      proposal = await (provider ?? getCorrectionProvider()).proposeCorrection(record.content, instruction);
+      const notes = proposal.rejected.map(r => r.reason);
+      const clarifyCheck = [proposal.clarify, ...notes].filter(Boolean).join('；') || null;
+      if (proposal.changes.length === 0 && !clarifyCheck) {
+        setTraceOutcome({
+          outcome: 'rule_failed',
+          ruleCode: 'correction.empty_proposal',
+          errorCode: 'generate_failed',
+        });
+      } else if (notes.length > 0 && proposal.changes.length === 0) {
+        setTraceOutcome({
+          outcome: 'blocked',
+          ruleCode: 'correction.rejected_by_rule',
+          ruleDetail: notes.join('；'),
+        });
+      }
+    } catch (error) {
+      // 模型/校验失败：不重试。
+      proposal = null;
+      const errObj = error as { kind?: unknown; message?: unknown } | null;
+      const kind = typeof errObj?.kind === 'string' ? errObj.kind : 'internal';
+      setTraceOutcome({
+        outcome: kind === 'invalid_json' ? 'rule_failed' : 'model_failed',
+        errorCode: kind,
+        ruleCode: kind === 'invalid_json' ? 'correction.invalid_json' : null,
+        ruleDetail: typeof errObj?.message === 'string' ? errObj.message : undefined,
+      });
+    }
+  });
+  const matchedProposal = proposal as CorrectionProposalResult | null;
+  const notes = matchedProposal?.rejected.map(r => r.reason) ?? [];
+  const clarify = [matchedProposal?.clarify, ...notes].filter(Boolean).join('；') || null;
+  const changes = matchedProposal?.changes ?? [];
+  if (!matchedProposal || (changes.length === 0 && !clarify)) {
     // 失败的模型调用也落一条 error 记录：计入限流，不可被接受；重放返回同一 502。
     db.prepare(
       `INSERT INTO correction_proposal (id, item_id, base_revision, client_request_id, instruction, method, changes_json, clarify, created_at, error)
