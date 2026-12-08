@@ -18,8 +18,8 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
-import { checkAnswerConsistency, choiceLetters } from '../ai/answerConsistency.js';
-import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
+import { checkAnswerConsistency } from '../ai/answerConsistency.js';
+import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, optionLetters, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
@@ -86,13 +86,36 @@ function recordAttempt(itemId: string): string {
   return id;
 }
 
+/** 纯单数值（不含单位、多小问、复杂表达式）：只在两边都是纯数值且不相等时判为明确冲突。 */
+function plainNumber(raw: string): number | null {
+  const t = raw.replace(/\$/g, '').replace(/[−–—]/g, '-').trim().replace(/[。.]+$/, '').trim();
+  if (!/^[+-]?\d+(?:\.\d+)?$/.test(t)) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : null;
+}
+
 /**
- * 讲解稿的答案照抄了解答的答案；选择题口播里最后说的选项也得是它（#232：解答自相矛盾时，模型抄了答案栏、口播却照解题过程讲）。
- * 非选择题不比口播：口播把数字写成念法（「七十八」），和答案逐字比会误判。
+ * 讲解稿与 AI 解答的答案一致性门禁（#240）：只拦明确矛盾，不拦格式差异；无法精确解析格式时默认放行。
+ * - 选择题：解答可明确识别出选项字母时，若脚本答案的选项字母不同（如 A vs B）或口播最终结论的选项字母不同，拦截；
+ *   格式差异（括号补充值、单位写法、只写数值等）不拦截。
+ * - 非选择题：answersMatch 通过则放行；若两边都是纯单数值且数值不同（如 13 vs 1），拦截；其余复杂写法默认放行。
+ * 最终画面答案条由程序直接透传 basis.answer，不依赖第二个模型重抄格式。
  */
 function answerAgrees(script: ExplainerScript, basis: Basis): boolean {
-  if (!answersMatch(script.answer, basis.answer)) return false;
-  return !choiceLetters(script.answer) || checkAnswerConsistency(script.answer, script.lines.map(line => line.say).join('\n')).ok;
+  const basisChoice = optionLetters(basis.answer);
+  if (basisChoice) {
+    const scriptChoice = optionLetters(script.answer);
+    if (scriptChoice) {
+      const sa = new Set([...scriptChoice]), sb = new Set([...basisChoice]);
+      if (sa.size !== sb.size || ![...sa].every(ch => sb.has(ch))) return false;
+    }
+    return checkAnswerConsistency(basisChoice.toUpperCase(), script.lines.map(line => line.say).join('\n')).ok;
+  }
+  if (answersMatch(script.answer, basis.answer)) return true;
+  const aNum = plainNumber(script.answer);
+  const bNum = plainNumber(basis.answer);
+  if (aNum !== null && bNum !== null) return aNum === bNum;
+  return true;
 }
 
 function basisOf(itemId: string): Basis | null {
@@ -264,6 +287,8 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       if (!answerAgrees(script, basis)) { failRow(row, 'answer_mismatch'); return; }
       if (estimateSeconds(script) > MAX_SECONDS) { failRow(row, 'too_long'); return; }
     }
+    // 画面答案条直接透传权威的 AI 解答答案（#240），不依赖第二个模型重抄格式。
+    script = { ...script, answer: basis.answer };
     db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
     const audio = await synthesizeAll(script.lines, tts);
     const day = beijingDay();

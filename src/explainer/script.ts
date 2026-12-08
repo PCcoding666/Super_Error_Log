@@ -427,7 +427,7 @@ const TOKEN_BOUNDARY = /[0-9a-z.\-+*×÷^()[\]{}±√/%°]/;
  * - 支持「B」「BD」「A、C」「选 B」「B 选项」「A. 1.26×10⁵J」「A（$1.26 \times 10^5\ \text{J}$）」「A：内容」；
  * - 括号补充值须到结尾且不能是纯单字母函数参数如 F(x)，拒绝多小问（(1) A (2) B）和代数式（AB = 5、F(x) = x + 1）。
  */
-function optionLetters(raw: string): string | null {
+export function optionLetters(raw: string): string | null {
   const t = raw.replace(/\*\*/g, '').trim().replace(/[。.]+$/, '').trim();
   if (!t || /[（(]\s*[1-9一二三四]\s*[)）]|[①②③④⑤]/.test(t)) return null;
   const m = t.match(/^(?:选项|选)?\s*\$?([A-H](?:\s*[、,，和与及或]?\s*[A-H])*)\$?\s*(?:选项|项)?(?:\s*(?:[.．:：、]|(?:（([^（）]+)）|\(([^()]+)\))\s*$)|$)/);
