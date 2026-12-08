@@ -274,6 +274,34 @@ describe('讲解视频：答案一致性（需求 7）', () => {
     const row = getDb().prepare('SELECT error FROM item_explainer WHERE item_id = ?').get(item) as { error: string };
     expect(row.error).toBe('answer_mismatch');
   });
+
+  it('格式差异默认放行并直接透传 AI 解答答案到画面答案条 (#240)', async () => {
+    const item = seed();
+    insightStub.insight = { answer: '$1.26 \\times 10^5\\ \\text{J}$', solution: '1. 代入公式 $Q = cm\\Delta t$\n\n**答案：$1.26 \\times 10^5\\ \\text{J}$**', uncertain: null, figure: null };
+    await readyInsight(item);
+    const differentFormat = cloneScript(VALID_SCRIPT);
+    differentFormat.answer = '126000 焦耳';
+    explainerStub.fallback = differentFormat;
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const state = explainerState(item) as { state: string; script?: { answer: string } };
+    expect(state.state).toBe('ready');
+    // 画面答案条使用权威的 AI 解答答案，而非脚本重抄的格式。
+    expect(state.script?.answer).toBe('$1.26 \\times 10^5\\ \\text{J}$');
+  });
+
+  it('选择题明确字母矛盾（解答 A、脚本 B）仍拦截 answer_mismatch (#240)', async () => {
+    const item = seed();
+    insightStub.insight = { answer: 'A（$1.26 \\times 10^5\\ \\text{J}$）', solution: '1. 计算得 $1.26 \\times 10^5\\ \\text{J}$\n\n**答案：A**', uncertain: null, figure: null };
+    await readyInsight(item);
+    const conflictingChoice = cloneScript(VALID_SCRIPT);
+    conflictingChoice.answer = 'B';
+    explainerStub.fallback = conflictingChoice;
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const row = getDb().prepare('SELECT status, error FROM item_explainer WHERE item_id = ?').get(item) as { status: string; error: string };
+    expect(row).toEqual({ status: 'failed', error: 'answer_mismatch' });
+  });
 });
 
 describe('讲解视频：指纹变化（需求 8）', () => {

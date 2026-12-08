@@ -421,15 +421,27 @@ function normalizeAnswer(s: string): string {
 }
 /** 「完整词」的边界：前后紧挨着这些字符就不算完整词（12 不算 120 的一部分，1 不算 -1 的一部分，50 不算 50% 的一部分）。 */
 const TOKEN_BOUNDARY = /[0-9a-z.\-+*×÷^()[\]{}±√/%°]/;
-/** 选项写法：「B」「BD」「选 B」「B 选项」「A．果糖……」都取出选项字母；其他写法返回 null。 */
-function optionLetters(normalized: string, allowTail: boolean): string | null {
-  const m = normalized.match(allowTail ? /^([a-h]{1,4})(?:\.|$)/ : /^(?:选)?([a-h]{1,4})(?:选项|项)?$/);
-  return m ? m[1]! : null;
+/**
+ * 从原始答案文本里取出选择题选项字母（小写、已去重）：
+ * - 仅认大写 A–H，避免把小写函数 f(x) / g(x) 当成选项；
+ * - 支持「B」「BD」「A、C」「选 B」「B 选项」「A. 1.26×10⁵J」「A（$1.26 \times 10^5\ \text{J}$）」「A：内容」；
+ * - 括号补充值须到结尾且不能是纯单字母函数参数如 F(x)，拒绝多小问（(1) A (2) B）和代数式（AB = 5、F(x) = x + 1）。
+ */
+export function optionLetters(raw: string): string | null {
+  const t = raw.replace(/\*\*/g, '').trim().replace(/[。.]+$/, '').trim();
+  if (!t || /[（(]\s*[1-9一二三四]\s*[)）]|[①②③④⑤]/.test(t)) return null;
+  const m = t.match(/^(?:选项|选)?\s*\$?([A-H](?:\s*[、,，和与及或]?\s*[A-H])*)\$?\s*(?:选项|项)?(?:\s*(?:[.．:：、]|(?:（([^（）]+)）|\(([^()]+)\))\s*$)|$)/);
+  if (!m) return null;
+  const paren = (m[2] ?? m[3] ?? '').trim();
+  if (paren && /^[a-z]$/i.test(paren)) return null;
+  const letters = [...new Set(m[1]!.match(/[A-H]/g) ?? [])];
+  if (!letters.length || letters.length > 4) return null;
+  return letters.join('').toLowerCase();
 }
 
 /**
  * 脚本答案是否与 AI 解答答案一致。
- * 归一化后相等即一致；解答答案是选项（「B」「BD」「A．选项内容」）时按字母集合比较；
+ * 归一化后相等即一致；解答答案是选项（「B」「BD」「A．选项内容」「A（1.26×10⁵J）」）时按字母集合比较；
  * 否则只有当解答答案把脚本答案作为「完整词」包含（前后字符都不在 TOKEN_BOUNDARY 里），并且解答答案剩下的部分没有数字、没有「或」
  * 才一致：x=-3 只写 -3 可以；x=2或x=-2 只写 x=2、a=2,b=3 只写 a=2 都是不完整的答案（独立审查发现原先判成一致）。
  */
@@ -438,9 +450,9 @@ export function answersMatch(scriptAnswer: string, insightAnswer: string): boole
   const b = normalizeAnswer(insightAnswer);
   if (a === b) return !!a;
   if (!a) return false;
-  const insightOption = optionLetters(b, true);
+  const insightOption = optionLetters(insightAnswer);
   if (insightOption) {
-    const scriptOption = optionLetters(a, false) ?? optionLetters(a, true);
+    const scriptOption = optionLetters(scriptAnswer);
     if (!scriptOption) return false;
     const sa = new Set([...scriptOption]), sb = new Set([...insightOption]);
     return sa.size === sb.size && [...sa].every(ch => sb.has(ch));
