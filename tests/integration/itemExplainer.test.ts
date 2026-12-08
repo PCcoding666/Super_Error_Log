@@ -369,18 +369,25 @@ describe('讲解视频：独立审查发现的问题（#206）', () => {
 
 describe('讲解视频：Codex 审查发现的问题（#208）', () => {
   it('因为「这一小时试得太多」失败的那条，过了一小时就能再生成', async () => {
-    const item = seed();
-    await readyInsight(item);
-    expect(requestExplainer(item).state).toBe('queued');
-    // 排着的时候这道题已经试满 3 次：任务开始时被限，记成不可重试的失败。
-    const insert = getDb().prepare('INSERT INTO item_explainer_attempt (id, item_id, day, created_at) VALUES (?,?,?,?)');
-    for (let i = 0; i < 3; i += 1) insert.run(`exa_${i}`, item, beijingToday(), now());
-    await drainExplainerQueue();
-    expect(explainerState(item)).toMatchObject({ state: 'failed', retryable: false });
-    // 一小时过去（尝试记录挪到两小时前）：恢复成可以生成，点了能排上。
-    getDb().prepare('UPDATE item_explainer_attempt SET created_at = ? WHERE item_id = ?').run(new Date(Date.now() - 2 * 3600 * 1000).toISOString(), item);
-    expect(explainerState(item).state).toBe('none');
-    expect(requestExplainer(item).state).toBe('queued');
+    const mutableConfig = config as { explainerItemHourlyLimit: number };
+    const saved = mutableConfig.explainerItemHourlyLimit;
+    mutableConfig.explainerItemHourlyLimit = 3;
+    try {
+      const item = seed();
+      await readyInsight(item);
+      expect(requestExplainer(item).state).toBe('queued');
+      // 排着的时候这道题已经试满 3 次：任务开始时被限，记成不可重试的失败。
+      const insert = getDb().prepare('INSERT INTO item_explainer_attempt (id, item_id, day, created_at) VALUES (?,?,?,?)');
+      for (let i = 0; i < 3; i += 1) insert.run(`exa_${i}`, item, beijingToday(), now());
+      await drainExplainerQueue();
+      expect(explainerState(item)).toMatchObject({ state: 'failed', retryable: false });
+      // 一小时过去（尝试记录挪到两小时前）：恢复成可以生成，点了能排上。
+      getDb().prepare('UPDATE item_explainer_attempt SET created_at = ? WHERE item_id = ?').run(new Date(Date.now() - 2 * 3600 * 1000).toISOString(), item);
+      expect(explainerState(item).state).toBe('none');
+      expect(requestExplainer(item).state).toBe('queued');
+    } finally {
+      mutableConfig.explainerItemHourlyLimit = saved;
+    }
   });
 
   it('旧任务做完时，不删学生改题后刚排上的新请求', async () => {
