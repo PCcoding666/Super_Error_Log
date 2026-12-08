@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
 import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
+import { config } from '../../src/config.js';
 import { getDb, newId, now } from '../../src/db/connection.js';
 import { drainInsightQueue, insightState, requestInsight, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
 import { drainExplainerQueue, explainerState, requestExplainer, resetExplainerQueueForTest, setTtsRetryDelayForTest, startExplainerQueue } from '../../src/v2/explainerService.js';
@@ -56,15 +57,23 @@ class StubExplainer implements ExplainerProvider {
 }
 const stubTts = async (text: string): Promise<SynthesizedAudio> => ({ mime: 'audio/wav', audio: Buffer.from(`audio-${text}`) });
 
+const DEFAULT_HOURLY_LIMIT = config.explainerItemHourlyLimit;
+const DEFAULT_DAILY_ATTEMPT_LIMIT = config.explainerStudentDailyAttemptLimit;
+const mutableConfig = config as { explainerItemHourlyLimit: number; explainerStudentDailyAttemptLimit: number };
+
 let explainer: StubExplainer;
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-02T02:00:00Z'), toFake: ['Date'] });
+  mutableConfig.explainerItemHourlyLimit = 3;
+  mutableConfig.explainerStudentDailyAttemptLimit = 10;
   setTtsRetryDelayForTest(0);
   startInsightQueue({ busy: () => false, intervalMs: 0, provider: new StubInsight(), backfillDays: 30 });
   explainer = new StubExplainer();
   startExplainerQueue({ busy: () => false, intervalMs: 0, provider: explainer, tts: stubTts });
 });
 afterEach(() => {
+  mutableConfig.explainerItemHourlyLimit = DEFAULT_HOURLY_LIMIT;
+  mutableConfig.explainerStudentDailyAttemptLimit = DEFAULT_DAILY_ATTEMPT_LIMIT;
   resetExplainerQueueForTest();
   resetInsightQueueForTest();
   clearPracticeFixtures();
@@ -172,5 +181,18 @@ describe('尝试次数上限：每个学生每个北京自然日 10 次', () => 
     const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     for (let i = 0; i < 10; i += 1) addAttempt(i % 2 ? item : other, '2026-12-02', old);
     expect(requestExplainer(item).state).toBe('queued');
+  });
+
+  it('测试阶段默认配置为 0（不限制）：超过 3 次/小时与 10 次/天仍正常排队生成 (#253)', async () => {
+    expect(DEFAULT_HOURLY_LIMIT).toBe(0);
+    expect(DEFAULT_DAILY_ATTEMPT_LIMIT).toBe(0);
+    mutableConfig.explainerItemHourlyLimit = DEFAULT_HOURLY_LIMIT;
+    mutableConfig.explainerStudentDailyAttemptLimit = DEFAULT_DAILY_ATTEMPT_LIMIT;
+    const item = seed();
+    await readyInsight(item);
+    for (let i = 0; i < 12; i += 1) addAttempt(item);
+    expect(requestExplainer(item).state).toBe('queued');
+    await drainExplainerQueue();
+    expect(explainerState(item).state).toBe('ready');
   });
 });

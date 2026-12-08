@@ -37,9 +37,7 @@ const MAX_SECONDS = 180;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
 const UNCERTAIN_MESSAGE = 'AI 解答里有拿不准的地方，先不做讲解视频。';
-/** 尝试次数上限（与「每天 5 条就绪」分开）：每题每小时 3 次、每个学生每个北京自然日 10 次；自动重试同样受限。 */
-const ITEM_ATTEMPT_HOURLY_LIMIT = 3;
-const STUDENT_ATTEMPT_DAILY_LIMIT = 10;
+/** 尝试次数上限由配置控制（0 = 不限制，测试阶段默认关闭）；开启时自动重试同样受限。 */
 const ITEM_HOURLY_MESSAGE = '这道题这一小时试得太多了，过一会儿再试。';
 const STUDENT_DAILY_MESSAGE = '今天生成得太多了，明天再来。';
 const LOW_BADGE_WARNING = '识别出的题目文字可能有错，讲解以照片为准。';
@@ -67,15 +65,22 @@ function beijingDay(at: number = Date.now()): string {
   return new Date(at + 8 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-/** 现在还能不能开始一次尝试：每题最近一小时 ≥ 3 次、或本学生今天（北京日）≥ 10 次就拒绝。 */
+/** 现在还能不能开始一次尝试：配置 > 0 时，每题最近一小时或本学生今天（北京日）达到上限即拒绝；配置为 0 则不限制。 */
 function attemptCap(itemId: string): 'item_rate_limited' | 'day_rate_limited' | null {
+  const hourlyLimit = config.explainerItemHourlyLimit;
+  const dailyLimit = config.explainerStudentDailyAttemptLimit;
+  if (hourlyLimit <= 0 && dailyLimit <= 0) return null;
   const db = getDb();
-  const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
-  const hourly = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number }).n;
-  if (hourly >= ITEM_ATTEMPT_HOURLY_LIMIT) return 'item_rate_limited';
-  const daily = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt a JOIN error_item i ON i.id = a.item_id WHERE i.student_id = ? AND a.day = ?')
-    .get(ensureStudentProfile().id, beijingDay()) as { n: number }).n;
-  if (daily >= STUDENT_ATTEMPT_DAILY_LIMIT) return 'day_rate_limited';
+  if (hourlyLimit > 0) {
+    const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const hourly = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number }).n;
+    if (hourly >= hourlyLimit) return 'item_rate_limited';
+  }
+  if (dailyLimit > 0) {
+    const daily = (db.prepare('SELECT COUNT(*) AS n FROM item_explainer_attempt a JOIN error_item i ON i.id = a.item_id WHERE i.student_id = ? AND a.day = ?')
+      .get(ensureStudentProfile().id, beijingDay()) as { n: number }).n;
+    if (daily >= dailyLimit) return 'day_rate_limited';
+  }
   return null;
 }
 

@@ -41,6 +41,9 @@ export const config = {
   ttsRate,
   /** 每个学生每个北京自然日最多生成几条讲解视频（失败不计）。 */
   explainerDailyLimit: nonNegativeInt(process.env.SEL_EXPLAINER_DAILY_LIMIT, 5),
+  /** 讲解视频尝试次数上限（0 = 不限制，测试阶段默认关闭；正式开放时可通过环境变量启用）：每题每小时、每个学生每天。 */
+  explainerItemHourlyLimit: nonNegativeInt(process.env.SEL_EXPLAINER_ITEM_HOURLY_LIMIT, 0),
+  explainerStudentDailyAttemptLimit: nonNegativeInt(process.env.SEL_EXPLAINER_STUDENT_DAILY_ATTEMPT_LIMIT, 0),
   aiTimeoutMs: Number(process.env.SEL_AI_TIMEOUT_MS ?? 90000),
   /** 详情页解答的后台预生成：只自动处理最近多少天录入的题（0 = 只处理学生打开过的题）；队列多久看一次。 */
   insightBackfillDays: nonNegativeInt(process.env.SEL_INSIGHT_BACKFILL_DAYS, 30),
