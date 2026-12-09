@@ -2,7 +2,7 @@ import {
   IonActionSheet, IonButton, IonButtons, IonCheckbox, IonContent, IonFab, IonFabButton, IonHeader, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding,
   IonLabel, IonList, IonPage, IonPopover, IonSearchbar, IonSkeletonText, IonTitle, IonToast, IonToolbar, useIonViewWillEnter,
 } from '@ionic/react';
-import { cameraOutline, checkmark, checkmarkCircleOutline, chevronDown, gridOutline, listOutline, optionsOutline, searchOutline, settingsOutline, trashOutline } from 'ionicons/icons';
+import { cameraOutline, checkmark, checkmarkCircleOutline, chevronDown, closeCircle, gridOutline, listOutline, optionsOutline, searchOutline, settingsOutline, trashOutline } from 'ionicons/icons';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { NotebookItem, NotebookResponse } from '../../../src/web/apiTypes';
@@ -159,6 +159,12 @@ export function HomePage(): ReactNode {
   // 第一份数据还没回来（也没出错）：先画骨架，别让标题和列表空着。之后的刷新保留旧数据，不再闪骨架。
   const first = !data && !error;
   const subtitle = data ? `${data.grade} · ${data.total} 道错题${data.shown !== data.total ? ` · 显示 ${data.shown} 道` : ''}` : '';
+  const activeFilters = [
+    query.grade ? { key: 'grade', label: `学段：${query.grade}`, clear: () => patch({ grade: '' }) } : null,
+    query.chapter ? { key: 'chapter', label: `章节：${query.chapter}`, clear: () => patch({ chapter: '' }) } : null,
+    query.tag ? { key: 'tag', label: `知识点：${query.tag}`, clear: () => patch({ tag: '' }) } : null,
+    query.q ? { key: 'search', label: `搜索：${query.q}`, clear: () => { setSearchOpen(false); patch({ q: '' }); } } : null,
+  ].filter((chip): chip is { key: string; label: string; clear: () => void } => chip !== null);
   const renderRow = (item: NotebookItem): ReactNode => {
     // 摘要不用 <p>：iOS 模式下 ion-label 自带的 p 样式会盖掉两行截断，露出第三行的半截。
     const body = <IonLabel className="ion-text-wrap">
@@ -220,6 +226,16 @@ export function HomePage(): ReactNode {
           {first ? <IonSkeletonText animated className="sk-title" aria-hidden="true" /> : <><span>{data?.subject ?? ' '}</span><IonIcon icon={chevronDown} /></>}
         </button>
         <p className="home-subtitle" role="status" aria-busy={first}>{first ? <IonSkeletonText animated className="sk-subtitle" aria-hidden="true" /> : subtitle}</p>
+        {activeFilters.length ? <div className="active-filters" role="group" aria-label="当前筛选">
+          {activeFilters.map(chip => (
+            <button key={chip.key} type="button" className="active-filter-chip" onClick={chip.clear} data-testid={`clear-${chip.key}-filter`} aria-label={`清除${chip.label}`}>
+              <span className="active-filter-pill">
+                <span className="active-filter-label">{chip.label}</span>
+                <IonIcon icon={closeCircle} aria-hidden="true" />
+              </span>
+            </button>
+          ))}
+        </div> : null}
       </> : null}
       {searchOpen || query.q ? <IonSearchbar value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
         onIonInput={event => patch({ q: String(event.detail.value ?? '') })} onIonCancel={() => { setSearchOpen(false); patch({ q: '' }); }} className="home-search" /> : null}
@@ -234,7 +250,7 @@ export function HomePage(): ReactNode {
         <IonIcon icon={cameraOutline} />
         <b>{data.total ? '没有符合筛选的题' : '拍一张你的错题照片'}</b>
         <p>{data.total ? '换个章节或状态试试。' : 'AI 会找出错题，放进这里。'}</p>
-        {data.total ? <IonButton fill="clear" onClick={() => patch({ chapter: '', tag: '', q: '' })}>清除筛选</IonButton> : capture.pages.length ? null : <div className="empty-actions">
+        {data.total ? <IonButton fill="clear" onClick={() => { setSearchOpen(false); patch({ grade: '', chapter: '', tag: '', q: '' }); }}>清除筛选</IonButton> : capture.pages.length ? null : <div className="empty-actions">
           <CaptureEntry className="pick-button pick-solid" testId="capture-add" inputId="home-capture-input">新增</CaptureEntry>
         </div>}
       </div> : null}
@@ -242,7 +258,7 @@ export function HomePage(): ReactNode {
         <h2 className="group-label">{group.title}</h2>
         {view === 'grid'
           ? <div className="notebook-grid">{group.items.map(item => renderCard(item, group.key))}</div>
-          : <IonList lines="full" className="notebook-list">{group.items.map(renderRow)}</IonList>}
+          : <IonList inset lines="inset" className="notebook-list">{group.items.map(renderRow)}</IonList>}
       </section>)}
       <div className={capture.pages.length ? 'bottom-space tall' : 'bottom-space'} />
       {!selecting ? <>
