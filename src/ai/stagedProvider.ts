@@ -181,7 +181,10 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
     const e = validateLearningContext(request.context);
     const material = {
-      questionNumber: e.questionNumber, subject: e.subject, questionText: e.questionText, insight: request.insight,
+      questionNumber: e.questionNumber, subject: e.subject,
+      ...(e.chapter ? { chapter: e.chapter } : {}),
+      ...(e.knowledgeTags.length ? { knowledgeTags: e.knowledgeTags } : {}),
+      questionText: e.questionText, insight: request.insight,
       ...(request.fixErrors?.length ? { fixErrors: request.fixErrors } : {}),
     };
     let userText = JSON.stringify(material);

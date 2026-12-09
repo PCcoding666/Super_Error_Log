@@ -143,7 +143,7 @@ describe('validateExplainerScript：scenes 结构 / 顺序', () => {
   it('只有原题、没有讲解场景报错', () => {
     const s = base();
     s.scenes = [s.scenes[0]!, { type: 'question', from: 's1', stem: '又一题' }];
-    expectInvalid(s, '至少要有一个 steps 或 options');
+    expectInvalid(s, '至少要有一个 steps、diagram 或 options');
   });
   it('一个 steps 场景超过 6 行报错', () => {
     const s = base();
@@ -408,5 +408,88 @@ describe('normalizeExplainerScript：公式里的中文', () => {
     expect(n.scenes[2]!.rows![0]!.tex).toBe('\\text{第1轮后} = 1 + x');
     expect(n.scenes[2]!.rows![1]!.tex).toBe('\\frac{\\text{路程}}{\\text{时间}}=2');
     expect(validateExplainerScript(n).ok).toBe(true);
+  });
+});
+
+describe('diagram 示意图场景校验 (#261)', () => {
+  it('合法的抛物线 diagram 场景（含曲线、虚线对称轴、交点、标注和下方公式行）通过校验', () => {
+    const s = base();
+    s.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      title: '画出抛物线示意图',
+      diagram: {
+        xRange: [-7, 3],
+        yRange: [-10, 6],
+        showAxes: true,
+        curves: [{ kind: 'quadratic', a: 1, b: 4, c: -5, color: 'blue', label: 'y = x²+2mx-(5/4)m²', at: { line: 's1' } }],
+        segments: [
+          { from: [-2, -10], to: [-2, 6], style: 'dashed', color: 'orange', label: 'x = -m', at: { line: 's2' } },
+          { from: [-5, 0], to: [1, 0], style: 'arrow', color: 'red', label: 'AB = 6', at: { line: 's3' } },
+        ],
+        points: [
+          { x: -5, y: 0, label: 'A', color: 'red', at: { line: 's2' } },
+          { x: 1, y: 0, label: 'B', color: 'red', at: { line: 's2' } },
+        ],
+        labels: [{ x: -2, y: -9, text: '顶点', color: 'ink', at: { line: 's4' } }],
+      },
+      rows: [{ tex: '\\Delta = 9m^2 > 0', at: { line: 's4' } }],
+    };
+    const res = validateExplainerScript(normalizeExplainerScript(s));
+    expect(res.ok).toBe(true);
+  });
+
+  it('xRange 非递增、缺图元、或图元 at 越出本场景范围时判失败', () => {
+    const s1 = base();
+    s1.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      diagram: { xRange: [5, -5], yRange: [-5, 5], showAxes: true, curves: [], segments: [], points: [], labels: [] },
+    };
+    expectInvalid(s1, 'xRange');
+    expectInvalid(s1, '至少要有一个图元');
+
+    const s2 = base();
+    s2.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      diagram: {
+        xRange: [-5, 5], yRange: [-5, 5], showAxes: true,
+        curves: [{ kind: 'quadratic', a: 1, b: 0, c: 0, at: { line: 's8' } }],
+        segments: [], points: [], labels: [],
+      },
+    };
+    expectInvalid(s2, '不在本场景范围内');
+
+    const s3 = base();
+    s3.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      diagram: {
+        xRange: [-5, 5], yRange: [-5, 5], showAxes: true,
+        curves: [{ kind: 'quadratic', a: 1, b: 0, c: 0, label: 'y = $x^2$' }],
+        segments: [], points: [], labels: [],
+      },
+    };
+    expectInvalid(s3, '不能包含 $ 或 **');
+  });
+});
+
+describe('summary 套路与知识点总结场景校验 (#261)', () => {
+  it('合法 summary 场景通过校验，缺失 patterns/knowledge 或 at 越界判失败', () => {
+    const s = base();
+    s.scenes.push({
+      type: 'summary',
+      from: 's8',
+      title: '套路与知识点总结',
+      patterns: [{ trigger: '求两两握手次数', action: '用组合公式 $n(n-1)/2$ 列方程', at: { line: 's8' } }],
+      knowledge: [{ chapter: '第二十一章 一元二次方程', point: '实际问题与一元二次方程', role: '由总次数建立一元二次方程', at: { line: 's8' } }],
+    });
+    expect(validateExplainerScript(normalizeExplainerScript(s)).ok).toBe(true);
+
+    const bad = base();
+    bad.scenes.push({ type: 'summary', from: 's8', patterns: [], knowledge: [] });
+    expectInvalid(bad, 'patterns 必须为 1–3 条');
+    expectInvalid(bad, 'knowledge 必须为 1–3 条');
   });
 });
