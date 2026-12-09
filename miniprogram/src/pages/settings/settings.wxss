@@ -1,0 +1,21 @@
+.settings-page {
+  min-height: 100vh;
+  padding-bottom: 80rpx;
+}
+
+.settings-title {
+  padding: 28rpx 40rpx 10rpx;
+  font-size: 56rpx;
+  font-weight: 700;
+}
+
+.bind-action {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.version-label {
+  text-align: center;
+  margin-top: 48rpx;
+  padding: 16rpx;
+}

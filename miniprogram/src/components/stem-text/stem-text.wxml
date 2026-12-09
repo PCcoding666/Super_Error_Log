@@ -1,0 +1,15 @@
+<view class="stem-root">
+  <block wx:for="{{blocks}}" wx:key="index">
+    <text wx:if="{{item.kind === 'text'}}" class="stem-para" user-select>{{item.text}}</text>
+    <scroll-view wx:elif="{{item.kind === 'table'}}" scroll-x class="stem-table-wrap">
+      <view class="stem-table">
+        <view class="stem-tr stem-thead">
+          <view wx:for="{{item.head}}" wx:for-item="cell" wx:key="index" class="stem-th">{{cell}}</view>
+        </view>
+        <view wx:for="{{item.rows}}" wx:for-item="row" wx:key="index" class="stem-tr">
+          <view wx:for="{{row}}" wx:for-item="cell" wx:key="index" class="stem-td">{{cell}}</view>
+        </view>
+      </view>
+    </scroll-view>
+  </block>
+</view>

@@ -1,0 +1,254 @@
+<stage-gate wx:if="{{stageRequired}}" bindchosen="onStageChosen" />
+
+<view wx:else class="intake-page">
+  <view class="intake-head">
+    <view class="intake-title">录入错题</view>
+    <view class="intake-status muted">{{statusText}}</view>
+
+    <view class="day-bar">
+      <view class="day-pill {{!filterDate ? 'on' : ''}}" bindtap="onSetAllDays">全部</view>
+      <view class="day-pill {{filterDate === todayDate ? 'on' : ''}}" bindtap="onSetToday">今天</view>
+      <picker mode="date" value="{{filterDate || todayDate}}" bindchange="onPickDate">
+        <view class="day-pill {{filterDate && filterDate !== todayDate ? 'on' : ''}}">
+          {{filterDate && filterDate !== todayDate ? filterDate : '按日期筛选'}}
+        </view>
+      </picker>
+    </view>
+  </view>
+
+  <problem-card
+    wx:if="{{errorMsg}}"
+    message="{{errorMsg}}"
+    requestId="{{errorRid}}"
+    bindretry="onReload"
+  />
+
+  <!-- 正在上传的本地照片队列 -->
+  <view wx:if="{{pendingUploads.length}}" class="card-group upload-list">
+    <view wx:for="{{pendingUploads}}" wx:key="key" class="row-item upload-row">
+      <image src="{{item.previewPath}}" mode="aspectFill" class="upload-thumb" />
+      <view class="upload-info">
+        <view class="upload-name">{{item.name}}</view>
+        <view class="small {{item.state === 'failed' ? 'tone-red' : 'muted'}}">{{item.message}}</view>
+      </view>
+      <button
+        wx:if="{{item.state === 'failed' && item.retryable}}"
+        class="ghost-btn upload-retry"
+        data-key="{{item.key}}"
+        bindtap="onRetryUpload"
+      >重试</button>
+    </view>
+  </view>
+
+  <!-- 跨页组合题目（试卷 + 答题卡） -->
+  <block wx:for="{{groups}}" wx:key="id">
+    <view class="card-group photo-card">
+      <view class="photo-head">
+        <view class="photo-title">{{item.title}}</view>
+        <view class="small muted">{{item.status}}</view>
+      </view>
+
+      <scroll-view wx:if="{{item.thumbs.length}}" scroll-x class="group-thumbs">
+        <view class="group-thumbs-row">
+          <image
+            wx:for="{{item.thumbs}}"
+            wx:for-item="th"
+            wx:key="src"
+            src="{{mediaMap[th.src] || ''}}"
+            mode="aspectFill"
+            class="group-thumb"
+          />
+        </view>
+      </scroll-view>
+
+      <!-- 已入库题目 -->
+      <view wx:for="{{item.questions}}" wx:for-item="q" wx:key="id" class="q-row">
+        <view class="q-main" data-id="{{q.id}}" bindtap="onOpenQuestion">
+          <view class="q-badge">已加入</view>
+          <view class="q-text">
+            <view class="q-label">{{q.label || q.chapter}}</view>
+            <view class="small muted q-excerpt">{{q.excerpt || '点击查看详情'}}</view>
+          </view>
+        </view>
+        <text class="q-del" data-id="{{q.id}}" bindtap="onDeleteQuestion">移除</text>
+      </view>
+
+      <!-- 候选题 -->
+      <view wx:for="{{item.candidates}}" wx:for-item="c" wx:key="id" class="c-row">
+        <view
+          class="c-check {{pickedMap[c.pickKey] ? 'on' : ''}} {{c.submitted ? 'locked' : ''}}"
+          data-photoid="{{c.photoId || ''}}"
+          data-cid="{{c.id}}"
+          data-submitted="{{c.submitted ? '1' : ''}}"
+          bindtap="onTogglePick"
+        >{{pickedMap[c.pickKey] ? '✓' : (c.submitted ? '…' : '')}}</view>
+        <view
+          class="c-body"
+          data-photoid="{{c.photoId || ''}}"
+          data-cid="{{c.id}}"
+          data-label="{{c.label}}"
+          data-crop="{{c.crop || ''}}"
+          bindtap="onOpenCandidate"
+        >
+          <view class="c-top">
+            <text class="c-label">{{c.label}}</text>
+            <text wx:if="{{c.verdict === 'wrong'}}" class="tag-wrong">错题</text>
+            <text wx:elif="{{c.verdict === 'partial'}}" class="tag-partial">部分对</text>
+            <text wx:elif="{{c.verdict === 'right'}}" class="tag-right">做对了</text>
+            <text wx:if="{{c.processLabel}}" class="small muted">{{c.processLabel}}</text>
+          </view>
+          <view class="small muted c-excerpt">{{c.excerpt || '点击预览题目详情'}}</view>
+        </view>
+        <text
+          wx:if="{{!c.submitted}}"
+          class="q-del"
+          data-photoid="{{c.photoId || ''}}"
+          data-cid="{{c.id}}"
+          bindtap="onDismissCandidate"
+        >删</text>
+      </view>
+    </view>
+  </block>
+
+  <!-- 逐张照片卡片 -->
+  <block wx:for="{{visiblePhotos}}" wx:key="id">
+    <view class="card-group photo-card">
+      <view class="photo-head" data-full="{{item.full}}" bindtap="onPreviewFull">
+        <image
+          wx:if="{{mediaMap[item.thumb]}}"
+          src="{{mediaMap[item.thumb]}}"
+          mode="aspectFill"
+          class="photo-thumb"
+        />
+        <view wx:else class="photo-thumb photo-thumb-ph"></view>
+        <view class="photo-meta">
+          <view class="photo-title">第 {{item.displayNumber}} 张 · {{item.timeText}}</view>
+          <view class="small {{item.state === 'failed' ? 'tone-red' : 'muted'}}">{{item.statusText}}</view>
+        </view>
+        <button
+          wx:if="{{item.state === 'failed' && item.failure && item.failure.retryable}}"
+          class="ghost-btn photo-retry"
+          data-id="{{item.id}}"
+          catchtap="onRetryServerPhoto"
+        >重试</button>
+      </view>
+
+      <!-- 已入库 -->
+      <view wx:for="{{item.questions}}" wx:for-item="q" wx:key="id" class="q-row">
+        <view class="q-main" data-id="{{q.id}}" bindtap="onOpenQuestion">
+          <view class="q-badge">已加入</view>
+          <view class="q-text">
+            <view class="q-label">{{q.label || q.chapter}}</view>
+            <view class="small muted q-excerpt">{{q.excerpt || '点击查看详情'}}</view>
+          </view>
+        </view>
+        <text class="q-del" data-id="{{q.id}}" bindtap="onDeleteQuestion">移除</text>
+      </view>
+
+      <!-- 错题分组标题 -->
+      <view wx:if="{{item.showGroups && item.wrongRows.length}}" class="verdict-title">识别为错题</view>
+      <view wx:for="{{item.wrongRows}}" wx:for-item="row" wx:key="id" class="c-row">
+        <view
+          class="c-check {{pickedMap[row.pickKey] ? 'on' : ''}} {{row.candidate.submitted ? 'locked' : ''}}"
+          data-photoid="{{item.id}}"
+          data-cid="{{row.candidate.id}}"
+          data-submitted="{{row.candidate.submitted ? '1' : ''}}"
+          bindtap="onTogglePick"
+        >{{pickedMap[row.pickKey] ? '✓' : (row.candidate.submitted ? '…' : '')}}</view>
+        <view
+          class="c-body"
+          data-photoid="{{item.id}}"
+          data-cid="{{row.candidate.id}}"
+          data-label="{{row.candidate.label}}"
+          data-crop="{{row.candidate.crop || ''}}"
+          data-source="{{item.full}}"
+          bindtap="onOpenCandidate"
+        >
+          <view class="c-top">
+            <text class="c-label">{{row.candidate.label}}</text>
+            <text wx:if="{{row.verdict === 'wrong'}}" class="tag-wrong">错题</text>
+            <text wx:elif="{{row.verdict === 'partial'}}" class="tag-partial">部分对</text>
+            <text wx:if="{{row.processLabel}}" class="small muted">{{row.processLabel}}</text>
+          </view>
+          <view class="small muted c-excerpt">{{row.candidate.excerpt || '点击预览题目详情'}}</view>
+        </view>
+        <text
+          wx:if="{{!row.candidate.submitted}}"
+          class="q-del"
+          data-photoid="{{item.id}}"
+          data-cid="{{row.candidate.id}}"
+          bindtap="onDismissCandidate"
+        >删</text>
+      </view>
+
+      <!-- 其他题分组 -->
+      <view wx:if="{{item.showGroups && item.otherRows.length}}" class="verdict-title muted">{{item.otherTitle}}</view>
+      <view wx:for="{{item.otherRows}}" wx:for-item="row" wx:key="id" class="c-row">
+        <view
+          class="c-check {{pickedMap[row.pickKey] ? 'on' : ''}} {{row.candidate.submitted ? 'locked' : ''}}"
+          data-photoid="{{item.id}}"
+          data-cid="{{row.candidate.id}}"
+          data-submitted="{{row.candidate.submitted ? '1' : ''}}"
+          bindtap="onTogglePick"
+        >{{pickedMap[row.pickKey] ? '✓' : (row.candidate.submitted ? '…' : '')}}</view>
+        <view
+          class="c-body"
+          data-photoid="{{item.id}}"
+          data-cid="{{row.candidate.id}}"
+          data-label="{{row.candidate.label}}"
+          data-crop="{{row.candidate.crop || ''}}"
+          data-source="{{item.full}}"
+          bindtap="onOpenCandidate"
+        >
+          <view class="c-top">
+            <text class="c-label">{{row.candidate.label}}</text>
+            <text wx:if="{{row.verdict === 'right'}}" class="tag-right">做对了</text>
+            <text wx:if="{{row.processLabel}}" class="small muted">{{row.processLabel}}</text>
+          </view>
+          <view class="small muted c-excerpt">{{row.candidate.excerpt || '点击预览题目详情'}}</view>
+        </view>
+        <text
+          wx:if="{{!row.candidate.submitted}}"
+          class="q-del"
+          data-photoid="{{item.id}}"
+          data-cid="{{row.candidate.id}}"
+          bindtap="onDismissCandidate"
+        >删</text>
+      </view>
+    </view>
+  </block>
+
+  <view wx:if="{{earlierCount > 0 && !showEarlier}}" class="earlier-wrap">
+    <button class="ghost-btn earlier-btn" bindtap="onExpandEarlier">展开更早的 {{earlierCount}} 张</button>
+  </view>
+
+  <view wx:if="{{hasMore}}" class="earlier-wrap">
+    <button class="ghost-btn earlier-btn" bindtap="onLoadMore">加载更多</button>
+  </view>
+
+  <view class="bottom-space tall"></view>
+
+  <!-- 底部提交栏 -->
+  <view class="finish-bar">
+    <button
+      class="primary-btn finish-btn"
+      disabled="{{finishing}}"
+      bindtap="onFinish"
+    >{{finishing ? '正在提交…' : finishLabel}}</button>
+  </view>
+
+  <capture-dock onIntakePage="{{true}}" showFab="{{true}}" binduploaded="onReload" />
+
+  <candidate-detail
+    visible="{{detailVisible}}"
+    title="{{detailTitle}}"
+    loading="{{detailLoading}}"
+    error="{{detailError}}"
+    detail="{{detailData}}"
+    fallbackCrop="{{detailCrop}}"
+    addable="{{true}}"
+    selected="{{detailSelected}}"
+    bindclose="onCloseDetail"
+    bindtoggle="onToggleDetailPick"
+  />
+</view>

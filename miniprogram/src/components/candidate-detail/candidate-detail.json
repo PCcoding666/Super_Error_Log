@@ -1,0 +1,6 @@
+{
+  "component": true,
+  "usingComponents": {
+    "stem-text": "../stem-text/stem-text"
+  }
+}

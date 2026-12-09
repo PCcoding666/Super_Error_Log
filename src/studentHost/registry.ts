@@ -295,6 +295,7 @@ export class StudentRegistry {
     this.migrateRegistration();
     this.migrateAccountsAndPrivacy();
     this.migrateRecovery();
+    this.migrateWechatBindings();
     fs.chmodSync(path.join(this.hostDir, 'registry.db'), 0o600);
   }
 
@@ -710,6 +711,117 @@ export class StudentRegistry {
     }
   }
 
+  /**
+   * 增量迁移（2026-12-10）：微信小程序 openid 绑定表。只存 sha256(openid)，不落明文。
+   */
+  private migrateWechatBindings(): void {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS wechat_bindings (
+          openid_hash TEXT PRIMARY KEY,
+          student_id TEXT NOT NULL REFERENCES students(id),
+          bound_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_wechat_bindings_student ON wechat_bindings(student_id);
+      `);
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+  }
+
+  /**
+   * 微信 openid 一键登录：未绑定返回 null；已停用账号抛出 invalid_code。
+   * 在 BEGIN IMMEDIATE 中签发标准 30 天会话（与邀请码登录共用 sessions 表）。
+   */
+  loginByWechatOpenid(openid: string): RedeemedSession | null {
+    if (typeof openid !== 'string' || !openid.trim()) return null;
+    const openidHash = sha256(openid.trim());
+    const now = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const binding = this.db.prepare('SELECT student_id FROM wechat_bindings WHERE openid_hash = ?').get(openidHash) as { student_id: string } | undefined;
+      if (!binding) {
+        this.db.exec('COMMIT');
+        return null;
+      }
+      if (this.isDisabled(binding.student_id)) {
+        throw new RegistryError('invalid_code', '账号已停用，请联系老师。');
+      }
+      const token = crypto.randomBytes(32).toString('base64url');
+      const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+      this.db.prepare('INSERT INTO sessions (token_hash, student_id, created_at, expires_at, revoked, invitation_hash, code_box) VALUES (?, ?, ?, ?, 0, NULL, NULL)')
+        .run(sha256(token), binding.student_id, now.toISOString(), expiresAt.toISOString());
+      this.db.prepare('UPDATE students SET last_seen_at = ? WHERE id = ?').run(now.toISOString(), binding.student_id);
+      this.db.exec('COMMIT');
+      return { studentId: binding.student_id, sessionToken: token, expiresAt };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /**
+   * 微信 openid 绑定邀请码并签发会话：同一事务内完成验码、写绑定、发会话。
+   */
+  bindWechatWithInvitation(openid: string, input: string): RedeemedSession {
+    if (typeof openid !== 'string' || !openid.trim()) {
+      throw new RegistryError('invalid_code', '微信授权无效，请重试。');
+    }
+    const normalized = normalizeInviteCode(input);
+    if (normalized === null) throw new RegistryError('invalid_code', '邀请码不正确或已经失效。');
+    const openidHash = sha256(openid.trim());
+    const codeHash = sha256(normalized);
+    const now = this.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      type InvitationRow = { student_id: string; expires_at: string; redeemed_at: string | null; reusable: number };
+      const invitation = this.db.prepare('SELECT student_id, expires_at, redeemed_at, reusable FROM invitations WHERE code_hash = ?').get(codeHash) as InvitationRow | undefined;
+      if (!invitation || (invitation.reusable === 0 && invitation.redeemed_at !== null) || now.getTime() >= Date.parse(invitation.expires_at)
+        || this.isDisabled(invitation.student_id)) {
+        throw new RegistryError('invalid_code', '邀请码不正确或已经失效。');
+      }
+      const claimed = this.db.prepare('UPDATE invitations SET redeemed_at = COALESCE(redeemed_at, ?) WHERE code_hash = ? AND (reusable = 1 OR redeemed_at IS NULL)')
+        .run(now.toISOString(), codeHash);
+      if (Number(claimed.changes) !== 1) throw new RegistryError('invalid_code', '邀请码不正确或已经失效。');
+      const token = crypto.randomBytes(32).toString('base64url');
+      const expiresAt = new Date(now.getTime() + SESSION_TTL_MS);
+      const box = invitation.reusable === 1 ? sealCode(token, normalized) : null;
+      this.db.prepare('INSERT INTO sessions (token_hash, student_id, created_at, expires_at, revoked, invitation_hash, code_box) VALUES (?, ?, ?, ?, 0, ?, ?)')
+        .run(sha256(token), invitation.student_id, now.toISOString(), expiresAt.toISOString(), codeHash, box);
+      this.db.prepare(`
+        INSERT INTO wechat_bindings (openid_hash, student_id, bound_at) VALUES (?, ?, ?)
+        ON CONFLICT(openid_hash) DO UPDATE SET student_id = excluded.student_id, bound_at = excluded.bound_at
+      `).run(openidHash, invitation.student_id, now.toISOString());
+      this.db.prepare('UPDATE students SET last_seen_at = ? WHERE id = ?').run(now.toISOString(), invitation.student_id);
+      this.db.exec('COMMIT');
+      return { studentId: invitation.student_id, sessionToken: token, expiresAt };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  /** 已登录账号在设置页补充绑定当前微信。 */
+  bindWechatToStudent(studentId: string, openid: string): void {
+    if (!this.studentExists(studentId) || this.isDisabled(studentId)) {
+      throw new RegistryError('student_not_found', '账号不可用。');
+    }
+    const openidHash = sha256(openid.trim());
+    this.db.prepare(`
+      INSERT INTO wechat_bindings (openid_hash, student_id, bound_at) VALUES (?, ?, ?)
+      ON CONFLICT(openid_hash) DO UPDATE SET student_id = excluded.student_id, bound_at = excluded.bound_at
+    `).run(openidHash, studentId, this.now().toISOString());
+  }
+
+  hasWechatBinding(studentId: string): boolean {
+    return this.db.prepare('SELECT 1 FROM wechat_bindings WHERE student_id = ? LIMIT 1').get(studentId) !== undefined;
+  }
+
+  unbindWechat(studentId: string): number {
+    const result = this.db.prepare('DELETE FROM wechat_bindings WHERE student_id = ?').run(studentId);
+    return Number(result.changes);
+  }
+
   /** 会话令牌 → 学生；过期/撤销/不存在一律 null（网关按未登录处理）。 */
   authenticate(sessionToken: string): { studentId: string } | null {
     if (typeof sessionToken !== 'string' || sessionToken.length === 0 || sessionToken.length > 512) return null;
@@ -892,6 +1004,7 @@ export class StudentRegistry {
         throw new RegistryError('student_active', `这个学生的进程还在运行（${pid > 0 ? `pid ${pid}` : `${WORKER_PID_FILE} 无法识别`}），现在删除会和它抢文件。`
           + '请等它空闲退出（缺省约 12 分钟；有识别任务时会更久），或停止服务（systemctl stop super-error-log）后再删。');
       }
+      this.db.prepare('DELETE FROM wechat_bindings WHERE student_id = ?').run(studentId);
       this.db.prepare('DELETE FROM sessions WHERE student_id = ?').run(studentId);
       this.db.prepare('DELETE FROM invitations WHERE student_id = ?').run(studentId);
       this.db.prepare('DELETE FROM student_registration WHERE student_id = ?').run(studentId);

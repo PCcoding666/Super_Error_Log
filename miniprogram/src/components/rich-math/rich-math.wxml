@@ -1,0 +1,57 @@
+<view class="rm-root {{inline ? 'rm-inline' : ''}}">
+  <block wx:for="{{blocks}}" wx:key="index">
+    <view wx:if="{{item.kind === 'heading'}}" class="rm-heading rm-h{{item.level}}">
+      <block wx:for="{{item.spans}}" wx:for-item="sp" wx:key="index">
+        <text class="rm-span {{sp.kind}}" user-select>{{sp.text}}</text>
+      </block>
+    </view>
+
+    <view wx:elif="{{item.kind === 'paragraph'}}" class="rm-p">
+      <block wx:for="{{item.spans}}" wx:for-item="sp" wx:key="index">
+        <text class="rm-span {{sp.kind}}" user-select>{{sp.text}}</text>
+      </block>
+    </view>
+
+    <view wx:elif="{{item.kind === 'list_item'}}" class="rm-li">
+      <text class="rm-bullet">{{item.bullet}}</text>
+      <view class="rm-li-body">
+        <block wx:for="{{item.spans}}" wx:for-item="sp" wx:key="index">
+          <text class="rm-span {{sp.kind}}" user-select>{{sp.text}}</text>
+        </block>
+      </view>
+    </view>
+
+    <view wx:elif="{{item.kind === 'blockquote'}}" class="rm-quote">
+      <block wx:for="{{item.spans}}" wx:for-item="sp" wx:key="index">
+        <text class="rm-span {{sp.kind}}" user-select>{{sp.text}}</text>
+      </block>
+    </view>
+
+    <view wx:elif="{{item.kind === 'math_block'}}" class="rm-math-block">
+      <text user-select>{{item.text}}</text>
+    </view>
+
+    <view wx:elif="{{item.kind === 'code'}}" class="rm-code-block">
+      <text user-select>{{item.text}}</text>
+    </view>
+
+    <scroll-view wx:elif="{{item.kind === 'table'}}" scroll-x class="rm-table-wrap">
+      <view class="rm-table">
+        <view class="rm-tr rm-thead">
+          <view wx:for="{{item.head}}" wx:for-item="cell" wx:key="index" class="rm-th">
+            <block wx:for="{{cell}}" wx:for-item="sp" wx:key="index">
+              <text class="rm-span {{sp.kind}}">{{sp.text}}</text>
+            </block>
+          </view>
+        </view>
+        <view wx:for="{{item.rows}}" wx:for-item="row" wx:key="index" class="rm-tr">
+          <view wx:for="{{row}}" wx:for-item="cell" wx:key="index" class="rm-td">
+            <block wx:for="{{cell}}" wx:for-item="sp" wx:key="index">
+              <text class="rm-span {{sp.kind}}">{{sp.text}}</text>
+            </block>
+          </view>
+        </view>
+      </view>
+    </scroll-view>
+  </block>
+</view>
