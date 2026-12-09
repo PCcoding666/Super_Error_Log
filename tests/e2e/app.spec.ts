@@ -350,6 +350,12 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   const solid = figure.locator('#s');
   const face = figure.locator('#s polygon').first();
   const hint = figure.locator('.hint').first();
+  const viewport = page.viewportSize()!;
+  // Ionic 弹层滑入动画在 shadow DOM 内运行：等 #s 真正落进首屏后再读坐标。
+  await expect.poll(async () => {
+    const box = await solid.boundingBox();
+    return box ? box.y + box.height : 9999;
+  }).toBeLessThanOrEqual(viewport.height);
   await solid.hover();
   const svgBox = await solid.boundingBox();
   const faceBox = await face.boundingBox();
@@ -357,9 +363,26 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   expect(svgBox).toBeTruthy();
   expect(faceBox).toBeTruthy();
   expect(hintBox).toBeTruthy();
-  const viewport = page.viewportSize()!;
   expect(svgBox!.y).toBeGreaterThanOrEqual(0);
   expect(svgBox!.y + svgBox!.height).toBeLessThanOrEqual(viewport.height);
+  // #250：校验 SolutionModal 分组表面层级（浅色 #f2f2f7/#ffffff、深色 #1c1c1e/#2c2c2e）及 19px 答案卡片。
+  const readSheet = () => page.evaluate(() => {
+    const modal = document.querySelector('ion-modal[data-testid="solution-sheet"]');
+    const content = modal?.querySelector('ion-content');
+    const bgEl = content?.shadowRoot?.querySelector('#background-content');
+    const card = modal?.querySelector('.sheet-card');
+    const ans = modal?.querySelector('[data-testid="solution-answer"] .md');
+    return {
+      contentBg: bgEl ? getComputedStyle(bgEl).backgroundColor : '',
+      cardBg: card ? getComputedStyle(card).backgroundColor : '',
+      cardRadius: card ? getComputedStyle(card).borderRadius : '',
+      answerSize: ans ? getComputedStyle(ans).fontSize : '',
+    };
+  });
+  expect(await readSheet()).toEqual({ contentBg: 'rgb(242, 242, 247)', cardBg: 'rgb(255, 255, 255)', cardRadius: '16px', answerSize: '19px' });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(() => readSheet()).toMatchObject({ contentBg: 'rgb(28, 28, 30)', cardBg: 'rgb(44, 44, 46)' });
+  await page.emulateMedia({ colorScheme: 'light' });
   const source = { x: faceBox!.x + faceBox!.width / 2 - svgBox!.x, y: faceBox!.y + faceBox!.height / 2 - svgBox!.y };
   const faceCenterX = svgBox!.x + source.x;
   const releaseX = Math.min(hintBox!.x + hintBox!.width - 4, Math.max(hintBox!.x + 4, faceCenterX + 64));
