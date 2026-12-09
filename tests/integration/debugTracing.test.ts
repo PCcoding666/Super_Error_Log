@@ -6,6 +6,7 @@ import type { Server } from 'node:http';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AiError } from '../../src/ai/errors.js';
+import { BackgroundFallbackBlockedError } from '../../src/ai/fallbackBudget.js';
 import type { Insight } from '../../src/ai/evidence.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import type { CorrectionProvider, ExplainerProvider, InsightProvider } from '../../src/ai/provider.js';
@@ -18,7 +19,7 @@ import { MaterialProviderError } from '../../src/materials/provider.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import { recordAiRaw } from '../../src/observability/aiRaw.js';
-import { listTraces, recordAiTrace } from '../../src/observability/aiTrace.js';
+import { listTraces, recordAiTrace, setTraceOutcome } from '../../src/observability/aiTrace.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { StudentRegistry } from '../../src/studentHost/registry.js';
 import { proposeCorrection } from '../../src/v2/correctionService.js';
@@ -318,5 +319,97 @@ describe('debug tracing across pipelines + SEL_DEBUG_STUDENT_IDS + /admin/traces
       expect((error as MaterialProviderError).code).toBe('invalid_output');
       expect((error as MaterialProviderError).ruleCode).toBe('fast.box_out_of_range');
     }
+  });
+
+  it('preserves fallback.daily_budget_exceeded blocked classification across insight, answer_read, explainer, and correction catches', async () => {
+    const itemId = seedItem();
+    const blockedInsightProvider: InsightProvider = {
+      async explainItem() {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'fallback.daily_budget_exceeded', errorCode: 'rate_limited', ruleDetail: 'calls' });
+        throw new BackgroundFallbackBlockedError('calls');
+      },
+      async readAnswerPhoto() {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'fallback.daily_budget_exceeded', errorCode: 'rate_limited', ruleDetail: 'calls' });
+        throw new BackgroundFallbackBlockedError('calls');
+      },
+    };
+    const stopInsight = startInsightQueue({ busy: () => false, provider: blockedInsightProvider, intervalMs: 0, backfillDays: 0 });
+    try {
+      getDb().prepare("INSERT INTO item_answer_photo (id, item_id, image, status, created_at, updated_at) VALUES (?,?,?,'reading',?,?)")
+        .run('ans_fallback_1', itemId, Buffer.from('fake-jpeg'), now(), now());
+      requestInsight(itemId);
+      await drainInsightQueue();
+    } finally {
+      stopInsight();
+    }
+
+    // Seed ready insight on a fresh item so explainer queue picks it up and hits BackgroundFallbackBlockedError
+    const explainerItemId = seedItem();
+    const okInsightProvider: InsightProvider = {
+      async explainItem() { return { value: { answer: 'A', solution: '1. 分析\n2. 选 A', uncertain: null, figure: null }, run: { stage: 'explain', model: 'm', durationMs: 1, promptTokens: 1, completionTokens: 1, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
+      async readAnswerPhoto() { return { value: { found: false, text: null }, run: { stage: 'answer_read', model: 'm', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
+    };
+    const stopSeedInsight = startInsightQueue({ busy: () => false, provider: okInsightProvider, intervalMs: 0, backfillDays: 0 });
+    requestInsight(explainerItemId);
+    await drainInsightQueue();
+    stopSeedInsight();
+
+    const blockedExplainerProvider: ExplainerProvider = {
+      async writeExplainerScript() {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'fallback.daily_budget_exceeded', errorCode: 'rate_limited', ruleDetail: 'calls' });
+        throw new BackgroundFallbackBlockedError('calls');
+      },
+    };
+    const stopExp = startExplainerQueue({
+      busy: () => false,
+      provider: blockedExplainerProvider,
+      tts: async () => ({ mime: 'audio/wav', audio: Buffer.from('RIFF') }),
+      intervalMs: 0,
+    });
+    try {
+      requestExplainer(explainerItemId);
+      await drainExplainerQueue();
+    } finally {
+      stopExp();
+    }
+
+    const blockedCorrectionProvider: CorrectionProvider = {
+      async proposeCorrection() {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'fallback.daily_budget_exceeded', errorCode: 'rate_limited', ruleDetail: 'calls' });
+        throw new AiError('rate_limited', '备用 AI 今日额度已达上限');
+      },
+    };
+    await proposeCorrection(itemId, {
+      instruction: '把 4 改成 2',
+      method: 'keyboard',
+      revision: 1,
+      clientRequestId: crypto.randomUUID(),
+    }, blockedCorrectionProvider);
+
+    const blocked = listTraces(studentDir, { outcome: 'blocked' });
+    expect(blocked.find(t => t.kind === 'insight')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'calls',
+    });
+    expect(blocked.find(t => t.kind === 'answer_read')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'calls',
+    });
+    expect(blocked.find(t => t.kind === 'explainer')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'calls',
+    });
+    expect(blocked.find(t => t.kind === 'correction')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'calls',
+    });
   });
 });

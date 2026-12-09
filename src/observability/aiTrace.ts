@@ -613,7 +613,37 @@ export function markTraceStepParse(
   }
 }
 
+function fallbackBlockedPatch(error: unknown): { outcome: 'blocked'; errorCode: string; ruleCode: string; ruleDetail: string } | null {
+  if (!(error instanceof Error) || error.name !== 'BackgroundFallbackBlockedError') return null;
+  const reason = (error as { reason?: unknown }).reason;
+  return {
+    outcome: 'blocked',
+    errorCode: 'rate_limited',
+    ruleCode: 'fallback.daily_budget_exceeded',
+    ruleDetail: typeof reason === 'string' ? reason : error.message,
+  };
+}
+
+export function setTraceErrorOutcome(caught: unknown, fallback: {
+  outcome: TraceOutcome;
+  errorCode?: string | null;
+  ruleCode?: string | null;
+  ruleDetail?: string | null;
+}): void {
+  const ctx = traceStorage.getStore();
+  if (!ctx) return;
+  if (ctx.outcome === 'blocked') return;
+  const blocked = fallbackBlockedPatch(caught);
+  if (blocked) {
+    setTraceOutcome(blocked);
+    return;
+  }
+  setTraceOutcome(fallback);
+}
+
 function classifyErrorForTrace(error: unknown): { outcome: TraceOutcome; errorCode: string; ruleCode: string | null; ruleDetail: string | null } {
+  const blocked = fallbackBlockedPatch(error);
+  if (blocked) return blocked;
   const candidate = error as { code?: unknown; kind?: unknown; ruleCode?: unknown; message?: unknown } | null;
   const code = typeof candidate?.code === 'string'
     ? candidate.code

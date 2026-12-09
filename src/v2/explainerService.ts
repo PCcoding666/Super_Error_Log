@@ -21,7 +21,7 @@ import { insightState } from './insightService.js';
 import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, optionLetters, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
-import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
+import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceErrorOutcome, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
 import { isDebugStudent } from '../observability/debugMode.js';
 
 /** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
@@ -406,7 +406,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       }
       const code = caught instanceof AiError ? caught.kind : 'internal';
       const isRule = caught instanceof AiError && caught.kind === 'invalid_json';
-      setTraceOutcome({
+      setTraceErrorOutcome(caught, {
         outcome: isRule ? 'rule_failed' : 'model_failed',
         errorCode: code,
         ruleCode: isRule ? 'explainer.invalid_json' : null,

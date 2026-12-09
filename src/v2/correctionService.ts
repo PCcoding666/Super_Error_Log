@@ -18,7 +18,7 @@ import { audit } from '../services/eventLog.js';
 import { getEvidence } from '../services/evidenceService.js';
 import { getItem } from '../services/itemService.js';
 import { questionExcerpt } from '../text/stemBlocks.js';
-import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceOutcome } from '../observability/aiTrace.js';
+import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceErrorOutcome, setTraceOutcome } from '../observability/aiTrace.js';
 import { isDebugStudent } from '../observability/debugMode.js';
 
 /** 每题每小时最多 6 次"生成修改建议"（规则 4）。 */
@@ -149,7 +149,7 @@ export async function proposeCorrection(itemId: string, body: unknown, provider?
       proposal = null;
       const errObj = error as { kind?: unknown; message?: unknown } | null;
       const kind = typeof errObj?.kind === 'string' ? errObj.kind : 'internal';
-      setTraceOutcome({
+      setTraceErrorOutcome(error, {
         outcome: kind === 'invalid_json' ? 'rule_failed' : 'model_failed',
         errorCode: kind,
         ruleCode: kind === 'invalid_json' ? 'correction.invalid_json' : null,

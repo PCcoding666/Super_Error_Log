@@ -5,10 +5,11 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatClient, checkStageResult } from '../../src/ai/chatClient.js';
+import { BackgroundFallbackBlockedError } from '../../src/ai/fallbackBudget.js';
 import {
   AI_TRACE_FILE, findTrace, latestTraceForEntity, listTraces, newTraceId, openTraceReader,
   purgeAiTraceDir, readRateLimitReset, recordAiTrace, relatedEntityTraces, runWithRequestRid,
-  runWithTrace, traceIdOf, writeRateLimitReset,
+  runWithTrace, setTraceErrorOutcome, setTraceOutcome, traceIdOf, writeRateLimitReset,
 } from '../../src/observability/aiTrace.js';
 import { isDebugStudent, isTracePayloadEnabled, parseDebugStudentIds, traceRetentionDays } from '../../src/observability/debugMode.js';
 import { setLogSink } from '../../src/observability/log.js';
@@ -212,5 +213,64 @@ describe('ai-trace.db & sel_ai_trace', () => {
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+
+  it('preserves blocked outcome and classifies BackgroundFallbackBlockedError via setTraceErrorOutcome and runWithTrace', async () => {
+    await runWithTrace({ kind: 'insight', entityType: 'item', entityId: 'itm_blocked_preserve' }, async () => {
+      try {
+        setTraceOutcome({
+          outcome: 'blocked',
+          ruleCode: 'fallback.daily_budget_exceeded',
+          errorCode: 'rate_limited',
+          ruleDetail: 'calls',
+        });
+        throw new Error('generic wrapper error');
+      } catch (caught) {
+        setTraceErrorOutcome(caught, {
+          outcome: 'model_failed',
+          errorCode: 'internal',
+          ruleCode: null,
+          ruleDetail: 'should not overwrite blocked',
+        });
+      }
+    });
+
+    await runWithTrace({ kind: 'insight', entityType: 'item', entityId: 'itm_blocked_caught' }, async () => {
+      try {
+        throw new BackgroundFallbackBlockedError('disabled');
+      } catch (caught) {
+        setTraceErrorOutcome(caught, {
+          outcome: 'model_failed',
+          errorCode: 'internal',
+          ruleCode: null,
+          ruleDetail: 'fallback catch',
+        });
+      }
+    });
+
+    await expect(runWithTrace({ kind: 'insight', entityType: 'item', entityId: 'itm_blocked_thrown' }, async () => {
+      throw new BackgroundFallbackBlockedError('tokens');
+    })).rejects.toThrow(BackgroundFallbackBlockedError);
+
+    const traces = listTraces(dir);
+    expect(traces).toHaveLength(3);
+    expect(traces.find(t => t.entityId === 'itm_blocked_preserve')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'calls',
+    });
+    expect(traces.find(t => t.entityId === 'itm_blocked_caught')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'disabled',
+    });
+    expect(traces.find(t => t.entityId === 'itm_blocked_thrown')).toMatchObject({
+      outcome: 'blocked',
+      ruleCode: 'fallback.daily_budget_exceeded',
+      errorCode: 'rate_limited',
+      ruleDetail: 'tokens',
+    });
   });
 });

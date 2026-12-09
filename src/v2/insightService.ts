@@ -26,7 +26,7 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { getItemFullCrop } from './fullCrop.js';
-import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
+import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceErrorOutcome, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
 import { isDebugStudent } from '../observability/debugMode.js';
 
 export const INSIGHT_RATE_LIMIT = 6;
@@ -213,7 +213,7 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
         }
         error = caught instanceof AiError ? caught.kind : 'internal';
         const isRule = caught instanceof AiError && caught.kind === 'invalid_json';
-        setTraceOutcome({
+        setTraceErrorOutcome(caught, {
           outcome: isRule ? 'rule_failed' : 'model_failed',
           errorCode: error,
           ruleCode: isRule ? 'explain.invalid_output' : null,
@@ -243,7 +243,7 @@ async function runAnswerPhoto(photoId: string, itemId: string, reader: InsightPr
       if (caught instanceof PreemptedError) { skipCurrentTrace(); return; }
       error = caught instanceof AiError ? caught.kind : 'internal';
       status = row.attempts + 1 >= ANSWER_READ_ATTEMPTS ? 'failed' : 'reading';
-      setTraceOutcome({
+      setTraceErrorOutcome(caught, {
         outcome: caught instanceof AiError && caught.kind === 'invalid_json' ? 'rule_failed' : 'model_failed',
         errorCode: error,
         ruleDetail: caught instanceof Error ? caught.message : undefined,
