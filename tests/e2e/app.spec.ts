@@ -430,7 +430,32 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   expect(await colors({ menu: 'ion-popover.filter-popover ion-item >> .item-native', content: `${current} ion-content >> #background-content` })).toEqual({ menu: 'rgb(44, 44, 46)', content: 'rgb(0, 0, 0)' });
   await page.locator('ion-popover.filter-popover').getByText('网格', { exact: true }).click();
   await expect(page.locator('.notebook-grid [data-testid="item-card"]').first()).toBeVisible();
-  expect(await colors({ card: '.notebook-card', capsule: '.capsule' })).toEqual({ card: 'rgb(28, 28, 30)', capsule: 'rgb(28, 28, 30)' });
+  expect(await colors({ card: '.notebook-card' })).toEqual({ card: 'rgb(28, 28, 30)' });
+  expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    capsule: 'rgba(44, 44, 46, 0.78)',
+    search: 'rgba(44, 44, 46, 0.78)',
+  });
+  const glassCheck = await page.evaluate(() => {
+    const cap = document.querySelector('.capsule');
+    const search = document.querySelector('ion-fab-button.corner-search')?.shadowRoot?.querySelector('.button-native');
+    const add = document.querySelector('.capture-add-fab');
+    return {
+      capBlur: cap ? (getComputedStyle(cap).backdropFilter || getComputedStyle(cap).getPropertyValue('-webkit-backdrop-filter')) : '',
+      searchBlur: search ? (getComputedStyle(search).backdropFilter || getComputedStyle(search).getPropertyValue('-webkit-backdrop-filter')) : '',
+      addShadow: add ? getComputedStyle(add).boxShadow : 'none',
+    };
+  });
+  expect(glassCheck.capBlur).toContain('blur(20px)');
+  expect(glassCheck.searchBlur).toContain('blur(20px)');
+  expect(glassCheck.addShadow).not.toBe('none');
+  // 增强对比度时回退为实心表面、关闭毛玻璃，同时保持卡片与菜单层级不退化。
+  await page.emulateMedia({ contrast: 'more' });
+  expect(await colors({ card: '.notebook-card', capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    card: 'rgb(28, 28, 30)',
+    capsule: 'rgb(44, 44, 46)',
+    search: 'rgb(44, 44, 46)',
+  });
+  await page.emulateMedia({ contrast: 'no-preference' });
   await page.getByTestId('item-card').first().click();
   await expect(page.getByTestId('question-text')).toBeVisible();
   expect(await colors({ stem: '.item-stem', row: `${current} ion-list.item-rows ion-item >> .item-native` })).toEqual({ stem: 'rgb(28, 28, 30)', row: 'rgb(28, 28, 30)' });
