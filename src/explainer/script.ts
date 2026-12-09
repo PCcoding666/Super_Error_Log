@@ -10,11 +10,50 @@ import { repairLatexEscapes } from '../ai/evidence.js';
 
 export interface ExplainerLine { id: string; say: string; sub: string }
 export interface At { line: string; word?: string }
+export type DiagramColor = 'ink' | 'orange' | 'blue' | 'green' | 'red';
+export interface DiagramCurve {
+  kind: 'quadratic' | 'linear' | 'polyline';
+  a?: number; b?: number; c?: number;
+  domain?: [number, number];
+  points?: Array<[number, number]>;
+  color?: DiagramColor;
+  label?: string;
+  at?: At;
+}
+export interface DiagramSegment {
+  from: [number, number];
+  to: [number, number];
+  style?: 'solid' | 'dashed' | 'arrow';
+  color?: DiagramColor;
+  label?: string;
+  at?: At;
+}
+export interface DiagramPoint { x: number; y: number; label: string; color?: DiagramColor; at?: At }
+export interface DiagramLabel { x: number; y: number; text: string; color?: DiagramColor; at?: At }
+export interface DiagramSpec {
+  xRange: [number, number];
+  yRange: [number, number];
+  showAxes: boolean;
+  curves: DiagramCurve[];
+  segments: DiagramSegment[];
+  points: DiagramPoint[];
+  labels: DiagramLabel[];
+}
+export interface SummaryPattern { trigger: string; action: string; at: At }
+export interface SummaryKnowledge { chapter: string; point: string; role: string; at: At }
 export type ExplainerScene =
   | { type: 'question'; from: string; stem: string; options?: Array<{ label: string; text: string }>; mark?: string }
   | { type: 'steps'; from: string; title?: string; rows: Array<{ tex?: string; text?: string; at: At }>; result?: { text: string; at: At } }
-  | { type: 'options'; from: string; items: Array<{ label: string; text: string; ok: boolean; reason: string; at: At }> };
+  | { type: 'options'; from: string; items: Array<{ label: string; text: string; ok: boolean; reason: string; at: At }> }
+  | { type: 'diagram'; from: string; title?: string; diagram: DiagramSpec; rows?: Array<{ tex?: string; text?: string; at: At }>; result?: { text: string; at: At } }
+  | { type: 'summary'; from: string; title?: string; patterns: SummaryPattern[]; knowledge: SummaryKnowledge[] };
 export interface ExplainerScript { version: 1; title: string; answer: string; lines: ExplainerLine[]; scenes: ExplainerScene[] }
+
+const DIAGRAM_COLORS = new Set<DiagramColor>(['ink', 'orange', 'blue', 'green', 'red']);
+const DIAGRAM_STYLES = new Set(['solid', 'dashed', 'arrow']);
+const DIAGRAM_CURVE_KINDS = new Set(['quadratic', 'linear', 'polyline']);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 10000;
+const isPair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && isNum(v[0]) && isNum(v[1]);
 
 const LINE_ID = /^[a-z][0-9]{1,2}$/;
 /** say 计字时忽略的标点（全角为主，含英文双引号）；空白另算。 */
@@ -221,6 +260,15 @@ export function normalizeExplainerScript(raw: unknown): unknown {
     if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => (isObj(row) ? { ...row, at: fixAt(row.at, span) } : row));
     if (Array.isArray(scene.items)) scene.items = scene.items.map(item => (isObj(item) ? { ...item, at: fixAt(item.at, span) } : item));
     if (isObj(scene.result)) scene.result = { ...scene.result, at: fixAt(scene.result.at, span) };
+    if (isObj(scene.diagram)) {
+      const d = { ...scene.diagram };
+      for (const k of ['curves', 'segments', 'points', 'labels'] as const) {
+        if (Array.isArray(d[k])) d[k] = (d[k] as unknown[]).map(entry => (isObj(entry) && entry.at !== undefined ? { ...entry, at: fixAt(entry.at, span) } : entry));
+      }
+      scene.diagram = d;
+    }
+    if (Array.isArray(scene.patterns)) scene.patterns = scene.patterns.map(p => (isObj(p) ? { ...p, at: fixAt(p.at, span) } : p));
+    if (Array.isArray(scene.knowledge)) scene.knowledge = scene.knowledge.map(k => (isObj(k) ? { ...k, at: fixAt(k.at, span) } : k));
   });
   return { ...raw, lines, scenes };
 }
@@ -329,8 +377,154 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
         items.push({ label: item.label, text: item.text, ok: item.ok, reason: item.reason, at: item.at as At });
       });
       scenes.push({ type: 'options', from: isStr(from) ? from : '', items });
+    } else if (type === 'diagram') {
+      if (rawScene.title !== undefined && !isStr(rawScene.title)) errors.push(`${label} diagram 的 title 必须是字符串`);
+      const d = rawScene.diagram;
+      if (!isObj(d)) {
+        errors.push(`${label} diagram 缺少 diagram 对象`);
+      } else {
+        if (!isPair(d.xRange) || d.xRange[0] >= d.xRange[1]) errors.push(`${label} diagram 的 xRange 必须是递增二元组 [min, max]`);
+        if (!isPair(d.yRange) || d.yRange[0] >= d.yRange[1]) errors.push(`${label} diagram 的 yRange 必须是递增二元组 [min, max]`);
+        if (typeof d.showAxes !== 'boolean') errors.push(`${label} diagram 的 showAxes 必须是布尔值`);
+        const curves: DiagramCurve[] = [];
+        if (d.curves !== undefined && !Array.isArray(d.curves)) errors.push(`${label} diagram 的 curves 必须是数组`);
+        else if (Array.isArray(d.curves)) {
+          if (d.curves.length > 6) errors.push(`${label} diagram 的 curves 最多 6 条`);
+          d.curves.forEach((rawC, j) => {
+            const cl = `${label} diagram curves[${j}]`;
+            if (!isObj(rawC) || !isStr(rawC.kind) || !DIAGRAM_CURVE_KINDS.has(rawC.kind)) { errors.push(`${cl} 的 kind 只能是 quadratic、linear、polyline`); return; }
+            if (rawC.color !== undefined && (!isStr(rawC.color) || !DIAGRAM_COLORS.has(rawC.color as DiagramColor))) errors.push(`${cl} 的 color 不合法`);
+            if (rawC.label !== undefined) { if (!isStr(rawC.label)) errors.push(`${cl} 的 label 必须是字符串`); else checkPlain(rawC.label, `${cl} 的 label`, errors); }
+            if (rawC.domain !== undefined && (!isPair(rawC.domain) || rawC.domain[0] >= rawC.domain[1])) errors.push(`${cl} 的 domain 必须是递增二元组`);
+            if (rawC.kind === 'quadratic' && (!isNum(rawC.a) || !isNum(rawC.b) || !isNum(rawC.c))) errors.push(`${cl} quadratic 必须给出有限数字 a、b、c`);
+            if (rawC.kind === 'linear' && (!isNum(rawC.a) || !isNum(rawC.b))) errors.push(`${cl} linear 必须给出有限数字 a、b`);
+            if (rawC.kind === 'polyline' && (!Array.isArray(rawC.points) || rawC.points.length < 2 || rawC.points.length > 60 || !rawC.points.every(isPair))) errors.push(`${cl} polyline 的 points 必须为 2–60 个二维坐标`);
+            curves.push({
+              kind: rawC.kind as DiagramCurve['kind'],
+              ...(isNum(rawC.a) ? { a: rawC.a } : {}), ...(isNum(rawC.b) ? { b: rawC.b } : {}), ...(isNum(rawC.c) ? { c: rawC.c } : {}),
+              ...(isPair(rawC.domain) ? { domain: rawC.domain } : {}),
+              ...(Array.isArray(rawC.points) && rawC.points.every(isPair) ? { points: rawC.points } : {}),
+              ...(isStr(rawC.color) ? { color: rawC.color as DiagramColor } : {}),
+              ...(isStr(rawC.label) ? { label: rawC.label } : {}),
+              ...(rawC.at !== undefined ? { at: rawC.at as At } : {}),
+            });
+          });
+        }
+        const segments: DiagramSegment[] = [];
+        if (d.segments !== undefined && !Array.isArray(d.segments)) errors.push(`${label} diagram 的 segments 必须是数组`);
+        else if (Array.isArray(d.segments)) {
+          if (d.segments.length > 16) errors.push(`${label} diagram 的 segments 最多 16 条`);
+          d.segments.forEach((rawS, j) => {
+            const sl = `${label} diagram segments[${j}]`;
+            if (!isObj(rawS) || !isPair(rawS.from) || !isPair(rawS.to)) { errors.push(`${sl} 必须有合法二维坐标 from、to`); return; }
+            if (rawS.style !== undefined && (!isStr(rawS.style) || !DIAGRAM_STYLES.has(rawS.style))) errors.push(`${sl} 的 style 只能是 solid、dashed、arrow`);
+            if (rawS.color !== undefined && (!isStr(rawS.color) || !DIAGRAM_COLORS.has(rawS.color as DiagramColor))) errors.push(`${sl} 的 color 不合法`);
+            if (rawS.label !== undefined) { if (!isStr(rawS.label)) errors.push(`${sl} 的 label 必须是字符串`); else checkPlain(rawS.label, `${sl} 的 label`, errors); }
+            segments.push({
+              from: rawS.from, to: rawS.to,
+              ...(isStr(rawS.style) ? { style: rawS.style as DiagramSegment['style'] } : {}),
+              ...(isStr(rawS.color) ? { color: rawS.color as DiagramColor } : {}),
+              ...(isStr(rawS.label) ? { label: rawS.label } : {}),
+              ...(rawS.at !== undefined ? { at: rawS.at as At } : {}),
+            });
+          });
+        }
+        const points: DiagramPoint[] = [];
+        if (d.points !== undefined && !Array.isArray(d.points)) errors.push(`${label} diagram 的 points 必须是数组`);
+        else if (Array.isArray(d.points)) {
+          if (d.points.length > 16) errors.push(`${label} diagram 的 points 最多 16 个`);
+          d.points.forEach((rawP, j) => {
+            const pl = `${label} diagram points[${j}]`;
+            if (!isObj(rawP) || !isNum(rawP.x) || !isNum(rawP.y) || !isStr(rawP.label) || !rawP.label.trim()) { errors.push(`${pl} 须有有限数字 x、y 与非空 label`); return; }
+            if (rawP.color !== undefined && (!isStr(rawP.color) || !DIAGRAM_COLORS.has(rawP.color as DiagramColor))) errors.push(`${pl} 的 color 不合法`);
+            checkPlain(rawP.label, `${pl} 的 label`, errors);
+            points.push({
+              x: rawP.x, y: rawP.y, label: rawP.label,
+              ...(isStr(rawP.color) ? { color: rawP.color as DiagramColor } : {}),
+              ...(rawP.at !== undefined ? { at: rawP.at as At } : {}),
+            });
+          });
+        }
+        const labels: DiagramLabel[] = [];
+        if (d.labels !== undefined && !Array.isArray(d.labels)) errors.push(`${label} diagram 的 labels 必须是数组`);
+        else if (Array.isArray(d.labels)) {
+          if (d.labels.length > 12) errors.push(`${label} diagram 的 labels 最多 12 个`);
+          d.labels.forEach((rawL, j) => {
+            const ll = `${label} diagram labels[${j}]`;
+            if (!isObj(rawL) || !isNum(rawL.x) || !isNum(rawL.y) || !isStr(rawL.text) || !rawL.text.trim()) { errors.push(`${ll} 须有有限数字 x、y 与非空 text`); return; }
+            if (rawL.color !== undefined && (!isStr(rawL.color) || !DIAGRAM_COLORS.has(rawL.color as DiagramColor))) errors.push(`${ll} 的 color 不合法`);
+            checkPlain(rawL.text, `${ll} 的 text`, errors);
+            labels.push({
+              x: rawL.x, y: rawL.y, text: rawL.text,
+              ...(isStr(rawL.color) ? { color: rawL.color as DiagramColor } : {}),
+              ...(rawL.at !== undefined ? { at: rawL.at as At } : {}),
+            });
+          });
+        }
+        if (curves.length + segments.length + points.length + labels.length === 0) errors.push(`${label} diagram 至少要有一个图元（curves/segments/points/labels）`);
+        const rows: Array<{ tex?: string; text?: string; at: At }> = [];
+        if (rawScene.rows !== undefined) {
+          if (!Array.isArray(rawScene.rows)) errors.push(`${label} diagram 的 rows 必须为数组`);
+          else if (rawScene.rows.length > 4) errors.push(`${label} diagram 的 rows 最多 4 行`);
+          else rawScene.rows.forEach((row, j) => {
+            const rl = `${label} diagram rows[${j}]`;
+            if (!isObj(row)) { errors.push(`${rl} 必须是对象`); return; }
+            if (row.tex === undefined && row.text === undefined) errors.push(`${rl} 须有 tex 或 text`);
+            if (row.tex !== undefined) checkTex(row.tex, `${rl} 的 tex`, errors);
+            if (row.text !== undefined && !isStr(row.text)) errors.push(`${rl} 的 text 必须是字符串`);
+            checkPlain(row.text, `${rl} 的 text`, errors);
+            rows.push({ ...(isStr(row.tex) ? { tex: row.tex } : {}), ...(isStr(row.text) ? { text: row.text } : {}), at: row.at as At });
+          });
+        }
+        let result: { text: string; at: At } | undefined;
+        if (rawScene.result !== undefined) {
+          if (!isObj(rawScene.result) || !isStr(rawScene.result.text)) errors.push(`${label} diagram 的 result 须有 text`);
+          else { result = { text: rawScene.result.text, at: rawScene.result.at as At }; checkPlain(rawScene.result.text, `${label} diagram 的 result`, errors); }
+        }
+        const diagram: DiagramSpec = {
+          xRange: isPair(d.xRange) ? d.xRange : [-5, 5],
+          yRange: isPair(d.yRange) ? d.yRange : [-5, 5],
+          showAxes: Boolean(d.showAxes),
+          curves, segments, points, labels,
+        };
+        scenes.push({ type: 'diagram', from: isStr(from) ? from : '', ...(isStr(rawScene.title) ? { title: rawScene.title } : {}), diagram, ...(rows.length ? { rows } : {}), ...(result ? { result } : {}) });
+      }
+    } else if (type === 'summary') {
+      if (rawScene.title !== undefined && !isStr(rawScene.title)) errors.push(`${label} summary 的 title 必须是字符串`);
+      const patterns: SummaryPattern[] = [];
+      if (!Array.isArray(rawScene.patterns) || rawScene.patterns.length < 1 || rawScene.patterns.length > 3) {
+        errors.push(`${label} summary 的 patterns 必须为 1–3 条`);
+      } else {
+        rawScene.patterns.forEach((rawP, j) => {
+          const pl = `${label} summary patterns[${j}]`;
+          if (!isObj(rawP) || !isStr(rawP.trigger) || !rawP.trigger.trim() || !isStr(rawP.action) || !rawP.action.trim()) {
+            errors.push(`${pl} 须有非空 trigger 与 action`);
+            return;
+          }
+          checkPlain(rawP.trigger, `${pl} 的 trigger`, errors);
+          checkPlain(rawP.action, `${pl} 的 action`, errors);
+          patterns.push({ trigger: rawP.trigger, action: rawP.action, at: rawP.at as At });
+        });
+      }
+      const knowledge: SummaryKnowledge[] = [];
+      if (!Array.isArray(rawScene.knowledge) || rawScene.knowledge.length < 1 || rawScene.knowledge.length > 3) {
+        errors.push(`${label} summary 的 knowledge 必须为 1–3 条`);
+      } else {
+        rawScene.knowledge.forEach((rawK, j) => {
+          const kl = `${label} summary knowledge[${j}]`;
+          if (!isObj(rawK) || !isStr(rawK.chapter) || !rawK.chapter.trim() || !isStr(rawK.point) || !rawK.point.trim() || !isStr(rawK.role) || !rawK.role.trim()) {
+            errors.push(`${kl} 须有非空 chapter、point 与 role`);
+            return;
+          }
+          checkPlain(rawK.chapter, `${kl} 的 chapter`, errors);
+          checkPlain(rawK.point, `${kl} 的 point`, errors);
+          checkPlain(rawK.role, `${kl} 的 role`, errors);
+          knowledge.push({ chapter: rawK.chapter, point: rawK.point, role: rawK.role, at: rawK.at as At });
+        });
+      }
+      scenes.push({ type: 'summary', from: isStr(from) ? from : '', ...(isStr(rawScene.title) ? { title: rawScene.title } : {}), patterns, knowledge });
     } else {
-      errors.push(`${label} 的 type「${String(type)}」不合法（只能是 question、steps、options）`);
+      errors.push(`${label} 的 type「${String(type)}」不合法（只能是 question、steps、options、diagram、summary）`);
     }
   });
 
@@ -339,7 +533,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     if (fromIdx[i]! >= 0 && fromIdx[i - 1]! >= 0 && fromIdx[i]! <= fromIdx[i - 1]!) errors.push(`第 ${i + 1} 个场景的 from 必须晚于前一个场景（场景顺序要和句子顺序一致）`);
   }
   if (scenes.length && (scenes[0]!.type !== 'question' || fromIdx[0] !== 0)) errors.push('第一个场景必须是 question，且 from 为第一句');
-  if (scenes.length && !scenes.some(s => s.type === 'steps' || s.type === 'options')) errors.push('至少要有一个 steps 或 options 场景讲解题过程');
+  if (scenes.length && !scenes.some(s => s.type === 'steps' || s.type === 'options' || s.type === 'diagram')) errors.push('至少要有一个 steps、diagram 或 options 场景讲解题过程');
 
   // 每个场景的跨度 [from, 下一个场景的 from)，最后一个到结尾。
   const spans: Array<[number, number] | null> = scenes.map((_, i) => {
@@ -358,6 +552,16 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
       if (scene.result) checkAt(scene.result.at, span, lineIndex, lines, `${label} steps result`, errors);
     } else if (scene.type === 'options') {
       scene.items.forEach((item, j) => checkAt(item.at, span, lineIndex, lines, `${label} options items[${j}]`, errors));
+    } else if (scene.type === 'diagram') {
+      scene.diagram.curves.forEach((c, j) => { if (c.at) checkAt(c.at, span, lineIndex, lines, `${label} diagram curves[${j}]`, errors); });
+      scene.diagram.segments.forEach((s, j) => { if (s.at) checkAt(s.at, span, lineIndex, lines, `${label} diagram segments[${j}]`, errors); });
+      scene.diagram.points.forEach((p, j) => { if (p.at) checkAt(p.at, span, lineIndex, lines, `${label} diagram points[${j}]`, errors); });
+      scene.diagram.labels.forEach((l, j) => { if (l.at) checkAt(l.at, span, lineIndex, lines, `${label} diagram labels[${j}]`, errors); });
+      scene.rows?.forEach((row, j) => checkAt(row.at, span, lineIndex, lines, `${label} diagram rows[${j}]`, errors));
+      if (scene.result) checkAt(scene.result.at, span, lineIndex, lines, `${label} diagram result`, errors);
+    } else if (scene.type === 'summary') {
+      scene.patterns.forEach((p, j) => checkAt(p.at, span, lineIndex, lines, `${label} summary patterns[${j}]`, errors));
+      scene.knowledge.forEach((k, j) => checkAt(k.at, span, lineIndex, lines, `${label} summary knowledge[${j}]`, errors));
     }
   });
 

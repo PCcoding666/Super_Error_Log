@@ -4,6 +4,7 @@
  * 所有脚本字符串都经 text.ts 的安全渲染（textContent / KaTeX MathML），绝不进 innerHTML。
  */
 import type { ExplainerScene, ExplainerScript } from '../../../src/explainer/script';
+import { renderDiagram } from './diagram';
 import { createEngine, type Engine } from './engine';
 import { appendCaption, appendFormula, appendRichText } from './text';
 import { atTime, wordTime, type TimedLine, type Timeline } from './timeline';
@@ -14,7 +15,7 @@ const el = (tag: string, cls?: string, text?: string): HTMLElement => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
-const CHAPTER_LABELS: Record<ExplainerScene['type'], string> = { question: '读题', steps: '解题', options: '逐项分析' };
+const CHAPTER_LABELS: Record<ExplainerScene['type'], string> = { question: '速览', steps: '解题', options: '逐项分析', diagram: '画图分析', summary: '套路总结' };
 const ACCENT = '#ff7a1a';
 
 /** at 指向的那一句开始的时刻（找不到那一句时退回 at 的时刻）。 */
@@ -168,6 +169,67 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
         engine.stamp(verdict, Math.max(t, shown + 0.3), { rot: -8 });
         engine.show(reason, Math.max(t, shown + 0.3) + 0.15, { y: 10 });
       }
+    } else if (scene.type === 'diagram') {
+      const s = sceneEl(t0, t1, 'diagram-scene');
+      if (scene.title) { const title = el('div', 'g-title', scene.title); s.appendChild(title); engine.show(title, first.start); }
+      const box = el('div', 'diagram-box');
+      const svg = renderDiagram(scene.diagram, engine, tl, first.start);
+      box.appendChild(svg);
+      s.appendChild(box);
+      engine.show(box, t0 + 0.05, { y: 16 });
+      if (scene.rows?.length || scene.result) {
+        const solve = el('div', 'solve diagram-solve');
+        scene.rows?.forEach((row, j) => {
+          const r = el('div', j === 0 ? 'r1' : 'r2');
+          if (row.tex !== undefined) appendFormula(r, row.tex, true);
+          if (row.text !== undefined) appendRichText(r, row.text);
+          solve.appendChild(r);
+          engine.show(r, lineStart(tl, row.at), { y: 20 });
+        });
+        if (scene.result) {
+          const answer = el('div', 'answer');
+          const ans = el('div', 'ans');
+          appendRichText(ans, scene.result.text);
+          answer.appendChild(ans);
+          solve.appendChild(answer);
+          engine.stamp(ans, atTime(tl, scene.result.at), { rot: -6 });
+        }
+        s.appendChild(solve);
+      }
+    } else if (scene.type === 'summary') {
+      const s = sceneEl(t0, t1, 'summary-scene');
+      const title = el('div', 'g-title', scene.title || '套路与知识点总结');
+      s.appendChild(title);
+      engine.show(title, first.start);
+
+      const patSec = el('div', 'sum-sec');
+      patSec.appendChild(el('div', 'sum-head pat', '解题套路'));
+      scene.patterns.forEach(p => {
+        const card = el('div', 'sum-card pat');
+        const trig = el('div', 'sum-trig');
+        appendRichText(trig, p.trigger);
+        const arrow = el('div', 'sum-arrow', '→');
+        const act = el('div', 'sum-act');
+        appendRichText(act, p.action);
+        card.append(trig, arrow, act);
+        patSec.appendChild(card);
+        engine.show(card, lineStart(tl, p.at), { y: 20 });
+      });
+      s.appendChild(patSec);
+
+      const knSec = el('div', 'sum-sec');
+      knSec.appendChild(el('div', 'sum-head kn', '对应知识点'));
+      scene.knowledge.forEach(k => {
+        const card = el('div', 'sum-card kn');
+        const path = el('div', 'sum-path');
+        path.append(el('span', 'sum-ch', k.chapter), el('span', 'sum-sep', '▸'), el('span', 'sum-pt', k.point));
+        const role = el('div', 'sum-role');
+        appendRichText(role, k.role);
+        card.append(path, role);
+        knSec.appendChild(card);
+        engine.show(card, lineStart(tl, k.at), { y: 20 });
+      });
+      s.appendChild(knSec);
     }
   });
 
