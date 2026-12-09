@@ -375,6 +375,39 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   await page.getByTestId('item-chapter').click();
   await expect(page.getByTestId('chapter-picker')).toBeVisible();
   expect(await colors({ modal: 'ion-modal.show-modal ion-content >> #background-content', row: 'ion-modal.show-modal ion-item >> .item-native' })).toEqual({ modal: 'rgb(28, 28, 30)', row: 'rgb(44, 44, 46)' });
+  // #246：深色模式下采用 Apple Dark 动态系统色（#0a84ff / #ff453a / #ff9f0a），并尊重 prefers-reduced-motion。
+  const darkTokens = await page.evaluate(() => {
+    const probe = (prop?: string, cls?: string) => {
+      const el = document.createElement('span');
+      if (cls) el.className = cls;
+      if (prop) el.style.color = `var(${prop})`;
+      document.body.appendChild(el);
+      const color = getComputedStyle(el).color;
+      el.remove();
+      return color;
+    };
+    return {
+      primary: probe('--ion-color-primary'),
+      danger: probe('--ion-color-danger'),
+      toneRed: probe(undefined, 'tone-red'),
+      toneOrange: probe(undefined, 'tone-orange'),
+      overflowOrange: probe(undefined, 'capture-overflow'),
+      line: probe('--sel-line'),
+    };
+  });
+  expect(darkTokens).toEqual({
+    primary: 'rgb(10, 132, 255)',
+    danger: 'rgb(255, 69, 58)',
+    toneRed: 'rgb(255, 69, 58)',
+    toneOrange: 'rgb(255, 159, 10)',
+    overflowOrange: 'rgb(255, 159, 10)',
+    line: 'rgba(84, 84, 88, 0.65)',
+  });
+  await page.goto(`${WEB}/s/`);
+  const card = page.locator('.pick-button:visible').first();
+  await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toContain('0.16s');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
 });
 
 // ---------- 安卓：「添加到桌面」的壳没有文件选择器 ----------
