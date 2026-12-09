@@ -351,6 +351,10 @@ function rowToRecord(row: Record<string, unknown>): TraceRecord {
   };
 }
 
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 export function listTraces(dataDir: string, query: TraceQuery = {}): TraceRecord[] {
   const db = openTraceReader(dataDir);
   if (!db) return [];
@@ -361,8 +365,8 @@ export function listTraces(dataDir: string, query: TraceQuery = {}): TraceRecord
     if (query.kind) { clauses.push('kind = ?'); params.push(query.kind); }
     const q = query.q?.trim();
     if (q) {
-      clauses.push(`(id = ? OR rid = ? OR job_id = ? OR entity_id = ? OR usage_id = ? OR upstream_rid = ? OR steps_json LIKE ?)`);
-      params.push(q, q, q, q, q, q, `%${q.replace(/[%_]/g, '')}%`);
+      clauses.push(`(id = ? OR rid = ? OR job_id = ? OR entity_id = ? OR usage_id = ? OR upstream_rid = ? OR steps_json LIKE ? ESCAPE '\\')`);
+      params.push(q, q, q, q, q, q, `%${escapeLike(q)}%`);
     }
     const limit = Math.max(1, Math.min(2000, query.limit ?? 200));
     const offset = Math.max(0, query.offset ?? 0);
@@ -386,8 +390,8 @@ export function findTrace(dataDir: string, query: string): TraceRecord | null {
       WHERE id = ? OR rid = ? OR job_id = ? OR usage_id = ? OR upstream_rid = ?
       ORDER BY started_at DESC, rowid DESC LIMIT 1`).get(q, q, q, q, q) as Record<string, unknown> | undefined;
     if (direct) return rowToRecord(direct);
-    const safeLike = `%${q.replace(/[%_\\]/g, '')}%`;
-    const inSteps = db.prepare(`SELECT * FROM ai_trace WHERE steps_json LIKE ? ORDER BY started_at DESC, rowid DESC LIMIT 20`).all(safeLike) as Array<Record<string, unknown>>;
+    const safeLike = `%${escapeLike(q)}%`;
+    const inSteps = db.prepare(`SELECT * FROM ai_trace WHERE steps_json LIKE ? ESCAPE '\\' ORDER BY started_at DESC, rowid DESC LIMIT 20`).all(safeLike) as Array<Record<string, unknown>>;
     for (const row of inSteps) {
       const record = rowToRecord(row);
       if (record.steps.some(step => step.usageId === q || step.upstreamRid === q)) return record;

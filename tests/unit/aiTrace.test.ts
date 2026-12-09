@@ -273,4 +273,37 @@ describe('ai-trace.db & sel_ai_trace', () => {
       ruleDetail: 'tokens',
     });
   });
+
+  it('preserves underscores via LIKE ESCAPE when searching prior step usageId and upstreamRid', () => {
+    const firstId = recordAiTrace({
+      id: 'tr_steps001',
+      startedAt: '2026-12-09T09:00:00.000Z',
+      durationMs: 120,
+      kind: 'insight',
+      outcome: 'succeeded',
+      usageId: 'usage_final',
+      upstreamRid: 'req_final',
+      steps: [
+        { stage: 'explain', model: 'm1', durationMs: 60, outcome: 'model_failed', usageId: 'usage_first', upstreamRid: 'req_first' },
+        { stage: 'explain', model: 'm2', durationMs: 60, outcome: 'succeeded', usageId: 'usage_final', upstreamRid: 'req_final' },
+      ],
+    }, dir);
+    recordAiTrace({
+      id: 'tr_steps002',
+      startedAt: '2026-12-09T09:01:00.000Z',
+      durationMs: 50,
+      kind: 'insight',
+      outcome: 'succeeded',
+      usageId: 'usageXfirst',
+      upstreamRid: 'reqXfirst',
+      steps: [
+        { stage: 'explain', model: 'm1', durationMs: 50, outcome: 'succeeded', usageId: 'usageXfirst', upstreamRid: 'reqXfirst' },
+      ],
+    }, dir);
+
+    expect(listTraces(dir, { q: 'req_first' }).map(r => r.id)).toEqual([firstId]);
+    expect(listTraces(dir, { q: 'usage_first' }).map(r => r.id)).toEqual([firstId]);
+    expect(findTrace(dir, 'req_first')?.id).toBe(firstId);
+    expect(findTrace(dir, 'req_final')?.id).toBe(firstId);
+  });
 });
