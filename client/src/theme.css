@@ -308,6 +308,21 @@ ion-fab-button.corner-search { width: 56px; height: 56px; --color: var(--ion-tex
 
 /* ---------- 题目详情 ---------- */
 .plain-header ion-toolbar { --background: var(--ion-background-color); --border-width: 0; }
+.ios-nav-header ion-toolbar { --background: transparent; --border-width: 0; }
+.ios-nav-header .ios-nav-title { opacity: 0; transform: translateY(4px); pointer-events: none; transition: opacity 0.2s ease, transform 0.2s ease; }
+.ios-nav-header.is-scrolled ion-toolbar { --background: var(--ion-background-color); box-shadow: inset 0 -0.5px 0 0 var(--sel-line); }
+.ios-nav-header.is-scrolled .ios-nav-title { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.intake-floating-header { position: fixed; top: 0; left: 0; right: 0; z-index: 20; opacity: 0; pointer-events: none; transition: opacity 0.2s ease; }
+.intake-floating-header.is-scrolled { opacity: 1; pointer-events: auto; }
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  .ios-nav-header.is-scrolled ion-toolbar { --background: rgba(242, 242, 247, 0.78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+  @media (prefers-color-scheme: dark) {
+    .ios-nav-header.is-scrolled ion-toolbar { --background: rgba(28, 28, 30, 0.78); }
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .ios-nav-header.is-scrolled ion-toolbar { --background: var(--ion-background-color); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
 .item-title { font-size: 28px; font-weight: 700; margin: 8px 20px 2px; }
 .item-subtitle { margin: 0 20px 14px; color: var(--sel-muted); font-size: 15px; }
 .item-photo { display: block; width: calc(100% - 40px); margin: 0 20px 8px; padding: 0; border: 0; border-radius: 16px; overflow: hidden; background: var(--ion-item-background); cursor: pointer; }
@@ -412,6 +427,7 @@ ion-fab-button.corner-search { width: 56px; height: 56px; --color: var(--ion-tex
   .sk-title, .sk-subtitle, .sk-list ion-skeleton-text, .sk-item ion-skeleton-text { animation: none; }
   .notebook-card, .pick-button, .capture-mode-bar button, .capture-done, .capture-discard { transition: none; }
   .notebook-card:active, .pick-button:active, .capture-mode-bar button:active, .capture-done:active, .capture-discard:active { transform: none; }
+  .ios-nav-header .ios-nav-title, .intake-floating-header { transition: none; }
 }
 
 /* ---------- 设置 ---------- */

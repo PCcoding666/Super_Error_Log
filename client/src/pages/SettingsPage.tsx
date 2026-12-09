@@ -1,8 +1,9 @@
-import { IonBackButton, IonButtons, IonContent, IonHeader, IonItem, IonLabel, IonList, IonListHeader, IonNote, IonPage, IonSelect, IonSelectOption, IonToast, IonToolbar } from '@ionic/react';
+import { IonBackButton, IonButtons, IonContent, IonHeader, IonItem, IonLabel, IonList, IonListHeader, IonNote, IonPage, IonSelect, IonSelectOption, IonTitle, IonToast, IonToolbar } from '@ionic/react';
 import { useState, type ReactNode } from 'react';
 import { Problem } from '../components/Problem';
 import { api } from '../lib/api';
 import { useLoad } from '../lib/hooks';
+import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 
 function logout(): void {
   // 和旧页面一样走表单提交：网关要看同源 Origin，并在 303 后带着清掉的 cookie 回登录页。
@@ -15,12 +16,20 @@ function logout(): void {
 export function SettingsPage(): ReactNode {
   const { data, error, reload } = useLoad(() => api.settings(), []);
   const [toast, setToast] = useState<string | null>(null);
+  const [contentEl, setContentEl] = useState<HTMLIonContentElement | null>(null);
+  const [titleEl, setTitleEl] = useState<HTMLElement | null>(null);
+  const headerCollapsed = useHeaderCollapse(contentEl, titleEl);
   const expires = data?.inviteExpires && data.inviteExpires !== 'none' ? new Date(data.inviteExpires) : null;
   const expiresSoon = expires && Number.isFinite(expires.getTime()) && expires.getTime() - Date.now() < 7 * 86400000;
   return <IonPage>
-    <IonHeader className="plain-header ion-no-border"><IonToolbar><IonButtons slot="start"><IonBackButton defaultHref="/" text="" data-testid="back-link" /></IonButtons></IonToolbar></IonHeader>
-    <IonContent fullscreen className="settings">
-      <h1 className="page-title">设置</h1>
+    <IonHeader className={`ios-nav-header ion-no-border${headerCollapsed ? ' is-scrolled' : ''}`}>
+      <IonToolbar>
+        <IonButtons slot="start"><IonBackButton defaultHref="/" text="" data-testid="back-link" /></IonButtons>
+        <IonTitle className="ios-nav-title">设置</IonTitle>
+      </IonToolbar>
+    </IonHeader>
+    <IonContent fullscreen className="settings" ref={(node: HTMLIonContentElement | null) => setContentEl(node)}>
+      <h1 className="page-title" ref={setTitleEl}>设置</h1>
       {error ? <Problem message={error.message} requestId={error.requestId} onRetry={() => void reload()} /> : null}
       {data ? <>
         <IonListHeader className="group-label">学习</IonListHeader>

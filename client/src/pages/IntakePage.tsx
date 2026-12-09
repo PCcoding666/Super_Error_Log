@@ -1,5 +1,5 @@
-import { IonButton, IonCheckbox, IonContent, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding, IonLabel, IonList, IonPage, IonSpinner, IonToast, IonToggle } from '@ionic/react';
-import { checkmark } from 'ionicons/icons';
+import { IonButton, IonButtons, IonCheckbox, IonContent, IonHeader, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding, IonLabel, IonList, IonPage, IonSpinner, IonTitle, IonToast, IonToggle, IonToolbar } from '@ionic/react';
+import { checkmark, chevronBack } from 'ionicons/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { initialUploadDayFilter, intakeListParams, intakeResponseMatches, intakeWaitsForUpload, reduceUploadDayFilter } from '../../../src/materials/dayFilter';
@@ -18,6 +18,7 @@ import { StageGate } from '../components/StageGate';
 import { api, RequestError } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
+import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { uploader } from '../lib/uploader';
 
 function timeLabel(iso: string): string {
@@ -112,6 +113,9 @@ export function IntakePage(): ReactNode {
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const contentRef = useRef<HTMLIonContentElement>(null);
+  const [headerContent, setHeaderContent] = useState<HTMLIonContentElement | null>(null);
+  const [headerTitle, setHeaderTitle] = useState<HTMLElement | null>(null);
+  const headerCollapsed = useHeaderCollapse(headerContent, headerTitle);
   const bottomRef = useRef<HTMLDivElement>(null);
   const [dockPad, setDockPad] = useState(0);
   const touched = useRef(new Set<string>());
@@ -124,6 +128,7 @@ export function IntakePage(): ReactNode {
   const detailToken = useRef(0);
   const setContent = useCallback((node: HTMLIonContentElement | null) => {
     contentRef.current = node;
+    setHeaderContent(node);
     if (!node) return;
     let scroller: HTMLElement | undefined;
     let stop = false;
@@ -746,9 +751,15 @@ export function IntakePage(): ReactNode {
   if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
 
   return <IonPage>
+    <IonHeader className={`ios-nav-header intake-floating-header ion-no-border${headerCollapsed ? ' is-scrolled' : ''}`} aria-hidden={!headerCollapsed}>
+      <IonToolbar>
+        <IonButtons slot="start"><IonButton fill="clear" onClick={() => navigate('/')} aria-label="返回错题本" data-testid="intake-back"><IonIcon icon={chevronBack} slot="start" />错题本</IonButton></IonButtons>
+        <IonTitle className="ios-nav-title">录入</IonTitle>
+      </IonToolbar>
+    </IonHeader>
     <IonContent fullscreen className="intake" ref={setContent}>
       <div className="intake-top">
-        <h1>录入</h1>
+        <h1 ref={setHeaderTitle}>录入</h1>
         <p className="muted" role="status">{statusText}</p>
       </div>
       <IonList inset lines="full" className="intake-filter">
