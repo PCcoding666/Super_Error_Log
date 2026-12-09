@@ -145,6 +145,68 @@ test('网格与列表切换、选择移除并撤销、搜索与章节筛选', as
   await expect(page.getByTestId('item-card')).toHaveCount(4);
 });
 
+test('错题本首页：Inset 分组列表对齐、激活筛选胶囊清除与 320px 窄屏无溢出', async ({ page }) => {
+  await pair(page);
+  await expect(page.getByTestId('item-card')).toHaveCount(4);
+  // Inset Grouped 列表圆角 16px、左右留白与卡片正文对齐，深浅色底色完整。
+  const listMetrics = await page.evaluate(() => {
+    const list = document.querySelector('.notebook-list') as HTMLElement | null;
+    const label = document.querySelector('.group-label') as HTMLElement | null;
+    const title = document.querySelector('.notebook-row h2') as HTMLElement | null;
+    const row = document.querySelector('.notebook-row') as HTMLElement | null;
+    if (!list || !label || !title || !row) return null;
+    const lr = list.getBoundingClientRect();
+    const gr = label.getBoundingClientRect();
+    const tr = title.getBoundingClientRect();
+    const cs = getComputedStyle(list);
+    return {
+      left: Math.round(lr.left),
+      rightMargin: Math.round(window.innerWidth - lr.right),
+      borderRadius: cs.borderRadius,
+      overflow: cs.overflow,
+      labelDeltaPx: Math.abs(Math.round(gr.left - tr.left)),
+      rowBg: row.shadowRoot?.querySelector('.item-native') ? getComputedStyle(row.shadowRoot.querySelector('.item-native')!).backgroundColor : 'missing',
+    };
+  });
+  expect(listMetrics).toEqual({
+    left: 16,
+    rightMargin: 16,
+    borderRadius: '16px',
+    overflow: 'hidden',
+    labelDeltaPx: 0,
+    rowBg: 'rgb(255, 255, 255)',
+  });
+  // 选择章节后出现激活筛选胶囊，并在 320px 窄屏下保持 >= 44px 点击热区且无横向溢出。
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(`${WEB}/s/?grade=%E9%AB%98%E4%B8%80&chapter=%E7%9B%B8%E4%BC%BC%E4%B8%89%E8%A7%92%E5%BD%A2&tag=%E4%BA%8C%E6%AC%A1%E5%87%BD%E6%95%B0&q=%E6%B5%8B%E8%AF%95`);
+  await expect(page.getByTestId('empty-notebook')).toBeVisible();
+  for (const id of ['clear-grade-filter', 'clear-chapter-filter', 'clear-tag-filter', 'clear-search-filter']) {
+    const chip = page.getByTestId(id);
+    await expect(chip).toBeVisible();
+    const box = await chip.boundingBox();
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+    expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(320);
+  }
+  const overflow = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth));
+  expect(overflow).toBe(0);
+  // 点击「清除筛选」一次清空全部 4 个筛选条件，回到 4 道错题。
+  await page.getByRole('button', { name: '清除筛选' }).click();
+  await expect(page.getByTestId('item-card')).toHaveCount(4);
+  await expect(page.locator('.active-filter-chip')).toHaveCount(0);
+  // 通过菜单筛选后点单个胶囊也能单独清除；进入多选态时隐藏筛选胶囊。
+  await openMenu(page);
+  await page.locator('ion-popover.filter-popover').getByText('章节', { exact: true }).click();
+  await pickFromSheet(page, '相似三角形');
+  await expect(page.getByTestId('clear-chapter-filter')).toContainText('章节：相似三角形');
+  await expect(page.getByTestId('item-card')).toHaveCount(1);
+  await openMenu(page);
+  await page.locator('ion-popover.filter-popover').getByText('选择', { exact: true }).click();
+  await expect(page.getByTestId('clear-chapter-filter')).toHaveCount(0);
+  await page.locator('ion-header.select-header ion-button', { hasText: '取消' }).click();
+  await page.getByTestId('clear-chapter-filter').click();
+  await expect(page.getByTestId('item-card')).toHaveCount(4);
+});
+
 test('详情页：照片、题干、你写的、批改痕迹、章节与知识点、正确答案、错因备注；章节可改；移除后回到错题本', async ({ page }) => {
   await pair(page);
   await page.getByTestId('item-card').first().click();
