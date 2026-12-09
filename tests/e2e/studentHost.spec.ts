@@ -45,6 +45,58 @@ test('mobile invitation login, compact settings, connection retry, logout, and o
   await page.goto(base + '/s/');
   await expect(page.getByRole('heading', { name: '输入邀请码' })).toBeVisible();
   await page.screenshot({ path: info.outputPath('invite-login.png'), fullPage: true });
+  // #245: 登录/注册/找回辅助链接无下划线且至少 44px 点击高度；滚到底部后末尾正文绝不与底栏重叠且无横向溢出（含 320×740 @ 200%）。
+  const recoverStyle = await page.getByTestId('recover-link').evaluate(el => {
+    const cs = getComputedStyle(el);
+    return { decoration: cs.textDecorationLine, height: el.getBoundingClientRect().height };
+  });
+  expect(recoverStyle.decoration).toBe('none');
+  expect(recoverStyle.height).toBeGreaterThanOrEqual(44);
+  for (const vp of [{ width: 390, height: 844, font: '100%' }, { width: 320, height: 740, font: '200%' }]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.evaluate(font => {
+      document.documentElement.style.setProperty('font-size', font);
+      window.scrollTo(0, document.body.scrollHeight);
+    }, vp.font);
+    const clearance = await page.evaluate(() => {
+      const hint = document.querySelector('.login-recover-hint')!.getBoundingClientRect();
+      const bar = document.querySelector('[data-testid="next-step-bar"]')!.getBoundingClientRect();
+      return {
+        hintBottom: hint.bottom,
+        barTop: bar.top,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(clearance.hintBottom, `${vp.width}x${vp.height} @ ${vp.font}`).toBeLessThanOrEqual(clearance.barTop);
+    expect(clearance.overflow, `no horizontal overflow at ${vp.width}x${vp.height}`).toBeLessThanOrEqual(0);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty('font-size');
+    window.scrollTo(0, 0);
+  });
+  // 注册页与找回页的辅助链接同样去下划线、高度 ≥ 44px，且滚到底部不被底栏遮挡。
+  for (const check of [
+    { path: '/s/register', testId: 'login-link' },
+    { path: '/s/recover', testId: 'register-link' },
+  ]) {
+    await page.goto(base + check.path);
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const linkMetrics = await page.getByTestId(check.testId).evaluate(el => {
+      const cs = getComputedStyle(el);
+      const bar = document.querySelector('[data-testid="next-step-bar"]')!.getBoundingClientRect();
+      return {
+        decoration: cs.textDecorationLine,
+        height: el.getBoundingClientRect().height,
+        bottom: el.getBoundingClientRect().bottom,
+        barTop: bar.top,
+      };
+    });
+    expect(linkMetrics.decoration, check.path).toBe('none');
+    expect(linkMetrics.height, check.path).toBeGreaterThanOrEqual(44);
+    expect(linkMetrics.bottom, check.path).toBeLessThanOrEqual(linkMetrics.barTop);
+  }
+  await page.goto(base + '/s/');
   // 未登录也必须能拿到真正的带指纹 CSS/JS；不能把登录 HTML 当作资源缓存。
   const assets = await page.locator('link[rel=stylesheet],script[src]').evaluateAll(nodes => nodes.map(n => n.getAttribute('href') ?? n.getAttribute('src')!));
   expect(assets).toHaveLength(2);
@@ -391,5 +443,22 @@ test('P1-9: the service worker shows server answers as they are and the offline 
   } finally {
     await context.close();
     await new Promise<void>(resolve => { proxy.closeAllConnections(); proxy.close(() => resolve()); });
+  }
+});
+
+test('invite login form still works cleanly with JavaScript disabled (#245)', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, javaScriptEnabled: false });
+  try {
+    const page = await context.newPage();
+    await page.goto(base + '/s/');
+    await expect(page.getByTestId('login-title')).toBeVisible();
+    await page.getByLabel('12 位邀请码').fill(codes[0]!);
+    await page.getByRole('button', { name: '进入我的错题本' }).click();
+    await expect(page).toHaveURL(/\/s\/(?:\?login=1)?$/);
+    await expect(page.getByTestId('login-title')).toHaveCount(0);
+    await page.goto(base + '/s/account');
+    await expect(page.getByRole('heading', { name: '我的邀请码' })).toBeVisible();
+  } finally {
+    await context.close();
   }
 });

@@ -74,6 +74,7 @@ export function LoginPage(props: { error?: string | null; blocked?: AttemptBlock
       title="输入邀请码"
       back={null}
       showSettings={false}
+      bodyClass="login-page"
       bar={{ caption: props.prefill ? '邀请码已填好，点一下就进入' : '首次使用可先注册，已有邀请码直接登录', primary: { title: '进入我的错题本', key: 'login', form: 'login-form' }, secondary: [] }}
     >
       <h1 data-testid="login-title">输入邀请码</h1>
@@ -110,9 +111,9 @@ export function LoginPage(props: { error?: string | null; blocked?: AttemptBlock
         </form>
         <p className="hint">短横线和空格不用管，大小写都可以。邀请码 60 天内可重复登录；登录后经常用的话不用每次输。请妥善保存，不要发给别人。</p>
       </section>
-      <p><a href="/s/register" className="btn">首次使用，注册账号</a></p>
-      <p><a href="/s/recover" data-testid="recover-link">忘了邀请码？找回</a></p>
-      <p className="hint">用注册时的姓名、手机号和找回码换一个新邀请码，学习记录都在。没设过找回码的老账号，请老师或管理员帮你找回。</p>
+      <p className="login-register-row"><a href="/s/register" className="btn">首次使用，注册账号</a></p>
+      <p className="login-recover-row"><a href="/s/recover" className="text-link" data-testid="recover-link">忘了邀请码？找回</a></p>
+      <p className="hint login-recover-hint">用注册时的姓名、手机号和找回码换一个新邀请码，学习记录都在。没设过找回码的老账号，请老师或管理员帮你找回。</p>
     </Page>
   );
 }
@@ -240,7 +241,7 @@ export function RegistrationPage(props: { error?: string; duplicate?: boolean; b
         </form>
       </section>
       <p>找回码跟手机号仅用于找回账户</p>
-      <p><a href="/s/">已有邀请码，直接登录</a></p>
+      <p><a href="/s/" className="text-link" data-testid="login-link">已有邀请码，直接登录</a></p>
     </Page>
   );
 }
@@ -271,7 +272,7 @@ export function RecoveryPage(props: { error?: string; blocked?: AttemptBlock; in
         </form>
       </section>
       <p className="hint">没设过找回码的老账号，请老师或管理员帮你找回。</p>
-      <p><a href="/s/register">还没注册过？注册账号</a></p>
+      <p><a href="/s/register" className="text-link" data-testid="register-link">还没注册过？注册账号</a></p>
     </Page>
   );
 }
