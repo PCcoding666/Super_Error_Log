@@ -6,7 +6,7 @@ import type { LiveStatus } from '../studentHost/liveStats.js';
 const number = (value: number | null): string => value === null ? '未采集' : value.toLocaleString('zh-CN');
 const percent = (value: number | null): string => value === null ? '未采集' : `${(value * 100).toFixed(1)}%`;
 const duration = (value: number | null): string => value === null ? '未采集' : `${(value / 1000).toFixed(2)} s`;
-const time = (value: string | null): string => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat('zh-CN', {
+export const time = (value: string | null): string => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat('zh-CN', {
   timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 }).format(new Date(value)) : '未采集';
 export const OPERATIONS: Record<string, string> = {
@@ -26,11 +26,11 @@ export function adminLink(filters: AdminFilters, changes: Partial<AdminFilters> 
   for (const [key, value] of Object.entries({ ...filters, ...changes })) if (value !== '' && !(key === 'page' && value === 1)) query.set(key, String(value));
   return `/admin/${query.size ? `?${query}` : ''}`;
 }
-function Shell({ title, children, signedIn = false }: { title: string; children: ReactNode; signedIn?: boolean }): ReactNode {
+export function Shell({ title, children, signedIn = false }: { title: string; children: ReactNode; signedIn?: boolean }): ReactNode {
   return <html lang="zh-CN"><head><meta charSet="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{`${title} · 纸错题管理后台`}</title><link rel="stylesheet" href="/admin/styles.css" /></head>
     <body><header className="topbar"><a className="brand" href="/admin/"><span className="brand-mark" aria-hidden="true">纸</span>纸错题<span className="brand-label">管理后台</span></a>
-      {signedIn && <><nav aria-label="后台导航"><a href="#accounts">账号与邀请码</a><a href="#performance">性能</a><a href="#calls">调用记录</a></nav>
+      {signedIn && <><nav aria-label="后台导航"><a href="/admin/#accounts">账号与邀请码</a><a href="/admin/#performance">性能</a><a href="/admin/#calls">调用记录</a><a href="/admin/traces" data-testid="nav-traces">追踪诊断台</a></nav>
         <form method="post" action="/admin/logout"><button className="quiet" type="submit">退出登录</button></form></>}</header>
       <main>{children}</main><footer>统计时间采用 UTC+8（Asia/Singapore）</footer></body></html>;
 }

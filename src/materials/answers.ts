@@ -5,6 +5,7 @@ import type { BatchAction, BatchRequest, Fragment, ReferenceAnswer } from './con
 import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
+import { runWithTrace, skipCurrentTrace } from '../observability/aiTrace.js';
 import { answerBasis, currentLink, dependenciesCurrent, effectiveFragmentCheck, readQuestion, type MaterialBasis } from './queries.js';
 import { createMaterialActionProvider, validateMaterialAnswer, type MaterialAnswerProvider, type MaterialProviderOptions } from './provider.js';
 const norm = (s: string) => s.replace(/\s+/gu, '');
@@ -353,8 +354,10 @@ export async function generateAnswer(store: MaterialStore, provider: MaterialAns
         store.db.prepare("UPDATE material_job SET state='stale' WHERE owner_id=? AND id=?").run(store.studentId, jobId);
         return;
     }
-    await generateAnswerForBasis(store, provider, { operationId: jobId, questionId: row.question_id, stem: JSON.parse(row.input_json).stem, basis }, signal, answer => {
-        store.db.prepare("UPDATE material_job SET result_json=?,state=CASE WHEN ? THEN 'stale' ELSE state END WHERE owner_id=? AND id=?").run(JSON.stringify({ answerId: answer.id, revision: answer.revision }), Number(answer.stale), store.studentId, jobId);
+    await runWithTrace({ kind: 'material_answer', entityType: 'question', entityId: row.question_id, jobId }, async () => {
+        await generateAnswerForBasis(store, provider, { operationId: jobId, questionId: row.question_id, stem: JSON.parse(row.input_json).stem, basis }, signal, answer => {
+            store.db.prepare("UPDATE material_job SET result_json=?,state=CASE WHEN ? THEN 'stale' ELSE state END WHERE owner_id=? AND id=?").run(JSON.stringify({ answerId: answer.id, revision: answer.revision }), Number(answer.stale), store.studentId, jobId);
+        });
     });
 }
 export function registerMaterialAnswers(store: MaterialStore, jobs: MaterialJobs, uploads: MaterialUploads, options: MaterialProviderOptions): void {

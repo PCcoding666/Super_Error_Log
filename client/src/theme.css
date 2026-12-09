@@ -422,3 +422,15 @@ ion-fab-button.corner-search { width: 56px; height: 56px; --color: var(--ion-tex
 .stage-gate-body { padding: 120px 28px 0; text-align: center; }
 .stage-gate-body h1 { font-size: 28px; }
 .stage-gate-buttons { display: flex; flex-direction: column; gap: 12px; margin-top: 28px; }
+
+/* ---------- 开发者模式：追踪编号 ---------- */
+.trace-badge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; font-family: ui-monospace, Menlo, monospace; font-size: 12px; line-height: 1.4; color: var(--sel-muted); }
+.trace-badge-row { padding: 6px 16px 10px; margin-top: 0; }
+.trace-badge-item { margin: 12px 20px 0; }
+.trace-badge-id { font-weight: 600; color: var(--ion-text-color); }
+.trace-badge-copy { appearance: none; border: 1px solid var(--sel-line); background: transparent; color: var(--ion-color-primary); border-radius: 6px; padding: 1px 7px; font: inherit; font-size: 11px; cursor: pointer; }
+.trace-badge-meta { color: var(--sel-muted); overflow-wrap: anywhere; }
+.trace-badge[data-outcome="model_failed"] .trace-badge-meta,
+.trace-badge[data-outcome="rule_failed"] .trace-badge-meta { color: #d7282f; }
+.trace-badge[data-outcome="blocked"] .trace-badge-meta,
+.trace-badge[data-outcome="degraded"] .trace-badge-meta { color: #974b06; }

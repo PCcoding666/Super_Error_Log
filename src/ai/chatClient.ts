@@ -4,6 +4,7 @@ import sharp from 'sharp';
 import crypto from 'node:crypto';
 import { recordAiParse, recordAiUsage, tokenCount } from '../observability/aiUsage.js';
 import { recordAiRaw } from '../observability/aiRaw.js';
+import { addTraceStep, markTraceStepParse, safeUpstreamRid, setTraceOutcome } from '../observability/aiTrace.js';
 import { withProcessImage } from '../mobile/admission.js';
 import { PreemptedError, withParentPermit } from '../studentHost/parentPermit.js';
 import { BackgroundFallbackBlockedError, FALLBACK_BLOCKED_MESSAGE, withFallbackBudget } from './fallbackBudget.js';
@@ -11,9 +12,10 @@ import { BackgroundFallbackBlockedError, FALLBACK_BLOCKED_MESSAGE, withFallbackB
 export type ModelStage = Stage | 'crop_inventory' | 'crop_verify' | 'mobile_inventory' | 'mobile_transcribe' | 'mobile_verify' | 'mobile_ground' | 'material_extract' | 'material_fast' | 'material_verify' | 'material_answer' | 'material_grade' | 'explain' | 'answer_read' | 'explainer';
 export interface StageRun { stage: ModelStage; model: string; durationMs: number; promptTokens: number | null; completionTokens: number | null; maxTokens: number; thinking: false; promptVersion: string }
 /** usageId: the ai-usage / ai-raw row of the HTTP attempt that produced this value (absent for stubs and replays). */
-export interface StageResult<T> { value: T; run: StageRun; usageId?: string }
+export interface StageResult<T> { value: T; run: StageRun; usageId?: string; upstreamRid?: string | null }
 export interface ChatTrace {
   usageId?: string;
+  upstreamRid?: string | null;
   startedAt?: string;
   durationMs?: number;
   stage: ModelStage;
@@ -194,10 +196,17 @@ export function checkStageResult<T>(result: StageResult<unknown>, validate: (val
   let value: T;
   try { value = validate(result.value); }
   catch (error) {
-    recordAiParse(result.usageId, 'rejected', parseErrorCode(error), rejectionSite(error));
+    const code = parseErrorCode(error);
+    const site = rejectionSite(error);
+    const ruleCode = typeof (error as { ruleCode?: unknown } | null)?.ruleCode === 'string'
+      ? (error as { ruleCode: string }).ruleCode
+      : undefined;
+    recordAiParse(result.usageId, 'rejected', code, site);
+    markTraceStepParse(result.usageId, 'rejected', code, site, ruleCode);
     throw error;
   }
   recordAiParse(result.usageId, 'ok');
+  markTraceStepParse(result.usageId, 'ok');
   return { ...result, value };
 }
 
@@ -235,6 +244,7 @@ export class ChatClient {
         return withFallbackBudget({ operation: stage, primaryError: error.kind, primaryHttpStatus: error.httpStatus, background: o.background === true },
           () => this.complete(stage, messages, o, true),
           blocked => {
+            setTraceOutcome({ outcome: 'blocked', ruleCode: 'fallback.daily_budget_exceeded', errorCode: 'rate_limited', ruleDetail: blocked.reason });
             if (o.background) return new BackgroundFallbackBlockedError(blocked.reason);
             return blocked.reason === 'config'
               ? new AiError('unsupported', '备用 AI 通道的每日上限配置无效（SEL_AI_FALLBACK_DAILY_CALLS / SEL_AI_FALLBACK_DAILY_TOKENS 必须是非负整数）')
@@ -260,6 +270,7 @@ export class ChatClient {
     const started = Date.now(); const usageId = crypto.randomUUID(); const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), o.timeoutMs);
     let raw: string | null = null; let httpStatus: number | null = null;
+    let upstreamRid: string | null = null;
     let usage = { prompt_tokens: null as number | null, completion_tokens: null as number | null };
     let reportedError: { kind: string; message: string } | null = null;
     let errorCause: string | null = null;
@@ -271,11 +282,13 @@ export class ChatClient {
           response_format: responseFormat, ...(o.bailianOnly || model.startsWith('qwen') ? { enable_thinking: false } : {}) }),
       });
       httpStatus = res.status;
+      upstreamRid = safeUpstreamRid(res.headers.get('x-request-id') ?? res.headers.get('x-dashscope-request-id'));
       const received = await readResponse(res); raw = received.raw;
       if (received.overflow) throw new AiError('invalid_json', '模型响应过大');
       // A failed HTTP call may still carry billable usage; retain it before classifying status.
-      let body: { choices?: Array<{ finish_reason?: string; message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } } | null = null;
+      let body: { id?: string; choices?: Array<{ finish_reason?: string; message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } } | null = null;
       try { body = JSON.parse(raw); } catch { /* classified after HTTP status */ }
+      if (!upstreamRid && body?.id) upstreamRid = safeUpstreamRid(body.id);
       usage = { prompt_tokens: tokenCount(body?.usage?.prompt_tokens), completion_tokens: tokenCount(body?.usage?.completion_tokens) };
       if (res.status === 429) throw new FailoverError('rate_limited', '模型服务限流');
       if (!res.ok) {
@@ -291,7 +304,7 @@ export class ChatClient {
       if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') throw new AiError('invalid_json', '模型输出被截断、拒绝或缺少正文');
       let value: unknown; try { value = JSON.parse(choice.message.content); } catch { throw new AiError('invalid_json', '模型正文不符合 JSON 契约'); }
       if (o.rejectDuplicateKeys && duplicateJsonKey(choice.message.content) !== null) throw new AiError('invalid_json', '模型正文有重复字段，结构不可信');
-      return { value, usageId, run: { stage, model, durationMs: Date.now() - started, promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, maxTokens, thinking: false, promptVersion: PROMPT_VERSION } };
+      return { value, usageId, upstreamRid, run: { stage, model, durationMs: Date.now() - started, promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens, maxTokens, thinking: false, promptVersion: PROMPT_VERSION } };
     } catch (e) {
       if (o.signal?.aborted) { reportedError = { kind: 'cancelled', message: '调用已取消' }; throw o.signal.reason; }
       if (e instanceof FailoverError) e.httpStatus = httpStatus;
@@ -304,8 +317,9 @@ export class ChatClient {
       clearTimeout(timer);
       const durationMs = Date.now() - started;
       const startedAt = new Date(started).toISOString();
+      const providerName = o.baseUrl === TOKEN_PLAN_ENDPOINT ? 'bailian-token-plan' : o.bailianOnly ? 'bailian' : 'openai-compatible';
       recordAiUsage({ id: usageId, startedAt, durationMs, operation: stage, model,
-        provider: o.baseUrl === TOKEN_PLAN_ENDPOINT ? 'bailian-token-plan' : o.bailianOnly ? 'bailian' : 'openai-compatible', source: 'live',
+        provider: providerName, source: 'live',
         status: reportedError ? 'failed' : 'succeeded', inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens,
         httpStatus, errorCode: reportedError?.kind ?? null });
       const keys = [o.apiKey, this.options.apiKey, process.env.SEL_TOKEN_PLAN_API_KEY].filter((key): key is string => !!key && key.trim().length > 0);
@@ -315,8 +329,26 @@ export class ChatClient {
       // A request can carry an earlier answer (a read fed to verify), so it is redacted as well.
       let safeRequest: Record<string, unknown> = request;
       try { safeRequest = JSON.parse(redact(JSON.stringify(request))) as Record<string, unknown>; } catch { safeRequest = { redactionFailed: true }; }
-      recordAiRaw({ id: usageId, startedAt, operation: stage, model, request: safeRequest, responseRaw: safeRaw, httpStatus, errorCode: reportedError?.kind ?? null, errorCause });
-      await o.trace?.({ usageId, startedAt, durationMs, stage, model, request, responseRaw: safeRaw, httpStatus, usage, error: reportedError });
+      recordAiRaw({ id: usageId, startedAt, operation: stage, model, request: safeRequest, responseRaw: safeRaw, httpStatus, errorCode: reportedError?.kind ?? null, errorCause, upstreamRid });
+      const stepOutcome = !reportedError
+        ? 'succeeded'
+        : reportedError.kind === 'invalid_json'
+          ? 'rule_failed'
+          : 'model_failed';
+      addTraceStep({
+        stage,
+        usageId,
+        upstreamRid,
+        model,
+        provider: providerName,
+        durationMs,
+        httpStatus,
+        outcome: stepOutcome,
+        errorCode: reportedError?.kind ?? null,
+        ruleCode: reportedError?.kind === 'invalid_json' ? 'invalid_json' : null,
+        ruleDetail: reportedError?.message ?? null,
+      });
+      await o.trace?.({ usageId, upstreamRid, startedAt, durationMs, stage, model, request, responseRaw: safeRaw, httpStatus, usage, error: reportedError });
     }
   }
 }

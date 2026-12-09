@@ -44,6 +44,7 @@ import { isAccountRole, type AccountRole } from '../studentHost/accountRole.js';
 import { isInAppBrowserAgent } from './inAppBrowser.js';
 import { discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { getLearningSource, learningCard, materialStoreForItem, learningImageFragments } from '../learning/sources.js';
+import { runWithRequestRid } from '../observability/aiTrace.js';
 import { materialIntakeSummary, setQuestionIncluded } from '../materials/learning.js';
 import { getLearningWeek, learningRedoOverview } from '../learning/queries.js';
 import { attemptDay, intakeDay } from '../learning/redoSchedule.js';
@@ -244,7 +245,7 @@ export function createWebClientRouter(options: WebClientOptions): Router {
     response.locals.requestId = requestId;
     response.setHeader('x-sel-request-id', requestId);
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) response.setHeader(name, value);
-    next();
+    runWithRequestRid(requestId, () => next());
   });
   // 互动记录：每个请求结束时记看页 / 提交 / 跳过 / 出错（只记路由模板、动作标识、设备 ID，见 trail.ts）。
   r.use(trailRecorder());
