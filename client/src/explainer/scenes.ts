@@ -222,7 +222,11 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
       scene.knowledge.forEach(k => {
         const card = el('div', 'sum-card kn');
         const path = el('div', 'sum-path');
-        path.append(el('span', 'sum-ch', k.chapter), el('span', 'sum-sep', '▸'), el('span', 'sum-pt', k.point));
+        const ch = el('span', 'sum-ch');
+        appendRichText(ch, k.chapter);
+        const pt = el('span', 'sum-pt');
+        appendRichText(pt, k.point);
+        path.append(ch, el('span', 'sum-sep', '▸'), pt);
         const role = el('div', 'sum-role');
         appendRichText(role, k.role);
         card.append(path, role);

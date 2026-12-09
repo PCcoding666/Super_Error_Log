@@ -460,6 +460,18 @@ describe('diagram 示意图场景校验 (#261)', () => {
       },
     };
     expectInvalid(s2, '不在本场景范围内');
+
+    const s3 = base();
+    s3.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      diagram: {
+        xRange: [-5, 5], yRange: [-5, 5], showAxes: true,
+        curves: [{ kind: 'quadratic', a: 1, b: 0, c: 0, label: 'y = $x^2$' }],
+        segments: [], points: [], labels: [],
+      },
+    };
+    expectInvalid(s3, '不能包含 $ 或 **');
   });
 });
 

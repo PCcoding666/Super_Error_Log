@@ -54,6 +54,11 @@ const DIAGRAM_STYLES = new Set(['solid', 'dashed', 'arrow']);
 const DIAGRAM_CURVE_KINDS = new Set(['quadratic', 'linear', 'polyline']);
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 10000;
 const isPair = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && isNum(v[0]) && isNum(v[1]);
+const checkDiagramText = (s: unknown, where: string, errors: string[]): void => {
+  if (!isStr(s)) return;
+  checkPlain(s, where, errors);
+  if (s.includes('$') || s.includes('**')) errors.push(`${where} 不能包含 $ 或 **（diagram 文字请用纯文字与 Unicode 符号）`);
+};
 
 const LINE_ID = /^[a-z][0-9]{1,2}$/;
 /** say 计字时忽略的标点（全角为主，含英文双引号）；空白另算。 */
@@ -394,7 +399,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
             const cl = `${label} diagram curves[${j}]`;
             if (!isObj(rawC) || !isStr(rawC.kind) || !DIAGRAM_CURVE_KINDS.has(rawC.kind)) { errors.push(`${cl} 的 kind 只能是 quadratic、linear、polyline`); return; }
             if (rawC.color !== undefined && (!isStr(rawC.color) || !DIAGRAM_COLORS.has(rawC.color as DiagramColor))) errors.push(`${cl} 的 color 不合法`);
-            if (rawC.label !== undefined) { if (!isStr(rawC.label)) errors.push(`${cl} 的 label 必须是字符串`); else checkPlain(rawC.label, `${cl} 的 label`, errors); }
+            if (rawC.label !== undefined) { if (!isStr(rawC.label)) errors.push(`${cl} 的 label 必须是字符串`); else checkDiagramText(rawC.label, `${cl} 的 label`, errors); }
             if (rawC.domain !== undefined && (!isPair(rawC.domain) || rawC.domain[0] >= rawC.domain[1])) errors.push(`${cl} 的 domain 必须是递增二元组`);
             if (rawC.kind === 'quadratic' && (!isNum(rawC.a) || !isNum(rawC.b) || !isNum(rawC.c))) errors.push(`${cl} quadratic 必须给出有限数字 a、b、c`);
             if (rawC.kind === 'linear' && (!isNum(rawC.a) || !isNum(rawC.b))) errors.push(`${cl} linear 必须给出有限数字 a、b`);
@@ -419,7 +424,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
             if (!isObj(rawS) || !isPair(rawS.from) || !isPair(rawS.to)) { errors.push(`${sl} 必须有合法二维坐标 from、to`); return; }
             if (rawS.style !== undefined && (!isStr(rawS.style) || !DIAGRAM_STYLES.has(rawS.style))) errors.push(`${sl} 的 style 只能是 solid、dashed、arrow`);
             if (rawS.color !== undefined && (!isStr(rawS.color) || !DIAGRAM_COLORS.has(rawS.color as DiagramColor))) errors.push(`${sl} 的 color 不合法`);
-            if (rawS.label !== undefined) { if (!isStr(rawS.label)) errors.push(`${sl} 的 label 必须是字符串`); else checkPlain(rawS.label, `${sl} 的 label`, errors); }
+            if (rawS.label !== undefined) { if (!isStr(rawS.label)) errors.push(`${sl} 的 label 必须是字符串`); else checkDiagramText(rawS.label, `${sl} 的 label`, errors); }
             segments.push({
               from: rawS.from, to: rawS.to,
               ...(isStr(rawS.style) ? { style: rawS.style as DiagramSegment['style'] } : {}),
@@ -437,7 +442,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
             const pl = `${label} diagram points[${j}]`;
             if (!isObj(rawP) || !isNum(rawP.x) || !isNum(rawP.y) || !isStr(rawP.label) || !rawP.label.trim()) { errors.push(`${pl} 须有有限数字 x、y 与非空 label`); return; }
             if (rawP.color !== undefined && (!isStr(rawP.color) || !DIAGRAM_COLORS.has(rawP.color as DiagramColor))) errors.push(`${pl} 的 color 不合法`);
-            checkPlain(rawP.label, `${pl} 的 label`, errors);
+            checkDiagramText(rawP.label, `${pl} 的 label`, errors);
             points.push({
               x: rawP.x, y: rawP.y, label: rawP.label,
               ...(isStr(rawP.color) ? { color: rawP.color as DiagramColor } : {}),
@@ -453,7 +458,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
             const ll = `${label} diagram labels[${j}]`;
             if (!isObj(rawL) || !isNum(rawL.x) || !isNum(rawL.y) || !isStr(rawL.text) || !rawL.text.trim()) { errors.push(`${ll} 须有有限数字 x、y 与非空 text`); return; }
             if (rawL.color !== undefined && (!isStr(rawL.color) || !DIAGRAM_COLORS.has(rawL.color as DiagramColor))) errors.push(`${ll} 的 color 不合法`);
-            checkPlain(rawL.text, `${ll} 的 text`, errors);
+            checkDiagramText(rawL.text, `${ll} 的 text`, errors);
             labels.push({
               x: rawL.x, y: rawL.y, text: rawL.text,
               ...(isStr(rawL.color) ? { color: rawL.color as DiagramColor } : {}),
@@ -465,7 +470,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
         const rows: Array<{ tex?: string; text?: string; at: At }> = [];
         if (rawScene.rows !== undefined) {
           if (!Array.isArray(rawScene.rows)) errors.push(`${label} diagram 的 rows 必须为数组`);
-          else if (rawScene.rows.length > 4) errors.push(`${label} diagram 的 rows 最多 4 行`);
+          else if (rawScene.rows.length > 3) errors.push(`${label} diagram 的 rows 最多 3 行`);
           else rawScene.rows.forEach((row, j) => {
             const rl = `${label} diagram rows[${j}]`;
             if (!isObj(row)) { errors.push(`${rl} 必须是对象`); return; }
