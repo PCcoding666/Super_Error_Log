@@ -7,6 +7,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
+import { TraceBadge } from '../components/TraceBadge';
 import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
 import { SolutionModal } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
@@ -272,7 +273,7 @@ export function ItemPage(): ReactNode {
         <h2 className="item-section-title">正确答案</h2>
         <IonList inset lines="full" className="item-section">
           <IonItem button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
-            <IonLabel className="ion-text-wrap">查看答案和解题过程<p>{answerNote}</p></IonLabel>
+            <IonLabel className="ion-text-wrap">查看答案和解题过程<p>{answerNote}</p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
             {insight?.state === 'failed' && insight.retryable ? <IonButton slot="end" size="small" onClick={event => { event.stopPropagation(); retryInsight(); }} data-testid="insight-retry">重试</IonButton> : null}
           </IonItem>
           <IonItem button detail={false} disabled={uploadingAnswer} onClick={() => answerInput.current?.click()} data-testid="answer-photo-add">
@@ -305,6 +306,7 @@ export function ItemPage(): ReactNode {
                   {explainer.retryable ? <IonButton size="small" onClick={() => requestExplainer(true)} data-testid="explainer-retry">重试</IonButton> : null}
                 </>
                 : explainer.state === 'limit' ? <p className="muted" data-testid="explainer-status">{explainer.message}</p> : null}
+              <TraceBadge trace={explainer?.trace} label="讲解" />
             </IonLabel>
           </IonItem>
         </IonList>
@@ -321,6 +323,7 @@ export function ItemPage(): ReactNode {
           <span className="muted" data-testid="remark-status" aria-live="polite">{REMARK_STATUS[remarkStatus]}</span>
         </div>
         {data.canDiscard ? <IonButton fill="clear" color="danger" expand="block" className="item-remove" onClick={() => setSheet('confirm')} data-testid="discard">不是错题，移除</IonButton> : null}
+        <TraceBadge trace={data.trace} label="最近记录" className="trace-badge-item" />
       </> : null}
       <IonModal isOpen={traceKind !== null} onDidDismiss={() => setTraceKind(null)} initialBreakpoint={0.6} breakpoints={[0, 0.6, 1]} expandToScroll={false} data-testid="trace-sheet">
         <IonContent><div className="note-sheet">

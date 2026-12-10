@@ -5,7 +5,9 @@ import { readCookies } from '../web/session.js';
 import { sendHtml } from '../views/render.js';
 import { AdminAuth, ADMIN_SESSION_TTL_MS } from './auth.js';
 import { FilterError, parseAdminFilters, readAdminReport } from './report.js';
+import { parseTraceFilters, readAdminTraceDetail, readAdminTraces, resetAdminEntityRateLimit } from './traces.js';
 import { AdminDashboard, AdminLogin, AdminProblem } from './views.js';
+import { AdminTraceDetailPage, AdminTracesPage } from './traceViews.js';
 import { ADMIN_STYLES } from './styles.js';
 
 export const ADMIN_COOKIE = 'sel_admin_session';
@@ -71,6 +73,26 @@ export function createAdminRouter({ registry, auth, ipOf, originScheme, live }: 
       if (error instanceof FilterError) { response.status(400); sendHtml(response, AdminProblem({ message: error.message })); return; }
       throw error;
     }
+  });
+  router.get('/traces', (request, response) => {
+    try { sendHtml(response, AdminTracesPage(readAdminTraces(registry, parseTraceFilters(request.query)))); }
+    catch (error) {
+      if (error instanceof FilterError) { response.status(400); sendHtml(response, AdminProblem({ message: error.message })); return; }
+      throw error;
+    }
+  });
+  router.get('/traces/:id', (request, response) => {
+    const id = String(request.params.id);
+    const detail = readAdminTraceDetail(registry, id, request.query.reset === '1');
+    if (!detail) { response.status(404); sendHtml(response, AdminProblem({ message: `没有找到追踪编号：${id}` })); return; }
+    sendHtml(response, AdminTraceDetailPage(detail));
+  });
+  router.post('/traces/:id/reset-limit', (request, response) => {
+    const id = String(request.params.id);
+    if (!resetAdminEntityRateLimit(registry, id)) {
+      response.status(404); sendHtml(response, AdminProblem({ message: '该记录不支持清除频控锁。' })); return;
+    }
+    response.redirect(303, `/admin/traces/${encodeURIComponent(id)}?reset=1`);
   });
   router.use((_request, response) => { response.status(404); sendHtml(response, AdminProblem({ message: '管理页面不存在。' })); });
   router.use(((error, _request, response, _next) => {

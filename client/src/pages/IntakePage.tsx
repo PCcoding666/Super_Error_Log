@@ -15,6 +15,7 @@ import { CaptureDock } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
 import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
+import { TraceBadge } from '../components/TraceBadge';
 import { api, RequestError } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
@@ -632,10 +633,10 @@ export function IntakePage(): ReactNode {
           </div>
         </> : null}
         {photo.failure ? <IonItem lines="none" className="intake-failure">
-          <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure.detail}</p></IonLabel>
+          <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure.detail}</p><TraceBadge trace={photo.trace} /></IonLabel>
           {photo.failure.retryable ? <IonButton slot="end" fill="clear" onClick={() => { void api.retry(photo.id).then(reload).catch(caught => notify(caught instanceof Error ? caught.message : '没重试成功')); }}>重试</IonButton> : null}
           {data?.mode === 'legacy' ? <IonButton slot="end" fill="clear" color="medium" onClick={guard(() => { void api.dismiss(photo.id).then(reload); })}>不要了</IonButton> : null}
-        </IonItem> : null}
+        </IonItem> : <TraceBadge trace={photo.trace} className="trace-badge-row" />}
       </IonList>
     </section>;
   };
@@ -708,7 +709,7 @@ export function IntakePage(): ReactNode {
           >{pickState === 'all' ? '取消全选' : '全选本题'}</button> : null}
         </IonItem>
         {failedPhotos.map(photo => <IonItem key={photo.id} lines="none" className="intake-failure" data-testid="intake-group-failure">
-          <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure?.detail}</p></IonLabel>
+          <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure?.detail}</p><TraceBadge trace={photo.trace} /></IonLabel>
           {photo.failure?.retryable ? <IonButton slot="end" fill="clear" data-testid="intake-group-retry" onClick={() => { void api.retry(photo.id).then(reload).catch(caught => notify(caught instanceof Error ? caught.message : '没重试成功')); }}>重试</IonButton> : null}
         </IonItem>)}
         {group.questions.map(question => <IonItemSliding key={question.id}>

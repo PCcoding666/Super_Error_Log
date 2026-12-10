@@ -341,6 +341,7 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
   await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
   await page.getByTestId('item-answer').click();
+  await expect(page.getByTestId('solution-sheet')).toHaveClass(/show-modal/);
   const figure = page.frameLocator('[data-testid="solution-figure"]');
   await expect(figure.locator('#s line')).not.toHaveCount(0);
   await expect(figure.locator('#cap')).toHaveText('【mock】红线是 BD');
@@ -350,6 +351,7 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   const solid = figure.locator('#s');
   const face = figure.locator('#s polygon').first();
   const hint = figure.locator('.hint').first();
+  await page.getByTestId('solution-figure').hover();
   await solid.hover();
   const svgBox = await solid.boundingBox();
   const faceBox = await face.boundingBox();
@@ -471,7 +473,32 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   expect(await colors({ menu: 'ion-popover.filter-popover ion-item >> .item-native', content: `${current} ion-content >> #background-content` })).toEqual({ menu: 'rgb(44, 44, 46)', content: 'rgb(0, 0, 0)' });
   await page.locator('ion-popover.filter-popover').getByText('网格', { exact: true }).click();
   await expect(page.locator('.notebook-grid [data-testid="item-card"]').first()).toBeVisible();
-  expect(await colors({ card: '.notebook-card', capsule: '.capsule' })).toEqual({ card: 'rgb(28, 28, 30)', capsule: 'rgb(28, 28, 30)' });
+  expect(await colors({ card: '.notebook-card' })).toEqual({ card: 'rgb(28, 28, 30)' });
+  expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    capsule: 'rgba(44, 44, 46, 0.78)',
+    search: 'rgba(44, 44, 46, 0.78)',
+  });
+  const glassCheck = await page.evaluate(() => {
+    const cap = document.querySelector('.capsule');
+    const search = document.querySelector('ion-fab-button.corner-search')?.shadowRoot?.querySelector('.button-native');
+    const add = document.querySelector('.capture-add-fab');
+    return {
+      capBlur: cap ? (getComputedStyle(cap).backdropFilter || getComputedStyle(cap).getPropertyValue('-webkit-backdrop-filter')) : '',
+      searchBlur: search ? (getComputedStyle(search).backdropFilter || getComputedStyle(search).getPropertyValue('-webkit-backdrop-filter')) : '',
+      addShadow: add ? getComputedStyle(add).boxShadow : 'none',
+    };
+  });
+  expect(glassCheck.capBlur).toContain('blur(20px)');
+  expect(glassCheck.searchBlur).toContain('blur(20px)');
+  expect(glassCheck.addShadow).not.toBe('none');
+  // 增强对比度时回退为实心表面、关闭毛玻璃，同时保持卡片与菜单层级不退化。
+  await page.emulateMedia({ contrast: 'more' });
+  expect(await colors({ card: '.notebook-card', capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    card: 'rgb(28, 28, 30)',
+    capsule: 'rgb(44, 44, 46)',
+    search: 'rgb(44, 44, 46)',
+  });
+  await page.emulateMedia({ contrast: 'no-preference' });
   await page.getByTestId('item-card').first().click();
   await expect(page.getByTestId('question-text')).toBeVisible();
   expect(await colors({ stem: '.item-stem', row: `${current} ion-list.item-rows ion-item >> .item-native` })).toEqual({ stem: 'rgb(28, 28, 30)', row: 'rgb(28, 28, 30)' });

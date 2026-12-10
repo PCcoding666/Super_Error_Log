@@ -26,6 +26,8 @@ import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { getItemFullCrop } from './fullCrop.js';
+import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceErrorOutcome, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
+import { isDebugStudent } from '../observability/debugMode.js';
 
 export const INSIGHT_RATE_LIMIT = 6;
 const INSIGHT_RATE_WINDOW_MS = 60 * 60 * 1000;
@@ -104,9 +106,17 @@ function basisOf(itemId: string): Basis | null {
   return { hash: createHash('sha256').update(JSON.stringify([BASIS_VERSION, material])).digest('hex'), context: c, providedAnswers: answers };
 }
 
+function rateLimitStatus(itemId: string): { limited: boolean; count: number } {
+  if (isDebugStudent()) return { limited: false, count: 0 };
+  let cutoff = new Date(Date.now() - INSIGHT_RATE_WINDOW_MS).toISOString();
+  const resetAt = readRateLimitReset('insight', itemId);
+  if (resetAt && resetAt > cutoff) cutoff = resetAt;
+  const count = (getDb().prepare('SELECT COUNT(*) AS n FROM item_insight WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number }).n;
+  return { limited: count >= INSIGHT_RATE_LIMIT, count };
+}
+
 function rateLimited(itemId: string): boolean {
-  const cutoff = new Date(Date.now() - INSIGHT_RATE_WINDOW_MS).toISOString();
-  return (getDb().prepare('SELECT COUNT(*) AS n FROM item_insight WHERE item_id = ? AND created_at > ?').get(itemId, cutoff) as { n: number }).n >= INSIGHT_RATE_LIMIT;
+  return rateLimitStatus(itemId).limited;
 }
 
 function recordFor(itemId: string, hash: string): { content: StoredInsight | null; failures: number; lastFailureAt: string | null } {
@@ -167,28 +177,51 @@ function recordInsight(itemId: string, hash: string, content: StoredInsight | nu
 async function runInsight(itemId: string, basis: Basis, explainer: InsightProvider, manual = false): Promise<void> {
   running.set(itemId, basis.hash);
   try {
-    let content: StoredInsight | null = null;
-    let error: string | null = null;
-    try {
-      const images = await questionImages(itemId);
-      const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true };
-      let value = (await explainer.explainItem(request)).value;
-      // 答案栏和解题过程的结论对不上（#232）：这次记成失败（inconsistent），带上哪里不一致立即重解一次；
-      // 还对不上也记失败，不给学生看、也不拿去做讲解视频。两次调用各记一行，自动尝试就此用完，不会再从头重来。
-      let check = checkAnswerConsistency(value.answer, value.solution);
-      if (!check.ok) {
-        recordInsight(itemId, basis.hash, null, 'inconsistent');
-        value = (await explainer.explainItem({ ...request, fixErrors: [check.message] })).value;
-        check = checkAnswerConsistency(value.answer, value.solution);
+    await runWithTrace({ kind: 'insight', entityType: 'item', entityId: itemId }, async () => {
+      let content: StoredInsight | null = null;
+      let error: string | null = null;
+      try {
+        const images = await questionImages(itemId);
+        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true };
+        let value = (await explainer.explainItem(request)).value;
+        // 答案栏和解题过程的结论对不上（#232）：这次记成失败（inconsistent），带上哪里不一致立即重解一次；
+        // 还对不上也记失败，不给学生看、也不拿去做讲解视频。两次调用各记一行，自动尝试就此用完，不会再从头重来。
+        let check = checkAnswerConsistency(value.answer, value.solution);
+        if (!check.ok) {
+          recordInsight(itemId, basis.hash, null, 'inconsistent');
+          value = (await explainer.explainItem({ ...request, fixErrors: [check.message] })).value;
+          check = checkAnswerConsistency(value.answer, value.solution);
+        }
+        if (check.ok) {
+          content = { ...value, images: images.length };
+          setTraceOutcome({ outcome: 'succeeded' });
+        } else {
+          error = 'inconsistent';
+          setTraceOutcome({
+            outcome: 'rule_failed',
+            errorCode: 'inconsistent',
+            ruleCode: 'insight.answer_inconsistent',
+            ruleDetail: check.message,
+          });
+        }
+      } catch (caught) {
+        // 名额让给了前台请求：不算失败，排回最前，等下次空闲再做。
+        if (caught instanceof PreemptedError) {
+          skipCurrentTrace();
+          priority.unshift({ itemId, manual });
+          return;
+        }
+        error = caught instanceof AiError ? caught.kind : 'internal';
+        const isRule = caught instanceof AiError && caught.kind === 'invalid_json';
+        setTraceErrorOutcome(caught, {
+          outcome: isRule ? 'rule_failed' : 'model_failed',
+          errorCode: error,
+          ruleCode: isRule ? 'explain.invalid_output' : null,
+          ruleDetail: caught instanceof Error ? caught.message : undefined,
+        });
       }
-      if (check.ok) content = { ...value, images: images.length };
-      else error = 'inconsistent';
-    } catch (caught) {
-      // 名额让给了前台请求：不算失败，排回最前，等下次空闲再做。
-      if (caught instanceof PreemptedError) { priority.unshift({ itemId, manual }); return; }
-      error = caught instanceof AiError ? caught.kind : 'internal';
-    }
-    recordInsight(itemId, basis.hash, content, error);
+      recordInsight(itemId, basis.hash, content, error);
+    });
   } finally { running.delete(itemId); }
 }
 
@@ -196,26 +229,34 @@ async function runAnswerPhoto(photoId: string, itemId: string, reader: InsightPr
   const db = getDb();
   const row = db.prepare("SELECT image, attempts FROM item_answer_photo WHERE id = ? AND item_id = ? AND status = 'reading'").get(photoId, itemId) as { image: Uint8Array; attempts: number } | undefined;
   if (!row) return;
-  let status: AnswerPhotoStatus; let text: string | null = null; let error: string | null = null;
-  try {
-    const context = getLearningContext(itemId)?.context;
-    if (!context?.questionText.trim()) throw new AiError('unsupported', '题目文字还不完整');
-    const reading = (await reader.readAnswerPhoto({ context, photo: Buffer.from(row.image), background: true })).value;
-    status = reading.found ? 'done' : 'not_found';
-    text = reading.text;
-  } catch (caught) {
-    // 名额让给了前台请求：照片还在「转写中」，不计次数，下次空闲再做。
-    if (caught instanceof PreemptedError) return;
-    error = caught instanceof AiError ? caught.kind : 'internal';
-    status = row.attempts + 1 >= ANSWER_READ_ATTEMPTS ? 'failed' : 'reading';
-  }
-  try {
-    // 学生在转写期间自己改了文字（status 已不是 reading）就不覆盖。
-    const changed = db.prepare("UPDATE item_answer_photo SET status = ?, text = ?, attempts = attempts + 1, error = ?, updated_at = ? WHERE id = ? AND status = 'reading'")
-      .run(status, text, error, now(), photoId).changes;
-    if (changed && status !== 'reading') audit(`item_answer_photo_${status}`, 'item', itemId);
-  } catch { /* 题目已不在 */ }
-  if (status === 'done') prioritizeInsight(itemId);
+  await runWithTrace({ kind: 'answer_read', entityType: 'item', entityId: itemId, jobId: photoId }, async () => {
+    let status: AnswerPhotoStatus; let text: string | null = null; let error: string | null = null;
+    try {
+      const context = getLearningContext(itemId)?.context;
+      if (!context?.questionText.trim()) throw new AiError('unsupported', '题目文字还不完整');
+      const reading = (await reader.readAnswerPhoto({ context, photo: Buffer.from(row.image), background: true })).value;
+      status = reading.found ? 'done' : 'not_found';
+      text = reading.text;
+      if (!reading.found) setTraceOutcome({ outcome: 'degraded', ruleCode: 'answer_read.not_found' });
+    } catch (caught) {
+      // 名额让给了前台请求：照片还在「转写中」，不计次数，下次空闲再做。
+      if (caught instanceof PreemptedError) { skipCurrentTrace(); return; }
+      error = caught instanceof AiError ? caught.kind : 'internal';
+      status = row.attempts + 1 >= ANSWER_READ_ATTEMPTS ? 'failed' : 'reading';
+      setTraceErrorOutcome(caught, {
+        outcome: caught instanceof AiError && caught.kind === 'invalid_json' ? 'rule_failed' : 'model_failed',
+        errorCode: error,
+        ruleDetail: caught instanceof Error ? caught.message : undefined,
+      });
+    }
+    try {
+      // 学生在转写期间自己改了文字（status 已不是 reading）就不覆盖。
+      const changed = db.prepare("UPDATE item_answer_photo SET status = ?, text = ?, attempts = attempts + 1, error = ?, updated_at = ? WHERE id = ? AND status = 'reading'")
+        .run(status, text, error, now(), photoId).changes;
+      if (changed && status !== 'reading') audit(`item_answer_photo_${status}`, 'item', itemId);
+    } catch { /* 题目已不在 */ }
+    if (status === 'done') prioritizeInsight(itemId);
+  });
 }
 
 function eligibleItems(options: InsightQueueOptions, onlyWithoutInsight: boolean): string[] {
@@ -321,8 +362,38 @@ export function requestInsight(itemId: string, options: { retry?: boolean } = {}
   if (current.state === 'ready' || current.state === 'generating') return current;
   // 排着（含失败后等自动再试）：记下来，录入再早的题也会再试（进程重启后靠这次打开补回来）。
   if (current.state === 'queued') { requested.add(itemId); return current; }
-  if (current.state === 'failed' && (!options.retry || current.rateLimited)) return current;
-  if (rateLimited(itemId)) return { state: 'failed', rateLimited: true };
+  if (current.state === 'failed' && (!options.retry || current.rateLimited)) {
+    if (options.retry && current.rateLimited) {
+      const status = rateLimitStatus(itemId);
+      recordAiTrace({
+        startedAt: new Date().toISOString(),
+        durationMs: 0,
+        kind: 'insight',
+        outcome: 'blocked',
+        entityType: 'item',
+        entityId: itemId,
+        ruleCode: 'insight.hourly_rate_limited',
+        ruleDetail: `${status.count}/${INSIGHT_RATE_LIMIT} in 60m`,
+        errorCode: 'rate_limited',
+      });
+    }
+    return current;
+  }
+  const status = rateLimitStatus(itemId);
+  if (status.limited) {
+    recordAiTrace({
+      startedAt: new Date().toISOString(),
+      durationMs: 0,
+      kind: 'insight',
+      outcome: 'blocked',
+      entityType: 'item',
+      entityId: itemId,
+      ruleCode: 'insight.hourly_rate_limited',
+      ruleDetail: `${status.count}/${INSIGHT_RATE_LIMIT} in 60m`,
+      errorCode: 'rate_limited',
+    });
+    return { state: 'failed', rateLimited: true };
+  }
   prioritizeInsight(itemId, options.retry === true);
   return { state: 'queued' };
 }

@@ -7,6 +7,16 @@ import type { ExplainerScript } from '../explainer/script.js';
 /** requestId：这次请求的编号（响应头 x-sel-request-id 同一个值）；页面上显示成「错误编号」，排查时在服务器日志里按它找。 */
 export interface ApiError { error: { code: string; message: string; requestId?: string } }
 
+/** 开发者模式下展示的轻量追踪编号（绝不含题目正文、照片或模型载荷）。 */
+export interface DebugTraceBadge {
+  traceId: string;
+  outcome: 'succeeded' | 'model_failed' | 'rule_failed' | 'degraded' | 'blocked';
+  ruleCode?: string | null;
+  ruleDetail?: string | null;
+  errorCode?: string | null;
+  lastFailureRule?: string | null;
+}
+
 /** 错题本的四档状态（见 notebook.ts）。 */
 export type NotebookStatusGroup = 'todo' | 'practicing' | 'mastered' | 'stable';
 
@@ -64,11 +74,11 @@ export interface ItemTrace { id: string; label: string | null; text: string }
  * unavailable：题目文字不完整等，没法生成；failed：没生成出来，retryable 为 false 时是一小时内问得太多。
  */
 export type ItemInsight =
-  | { state: 'none' }
-  | { state: 'queued' }
-  | { state: 'generating' }
-  | { state: 'unavailable'; message: string }
-  | { state: 'failed'; message: string; retryable: boolean }
+  | { state: 'none'; trace?: DebugTraceBadge | null }
+  | { state: 'queued'; trace?: DebugTraceBadge | null }
+  | { state: 'generating'; trace?: DebugTraceBadge | null }
+  | { state: 'unavailable'; message: string; trace?: DebugTraceBadge | null }
+  | { state: 'failed'; message: string; retryable: boolean; trace?: DebugTraceBadge | null }
   | {
     state: 'ready';
     /** 各小问的最终答案（可含 $…$ 公式）。 */
@@ -79,6 +89,7 @@ export type ItemInsight =
     warnings: string[];
     /** 几何、函数图像这类题的交互图（无网络的沙箱页）；没有时为 null。 */
     figureUrl: string | null;
+    trace?: DebugTraceBadge | null;
   };
 
 /** 学生拍照录入的答案：reading 转写中；done 有文字（可改）；not_found 照片里没找到这道题；failed 没转写出来。 */
@@ -91,12 +102,12 @@ export interface ItemAnswerPhoto { id: string; status: 'reading' | 'done' | 'not
  * failed：没生成出来，retryable 为 true 时可点重试（尝试次数被限时为 false）。remainingToday：今天还能生成几条（北京自然日，失败不计）。
  */
 export type ItemExplainer =
-  | { state: 'unavailable'; message: string }
-  | { state: 'none'; remainingToday: number }
-  | { state: 'limit'; remainingToday: 0; message: string }
-  | { state: 'queued' | 'generating'; stage: 'script' | 'voice' | null; remainingToday: number }
-  | { state: 'ready'; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; remainingToday: number; warnings: string[] }
-  | { state: 'failed'; message: string; retryable: boolean; remainingToday: number };
+  | { state: 'unavailable'; message: string; trace?: DebugTraceBadge | null }
+  | { state: 'none'; remainingToday: number; trace?: DebugTraceBadge | null }
+  | { state: 'limit'; remainingToday: 0; message: string; trace?: DebugTraceBadge | null }
+  | { state: 'queued' | 'generating'; stage: 'script' | 'voice' | null; remainingToday: number; trace?: DebugTraceBadge | null }
+  | { state: 'ready'; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; remainingToday: number; warnings: string[]; trace?: DebugTraceBadge | null }
+  | { state: 'failed'; message: string; retryable: boolean; remainingToday: number; trace?: DebugTraceBadge | null };
 
 /** 学生自己记的备注；没记过时 text 为空串、updatedAt 为 null。 */
 export interface ItemRemark { text: string; updatedAt: string | null }
@@ -126,6 +137,7 @@ export interface ItemDetailResponse {
   category: { grade: string; subject: string; chapter: string; stages: string[]; subjects: string[]; chapterOptions: ChapterOptions[] };
   /** 材料流程的题：可以看整页材料与批改来源（旧页面）。 */
   materialUrl: string | null;
+  trace?: DebugTraceBadge | null;
 }
 
 export interface DiscardResponse { removed: string[]; failed: { id: string; message: string }[] }
@@ -140,6 +152,8 @@ export interface SettingsResponse {
   /** ISO 时间或 null：邀请码快到期提醒。 */
   inviteExpires: string | null;
   version: string;
+  /** 服务端是否将该账号列入测试白名单（SEL_DEBUG_STUDENT_IDS）。 */
+  debugEligible?: boolean;
 }
 
 /** 拍照上传该走哪套端点：旧识别流程（/s/capture）还是材料流程（/s/materials/*）。 */
@@ -256,6 +270,7 @@ export interface IntakePhoto {
   /** 没有批改痕迹的页：等学生勾选的候选题。 */
   candidates: IntakeCandidate[];
   failure: { title: string; detail: string; retryable: boolean } | null;
+  trace?: DebugTraceBadge | null;
 }
 
 export interface IntakeResponse {

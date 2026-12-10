@@ -55,7 +55,7 @@ const SYSTEM = `只提取图片中可见的学习材料，不作答、不批改�
 export class MaterialProviderError extends Error {
   /** For invalid_output: the start of the model body that failed validation, so the cause can be read from the job record instead of replayed. */
   detail?: string;
-  constructor(readonly code: string, message: string, readonly retryable: boolean) { super(message); this.name = 'MaterialProviderError'; }
+  constructor(readonly code: string, message: string, readonly retryable: boolean, readonly ruleCode?: string) { super(message); this.name = 'MaterialProviderError'; }
 }
 const INVALID_OUTPUT_DETAIL_CHARS = 4000;
 function withDetail(error: unknown, value: unknown): unknown {
@@ -65,26 +65,26 @@ function withDetail(error: unknown, value: unknown): unknown {
   return error;
 }
 export class PartialMaterialExtractionError extends MaterialProviderError {
-  constructor(readonly extraction: Extraction, readonly failure: MaterialProviderError) { super(failure.code, failure.message, failure.retryable); this.name = 'PartialMaterialExtractionError'; }
+  constructor(readonly extraction: Extraction, readonly failure: MaterialProviderError) { super(failure.code, failure.message, failure.retryable, failure.ruleCode); this.name = 'PartialMaterialExtractionError'; }
 }
-const invalid = (): never => { throw new MaterialProviderError('invalid_output', '材料提取结果未通过来源或结构校验。', false); };
-function record(value: unknown): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid(); return value as Record<string, unknown>; }
-function str(value: unknown, max = 16_000): string { if (typeof value !== 'string' || value.length > max) return invalid(); return value; }
-function nullable(value: unknown, max = 256): string | null { return value === null ? null : str(value, max); }
-function list(value: unknown): string[] { if (!Array.isArray(value) || value.length > 128) return invalid(); return value.map(v => str(v, 1000)); }
+const invalid = (ruleCode?: string): never => { throw new MaterialProviderError('invalid_output', '材料提取结果未通过来源或结构校验。', false, ruleCode); };
+function record(value: unknown, ruleCode = 'schema.not_object'): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) return invalid(ruleCode); return value as Record<string, unknown>; }
+function str(value: unknown, max = 16_000, ruleCode = 'schema.invalid_string'): string { if (typeof value !== 'string' || value.length > max) return invalid(ruleCode); return value; }
+function nullable(value: unknown, max = 256, ruleCode = 'schema.invalid_string'): string | null { return value === null ? null : str(value, max, ruleCode); }
+function list(value: unknown, ruleCode = 'schema.invalid_list'): string[] { if (!Array.isArray(value) || value.length > 128) return invalid(ruleCode); return value.map(v => str(v, 1000, ruleCode)); }
 /** Model output: an omitted or null list of remarks (warnings, uncertainties) means "none"; anything else present must still be a valid list. */
 function optionalList(value: unknown): string[] { return value === undefined || value === null ? [] : list(value); }
-function integer(value: unknown, min: number): number { if (!Number.isSafeInteger(value) || (value as number) < min) return invalid(); return value as number; }
-function page(value: unknown): number | null { return value === null ? null : integer(value, 1); }
-function number(value: unknown): string | null { const n = nullable(value, 64); if (n !== null && (!n.trim() || /[\r\n]/.test(n))) return invalid(); return n; }
-function bool(value: unknown): boolean { if (typeof value !== 'boolean') return invalid(); return value; }
+function integer(value: unknown, min: number, ruleCode = 'schema.invalid_integer'): number { if (!Number.isSafeInteger(value) || (value as number) < min) return invalid(ruleCode); return value as number; }
+function page(value: unknown): number | null { return value === null ? null : integer(value, 1, 'schema.invalid_page'); }
+function number(value: unknown): string | null { const n = nullable(value, 64, 'schema.invalid_number'); if (n !== null && (!n.trim() || /[\r\n]/.test(n))) return invalid('schema.invalid_number'); return n; }
+function bool(value: unknown, ruleCode = 'schema.invalid_boolean'): boolean { if (typeof value !== 'boolean') return invalid(ruleCode); return value; }
 function role(value: unknown): MaterialRole {
   // A one-element list is the same single role; several roles for one region stay invalid.
   const one = Array.isArray(value) && value.length === 1 ? value[0] : value;
-  if (!ROLES.includes(one as MaterialRole)) return invalid(); return one as MaterialRole;
+  if (!ROLES.includes(one as MaterialRole)) return invalid('schema.invalid_role'); return one as MaterialRole;
 }
 /** Each request is bound to one image, candidate or question, so an omitted echo adds nothing; a different echo is a mix-up. */
-function echoed(value: unknown, expected: unknown): void { if (value !== undefined && value !== expected) invalid(); }
+function echoed(value: unknown, expected: unknown, ruleCode = 'schema.echo_mismatch'): void { if (value !== undefined && value !== expected) invalid(ruleCode); }
 /**
  * Models with json_object output sometimes wrap the requested object (`{schema: {...}}`, `{result: {...}}`)
  * or mirror the request and put it in a one-item list. Unwrap only those shapes, and only when the inner
@@ -120,18 +120,18 @@ function box(value: unknown): Box {
     const v = normalized as Record<string, unknown> | null;
     const n = (field: string): number => v && typeof v[field] === 'number' && Number.isFinite(v[field]) ? v[field] as number : Number.NaN;
     const x = n('x'), y = n('y'), width = n('width'), height = n('height');
-    if ([x, y, width, height].some(Number.isNaN) || x + width > 1 + BOX_EDGE_TOLERANCE || y + height > 1 + BOX_EDGE_TOLERANCE) return invalid();
+    if ([x, y, width, height].some(Number.isNaN) || x + width > 1 + BOX_EDGE_TOLERANCE || y + height > 1 + BOX_EDGE_TOLERANCE) return invalid('locate.box_out_of_range');
     const clamp = (size: number, offset: number): number => Math.round(Math.min(size, 1 - offset) * 1e4) / 1e4;
-    try { return validateBox({ x, y, width: clamp(width, x), height: clamp(height, y) }); } catch { return invalid(); }
+    try { return validateBox({ x, y, width: clamp(width, x), height: clamp(height, y) }); } catch { return invalid('locate.box_out_of_range'); }
   }
 }
 function identity(value: unknown, source: MaterialSource): void {
   if (value === undefined) return;
-  const v = record(value);
-  if (v.assetId !== source.assetId || v.revision !== source.revision || v.sourceHash !== source.sourceHash) invalid();
+  const v = record(value, 'schema.source_not_object');
+  if (v.assetId !== source.assetId || v.revision !== source.revision || v.sourceHash !== source.sourceHash) invalid('read.source_echo_mismatch');
 }
 function documentClues(value: unknown): DocumentClues {
-  const v = record(value); return { title: nullable(v.title), subject: nullable(v.subject), date: nullable(v.date), printedCode: nullable(v.printedCode), page: page(v.page) };
+  const v = record(value, 'locate.document_not_object'); return { title: nullable(v.title), subject: nullable(v.subject), date: nullable(v.date), printedCode: nullable(v.printedCode), page: page(v.page) };
 }
 type Candidate = { key: string; fragmentId: string; role: MaterialRole; box: Box; number: string | null; subpart: string | null; page: number | null; order: number; requiresDiagram: boolean };
 /**
@@ -148,21 +148,25 @@ function regionKey(candidate: Candidate): string {
  * page, so it is normalised to the printed number instead of being rejected as a mix-up.
  */
 function inventory(value: unknown, source: MaterialSource, pageIndex?: number): { document: DocumentClues; candidates: Candidate[]; warnings: string[] } {
-  const v = record(unwrap(value, 'candidates')); identity(v.source, source);
-  if (!Array.isArray(v.candidates) || v.candidates.length > 128) return invalid();
+  const v = record(unwrap(value, 'candidates'), 'locate.not_object'); identity(v.source, source);
+  if (!Array.isArray(v.candidates) || v.candidates.length > 128) return invalid('locate.candidates_invalid');
   const keys = new Set<string>(); const orders = new Set<number>(); const document = documentClues(v.document);
   const candidates = v.candidates.map(raw => {
-    const c = record(raw); const key = str(c.key, 64); const order = integer(c.order, 0);
+    const c = record(raw, 'locate.candidate_not_object'); const key = str(c.key, 64, 'locate.invalid_key'); const order = integer(c.order, 0, 'locate.invalid_order');
     let p = page(c.page);
     if (document.page !== null && p !== null && p !== document.page && pageIndex !== undefined && p === pageIndex) p = document.page;
-    if (!key || keys.has(key) || orders.has(order) || (document.page !== null && p !== null && p !== document.page)) return invalid();
+    if (!key) return invalid('locate.empty_key');
+    if (keys.has(key)) return invalid('locate.duplicate_key');
+    if (orders.has(order)) return invalid('locate.duplicate_order');
+    if (document.page !== null && p !== null && p !== document.page) return invalid('locate.page_mismatch');
     keys.add(key); orders.add(order);
-    return { key, fragmentId: newId('mfr'), role: role(c.role), box: box(c.box !== undefined && c.box !== null ? c.box : c.bbox), number: number(c.number), subpart: number(c.subpart), page: p, order, requiresDiagram: bool(c.requiresDiagram) };
+    return { key, fragmentId: newId('mfr'), role: role(c.role), box: box(c.box !== undefined && c.box !== null ? c.box : c.bbox), number: number(c.number), subpart: number(c.subpart), page: p, order, requiresDiagram: bool(c.requiresDiagram, 'locate.invalid_requires_diagram') };
   });
   let previousPage: number | null = null;
   for (let i = 0; i < candidates.length; i++) {
     const current = candidates[i]!;
-    if ((i > 0 && current.order <= candidates[i - 1]!.order) || (current.page !== null && previousPage !== null && current.page < previousPage)) return invalid();
+    if (i > 0 && current.order <= candidates[i - 1]!.order) return invalid('locate.order_not_increasing');
+    if (current.page !== null && previousPage !== null && current.page < previousPage) return invalid('locate.page_order_decreasing');
     if (current.page !== null) previousPage = current.page;
   }
   return { document, candidates, warnings: optionalList(v.warnings) };
@@ -174,22 +178,23 @@ type SetPageRef = { source: MaterialSource; pageIndex: number };
  * come back from that checkpoint as `{}` on resume.
  */
 function inventorySet(value: unknown, pages: SetPageRef[]): Record<string, ReturnType<typeof inventory>> {
-  const v = Array.isArray(value) ? { pages: value } : record(unwrap(value, 'pages'));
-  const list = Array.isArray(v.pages) ? v.pages : typeof v.assetId === 'string' ? [v] : invalid();
-  if (list.length > 8) return invalid();
+  const v = Array.isArray(value) ? { pages: value } : record(unwrap(value, 'pages'), 'locate_set.not_object');
+  const list = Array.isArray(v.pages) ? v.pages : typeof v.assetId === 'string' ? [v] : invalid('locate_set.pages_invalid');
+  if (list.length > 8) return invalid('locate_set.too_many_pages');
   const found: Record<string, ReturnType<typeof inventory>> = {};
   for (const raw of list) {
-    const page = record(raw);
-    const assetId = str(page.assetId, 128);
+    const page = record(raw, 'locate_set.page_not_object');
+    const assetId = str(page.assetId, 128, 'locate_set.invalid_asset_id');
     const ref = pages.find(item => item.source.assetId === assetId);
-    if (!ref || Object.hasOwn(found, assetId)) return invalid();
+    if (!ref) return invalid('locate_set.unknown_asset_id');
+    if (Object.hasOwn(found, assetId)) return invalid('locate_set.duplicate_asset_id');
     found[assetId] = inventory(page, ref.source, ref.pageIndex);
   }
   return found;
 }
 function reference(value: unknown, source: MaterialSource, candidate: Candidate): Record<string, unknown> {
   // A mirrored request item carries the candidate as `key`; either name must match when present.
-  const v = record(value); identity(v.source, source); echoed(v.candidateKey, candidate.key); echoed(v.key, candidate.key); return v;
+  const v = record(value, 'read.not_object'); identity(v.source, source); echoed(v.candidateKey, candidate.key, 'read.candidate_echo_mismatch'); echoed(v.key, candidate.key, 'read.candidate_echo_mismatch'); return v;
 }
 function readFragment(value: unknown, source: MaterialSource, candidate: Candidate): { text: string; uncertainties: string[] } {
   const v = reference(unwrap(value, 'text'), source, candidate); return { text: str(v.text), uncertainties: optionalList(v.uncertainties) };
@@ -232,10 +237,10 @@ function pickVerifyObject(value: unknown, candidate: Candidate): unknown {
   return unwrap(value, 'check');
 }
 function interpretVerify(value: Record<string, unknown>, readUncertainties: string[]): { check: Fragment['check']; uncertainties: string[] } {
-  if (!VERIFY_CHECKS.includes(value.check as string)) return invalid();
-  const uncertainties = value.uncertainties === undefined || value.uncertainties === null ? [] : list(value.uncertainties);
+  if (!VERIFY_CHECKS.includes(value.check as string)) return invalid('verify.invalid_check');
+  const uncertainties = value.uncertainties === undefined || value.uncertainties === null ? [] : list(value.uncertainties, 'verify.invalid_uncertainties');
   const coverageOmitted = value.coverage === undefined || value.coverage === null;
-  if (!coverageOmitted && !VERIFY_COVERAGE.includes(value.coverage as string)) return invalid();
+  if (!coverageOmitted && !VERIFY_COVERAGE.includes(value.coverage as string)) return invalid('verify.invalid_coverage');
   const textOmitted = value.textMatches === undefined;
   const roleOmitted = value.roleMatches === undefined;
   const textMatches = textOmitted ? true : bool(value.textMatches);
@@ -343,7 +348,7 @@ function fragmentSchema<T>(validate: (value: unknown) => T): (value: unknown) =>
     try { return validate(value); }
     catch (error) {
       if (error instanceof MaterialProviderError && error.code === 'invalid_output' && !error.retryable) {
-        const retryable = new MaterialProviderError(error.code, error.message, true);
+        const retryable = new MaterialProviderError(error.code, error.message, true, error.ruleCode);
         if (error.detail !== undefined) retryable.detail = error.detail;
         // Keep where the output was rejected, for the call record and replays.
         if (error.stack) retryable.stack = error.stack;
@@ -832,19 +837,19 @@ export type MaterialActionBinding = {
     };
 };
 export function validateMaterialAnswer(value: MaterialAnswerOutput, fragments: Fragment[]): MaterialAnswerOutput {
-    const v = record(value);
-    const text = str(v.text, 40000);
+    const v = record(value, 'answer.not_object');
+    const text = str(v.text, 40000, 'answer.invalid_text');
     if (!text.trim() || !Array.isArray(v.fragmentIds) || v.fragmentIds.length !== fragments.length)
-        return invalid();
-    const ids = list(v.fragmentIds);
+        return invalid('answer.invalid_schema');
+    const ids = list(v.fragmentIds, 'answer.invalid_fragment_ids');
     if (new Set(ids).size !== ids.length || fragments.some(f => !ids.includes(f.fragmentId)))
-        return invalid();
-    const run = record(v.run);
+        return invalid('answer.unknown_fragment_ref');
+    const run = record(v.run, 'answer.invalid_run');
     if (run.stage !== 'material_answer' || typeof run.model !== 'string' || !run.model.trim() || typeof run.durationMs !== 'number' || !Number.isFinite(run.durationMs) || run.durationMs < 0 || run.thinking !== false || typeof run.promptVersion !== 'string' || !Number.isSafeInteger(run.maxTokens) || Number(run.maxTokens) < 1)
-        return invalid();
+        return invalid('answer.invalid_run');
     for (const key of ['promptTokens', 'completionTokens'])
         if (run[key] !== null && (!Number.isSafeInteger(run[key]) || Number(run[key]) < 0))
-            return invalid();
+            return invalid('answer.invalid_run');
     return { text, fragmentIds: ids, run: value.run };
 }
 export function createMaterialActionProvider(options: MaterialProviderOptions, binding: MaterialActionBinding): MaterialGradingProvider {
@@ -992,12 +997,12 @@ export function blocksProvisionalGrade(f:Fragment):boolean {
  return f.role!=='diagram'&&!f.text.trim();
 }
 export function validateMaterialGrade(value:MaterialGradeOutput,input:{stem:Fragment[];work:Fragment[]},options?:{provisional?:boolean}):MaterialGradeOutput {
- const v=record(value);if(!['correct','partial','incorrect','uncertain'].includes(String(v.result))||!Array.isArray(v.findings)||!v.findings.length||v.findings.length>128)return invalid();
- const findings=v.findings.map(raw=>{const f=record(raw),ids=list(f.fragmentIds),text=str(f.text,4000);if(!text.trim()||!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!input.work.some(w=>w.fragmentId===id)))return invalid();return {fragmentIds:ids,text};});
- const run=record(v.run);if(run.stage!=='material_grade')return invalid();
+ const v=record(value,'grade.not_object');if(!['correct','partial','incorrect','uncertain'].includes(String(v.result))||!Array.isArray(v.findings)||!v.findings.length||v.findings.length>128)return invalid('grade.invalid_schema');
+ const findings=v.findings.map(raw=>{const f=record(raw,'grade.invalid_finding'),ids=list(f.fragmentIds,'grade.invalid_fragment_ids'),text=str(f.text,4000,'grade.invalid_finding');if(!text.trim()||!ids.length||new Set(ids).size!==ids.length||ids.some(id=>!input.work.some(w=>w.fragmentId===id)))return invalid('grade.unknown_fragment_ref');return {fragmentIds:ids,text};});
+ const run=record(v.run,'grade.invalid_run');if(run.stage!=='material_grade')return invalid('grade.invalid_run');
  validateMaterialAnswer({text:'validation',fragmentIds:[],run:{...value.run,stage:'material_answer'}},[]);
  let score:Grade['score']=null;
- if(v.score!==null&&v.score!==undefined){const raw=record(v.score);const ids=list(raw.rubricFragmentIds);if(typeof raw.earned!=='number'||!Number.isFinite(raw.earned)||typeof raw.total!=='number'||!Number.isFinite(raw.total)||raw.total<=0||raw.earned<0||raw.earned>raw.total)return invalid();
+ if(v.score!==null&&v.score!==undefined){const raw=record(v.score,'grade.invalid_score');const ids=list(raw.rubricFragmentIds,'grade.invalid_score');if(typeof raw.earned!=='number'||!Number.isFinite(raw.earned)||typeof raw.total!=='number'||!Number.isFinite(raw.total)||raw.total<=0||raw.earned<0||raw.earned>raw.total)return invalid('grade.invalid_score');
   const rubric=ids.map(id=>{const f=input.stem.find(f=>f.fragmentId===id);return f?parseScoringRubric(f):null;});
   const total=rubric.reduce((sum,r)=>sum+(r?.total??0),0);
   if(ids.length&&new Set(ids).size===ids.length&&rubric.every(r=>r!==null)&&Math.abs(total-raw.total)<1e-8)score={earned:raw.earned,total:raw.total,rubricFragmentIds:ids};
