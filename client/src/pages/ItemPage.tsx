@@ -15,6 +15,7 @@ import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
 import { api } from '../lib/api';
 import { useLoad } from '../lib/hooks';
+import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { prepare } from '../lib/uploader';
 
 /** 讲解视频播放器按需加载：学生点开才下载这一块（动画引擎 + 音频解码）。 */
@@ -38,6 +39,9 @@ export function ItemPage(): ReactNode {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const { data, error, reload } = useLoad(() => api.item(id), [id]);
+  const [contentEl, setContentEl] = useState<HTMLIonContentElement | null>(null);
+  const [titleEl, setTitleEl] = useState<HTMLElement | null>(null);
+  const headerCollapsed = useHeaderCollapse(contentEl, titleEl);
   const [sheet, setSheet] = useState<'confirm' | null>(null);
   const [editing, setEditing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -213,13 +217,14 @@ export function ItemPage(): ReactNode {
   if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
 
   return <IonPage>
-    <IonHeader className="plain-header ion-no-border">
+    <IonHeader className={`ios-nav-header ion-no-border${headerCollapsed ? ' is-scrolled' : ''}`}>
       <IonToolbar>
         <IonButtons slot="start"><IonBackButton defaultHref="/" text="" data-testid="back-link" /></IonButtons>
+        <IonTitle className="ios-nav-title">{data?.item.chapter ?? ''}</IonTitle>
         <IonButtons slot="end"><IonButton aria-label="更多" data-testid="item-more" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={ellipsisHorizontal} slot="icon-only" /></IonButton></IonButtons>
       </IonToolbar>
     </IonHeader>
-    <IonContent fullscreen className="item">
+    <IonContent fullscreen className="item" ref={(node: HTMLIonContentElement | null) => setContentEl(node)}>
       <IonPopover isOpen={menuEvent !== null} event={menuEvent ?? undefined} onDidDismiss={() => setMenuEvent(null)} dismissOnSelect side="bottom" alignment="end">
         <IonList lines="none">
           <IonItem button detail={false} onClick={editCategory}><IonLabel>修改分类</IonLabel></IonItem>
@@ -238,7 +243,7 @@ export function ItemPage(): ReactNode {
         <div className="sk-card"><IonSkeletonText animated /><IonSkeletonText animated /></div>
       </div> : null}
       {data && item ? <>
-        <h1 className="item-title">{item.chapter}</h1>
+        <h1 className="item-title" ref={setTitleEl}>{item.chapter}</h1>
         <p className="item-subtitle" data-testid="item-category">{[item.shortId, item.grade, item.subject].filter(Boolean).join(' · ')}</p>
         {data.images.map(image => <button key={image.url} type="button" className="item-photo" onClick={() => view(image)} aria-label={`${image.title}，查看大图`} data-testid="item-photo"><img src={image.url} alt={image.title} /></button>)}
         {data.images.some(image => image.title === '原图') ? <p className="item-photo-note" data-testid="item-photo-note">这是你拍的整张照片，点开可以放大。</p> : null}

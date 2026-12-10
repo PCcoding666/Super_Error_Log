@@ -417,6 +417,47 @@ test('设置页：学段、练习即将推出、添加到主屏幕；刷新深�
   await expect(page.getByTestId('intake-done')).toBeVisible();
 });
 
+test('导航栏：未滚动时与底色融为一体，滚过大标题后显示毛玻璃紧凑标题', async ({ page }) => {
+  await pair(page);
+  await page.getByTestId('item-card').first().click();
+  await expect(page.getByTestId('question-text')).toBeVisible();
+  await expect(page.locator('.item-title')).toHaveCount(1);
+  const chapter = (await page.locator('.item-title').textContent())?.trim() ?? '';
+  const readNav = () => page.evaluate(() => {
+    const activePage = [...document.querySelectorAll('.ion-page:not(.ion-page-hidden)')].pop()!;
+    const header = activePage.querySelector('ion-header.ios-nav-header') as HTMLElement;
+    const toolbar = header.querySelector('ion-toolbar') as HTMLElement;
+    const toolbarBg = toolbar.shadowRoot?.querySelector('.toolbar-background') as HTMLElement | null;
+    const title = header.querySelector('ion-title') as HTMLElement;
+    return {
+      isScrolled: header.classList.contains('is-scrolled'),
+      titleOpacity: getComputedStyle(title).opacity,
+      titleText: title.textContent?.trim() ?? '',
+      toolbarBg: toolbarBg ? getComputedStyle(toolbarBg).backgroundColor : '',
+      blur: getComputedStyle(toolbar).backdropFilter || getComputedStyle(toolbar).getPropertyValue('-webkit-backdrop-filter'),
+    };
+  });
+  await expect.poll(() => readNav()).toMatchObject({ isScrolled: false, titleOpacity: '0', toolbarBg: 'rgba(0, 0, 0, 0)' });
+  await page.evaluate(async () => {
+    const content = document.querySelector('ion-content.item') as (HTMLElement & { getScrollElement: () => Promise<HTMLElement> });
+    const scroller = await content.getScrollElement();
+    scroller.scrollTop = 260;
+  });
+  await expect.poll(() => readNav()).toMatchObject({
+    isScrolled: true,
+    titleOpacity: '1',
+    titleText: chapter,
+    toolbarBg: 'rgba(242, 242, 247, 0.78)',
+  });
+  expect((await readNav()).blur).toContain('blur(20px)');
+  // 深色与增强对比度回退验证。
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(() => readNav()).toMatchObject({ toolbarBg: 'rgba(28, 28, 30, 0.78)' });
+  await page.emulateMedia({ contrast: 'more' });
+  await expect.poll(() => readNav()).toMatchObject({ toolbarBg: 'rgb(0, 0, 0)', blur: 'none' });
+  await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference' });
+});
+
 test('深色模式：卡片、分组列表、菜单和弹层里的列表都比底色亮一档，不是黑底黑卡', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await pair(page);
