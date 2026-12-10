@@ -91,6 +91,10 @@ export type ItemInsight =
     figureUrl: string | null;
     trace?: DebugTraceBadge | null;
   };
+type ReadyItemInsight = Extract<ItemInsight, { state: 'ready' }>;
+type _AssertReadyInsightNoCause = Extract<keyof ReadyItemInsight, 'cause' | 'causes' | 'mistake' | 'mistakeCause' | 'errorCause'> extends never ? true : never;
+type _AssertDebugBadgeNoContent = Extract<keyof DebugTraceBadge, 'question' | 'questionText' | 'stem' | 'photo' | 'prompt' | 'raw' | 'remark'> extends never ? true : never;
+export type _ApiContractInvariants = [_AssertReadyInsightNoCause, _AssertDebugBadgeNoContent];
 
 /** 学生拍照录入的答案：reading 转写中；done 有文字（可改）；not_found 照片里没找到这道题；failed 没转写出来。 */
 export interface ItemAnswerPhoto { id: string; status: 'reading' | 'done' | 'not_found' | 'failed'; text: string | null; imageUrl: string }

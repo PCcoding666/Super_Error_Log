@@ -67,6 +67,27 @@ export function masteryTrend(studentId: string): Array<{ status: string; n: numb
     .all(studentId) as Array<{ status: string; n: number }>;
 }
 
+export type ForbiddenParentContentKey =
+  | 'cause'
+  | 'causes'
+  | 'text_excerpt'
+  | 'textExcerpt'
+  | 'remark'
+  | 'question'
+  | 'questionText'
+  | 'stem'
+  | 'photo'
+  | 'photos'
+  | 'image'
+  | 'reflection'
+  | 'ai_suggestion'
+  | 'student_words'
+  | 'handwriting';
+
+type ElementOf<T> = T extends readonly (infer U)[] ? U : T;
+type NestedKeys<T> = keyof T | { [K in keyof T]: keyof ElementOf<T[K]> }[keyof T];
+export type AssertAggregateOnly<T> = Extract<NestedKeys<T>, ForbiddenParentContentKey> extends never ? T : never;
+
 export interface ParentAggregate {
   weeklyCompletion: Array<{ week: string; total: number; attempted: number }>;
   subjectMastery: Array<{ subject: string; mastered: number; total: number }>;
@@ -74,7 +95,7 @@ export interface ParentAggregate {
 }
 
 /** 家长聚合视图：只输出聚合数字与标签名，不含题目原文/反思/图片 */
-export function parentAggregate(studentId: string): ParentAggregate {
+export function parentAggregate(studentId: string): AssertAggregateOnly<ParentAggregate> {
   const db = getDb();
   const weeklyCompletion = db
     .prepare(

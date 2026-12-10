@@ -82,6 +82,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Policy lint
+        run: npm run lint
+
       - name: Build
         run: npm run build
 

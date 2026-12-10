@@ -8,7 +8,7 @@ export type AiMode = 'mock' | 'openai' | 'bailian';
 const wantedMode = (process.env.SEL_AI_MODE ?? 'mock') as AiMode;
 if (!['mock', 'openai', 'bailian'].includes(wantedMode)) throw new Error('SEL_AI_MODE 必须为 mock/openai/bailian');
 const aiMode = wantedMode;
-export const aiModeDegraded = false;
+export const aiModeDegraded: false = false;
 function nonNegativeInt(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
   return value !== undefined && value.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;

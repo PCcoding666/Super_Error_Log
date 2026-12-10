@@ -1,19 +1,27 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { auditFeatureDir } from '../../.claude/skills/verify-sel/src/maintain.js';
+import { FEATURE_SPECS } from '../../scripts/verify-sel/src/featureSpecs.js';
+import { auditCanonicalFeatures, auditFeatureDir, auditFeatureSpecs } from '../../scripts/verify-sel/src/maintain.js';
 
 const repoRoot = path.resolve(import.meta.dirname, '../..');
 const features = path.join(repoRoot, '.claude/skills/verify-sel/features');
+const examples = path.join(repoRoot, 'scripts/verify-sel/examples');
 const sources = [path.join(repoRoot, 'client/src'), path.join(repoRoot, 'src')];
 
 describe('verify-sel feature map', () => {
   it('matches the current client and server source', () => {
-    const report = auditFeatureDir(features, sources);
-    expect(report.outcome, JSON.stringify(report.findings, null, 2)).toBe('clean');
-    expect(report.features).toContain('notebook.md');
-    expect(report.features).toContain('item-detail.md');
+    const specReport = auditFeatureSpecs(FEATURE_SPECS, sources, examples);
+    expect(specReport.outcome, JSON.stringify(specReport.findings, null, 2)).toBe('clean');
+    expect(specReport.features).toContain('notebook');
+    expect(specReport.features).toContain('item-detail');
+    if (existsSync(features)) {
+      const report = auditCanonicalFeatures(features, sources, examples);
+      expect(report.outcome, JSON.stringify(report.findings, null, 2)).toBe('clean');
+      expect(report.features).toContain('notebook.md');
+      expect(report.features).toContain('item-detail.md');
+    }
   });
 
   it('reports a broken heading and a missing test id without editing anything', () => {
