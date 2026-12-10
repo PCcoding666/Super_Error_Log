@@ -36,6 +36,7 @@ function fragmentsFor(question: HelpQuestion, source: { assetId: string; revisio
   });
   const parts = [next('question', question.text)];
   if (question.work) parts.push(next('student_work', question.work));
+  if (question.mark) parts.push(next('teacher_mark', question.mark));
   if (question.reference) parts.push(next('reference_answer', question.reference));
   return parts;
 }

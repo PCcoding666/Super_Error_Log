@@ -84,6 +84,14 @@ function scriptedHelpInsight(questionText: string): Insight | null {
   });
 }
 
+function scriptedHelpExplainer(questionText: string): unknown | null {
+  const file = process.env.SEL_HELP_REAL_ANSWERS?.trim();
+  if (!file) return null;
+  const items = JSON.parse(fs.readFileSync(file, 'utf8')) as Array<{ includes?: string; explainer?: unknown }>;
+  const hit = items.find(item => item.includes && questionText.includes(item.includes));
+  return hit?.explainer ?? null;
+}
+
 export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionProvider, CoachProvider, InsightProvider, ExplainerProvider {
   readonly name = 'mock';
   private manifest: Map<string, FixtureManifestItem> | null = null;
@@ -271,6 +279,10 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
   /** 确定性讲解脚本：question（题干前 60 字）+ steps（tex x+2=6），answer 用传入的 insight 答案；必然通过 validateExplainerScript。 */
   async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
     const e = validateLearningContext(request.context);
+    const scripted = scriptedHelpExplainer(e.questionText);
+    if (scripted) {
+      return { value: scripted, run: { stage: 'explainer', model: 'help-real-paper', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'help-real-paper' } };
+    }
     const script: ExplainerScript = {
       version: 1,
       title: '这道题怎么解',

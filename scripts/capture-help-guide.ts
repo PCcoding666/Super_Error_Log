@@ -17,7 +17,7 @@ import { prepareHelpPages } from './help-real-papers.js';
 
 const OUT = path.resolve('src/portal/help-img');
 const onlyShot = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] ?? '' : '';
-const onlyNames = onlyShot ? new Set([onlyShot]) : null;
+const onlyNames = onlyShot ? new Set(onlyShot.split(',').map(name => name.trim()).filter(Boolean)) : null;
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const BANNED = ['Synthetic', '未分类', '还没有知识点', '稍后给出', '【mock】', '数学小卷', '1 + 1'];
 
@@ -25,7 +25,7 @@ fs.mkdirSync(OUT, { recursive: true });
 
 async function save(page: Page, name: string): Promise<void> {
   if (onlyNames && !onlyNames.has(name)) return;
-  const png = await page.screenshot({ type: 'png', animations: 'disabled' });
+  const png = await page.screenshot({ type: 'png', animations: name === 'item-explainer' ? 'allow' : 'disabled' });
   const file = path.join(OUT, `${name}.webp`);
   await sharp(png).webp({ quality: 58, effort: 5 }).toFile(file);
   console.log(`${name}.webp ${Math.round(fs.statSync(file).size / 1024)}KB`);
@@ -61,6 +61,29 @@ async function stopHost(child: ChildProcess): Promise<void> {
     child.once('exit', () => { clearTimeout(timer); resolve(); });
     if (child.connected) child.send({ stop: true }, () => {}); else child.kill('SIGTERM');
   });
+}
+
+function speechLikeWav(seconds = 1.5): Buffer {
+  const rate = 8000;
+  const samples = Math.round(seconds * rate);
+  const buf = Buffer.alloc(44 + samples);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + samples, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate, 28);
+  buf.writeUInt16LE(1, 32);
+  buf.writeUInt16LE(8, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(samples, 40);
+  for (let i = 0; i < samples; i += 1) {
+    buf[44 + i] = 128 + Math.round(24 * Math.sin((2 * Math.PI * 220 * i) / rate));
+  }
+  return buf;
 }
 
 async function maskInviteCode(page: Page): Promise<void> {
@@ -167,13 +190,33 @@ async function main(): Promise<void> {
     await detail.getByTestId('item-photo').scrollIntoViewIfNeeded();
     await save(page, 'item-detail');
 
-    await page.getByTestId('item-answer').evaluate(element => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
+    await page.getByTestId('item-explainer').evaluate(element => element.scrollIntoView({ block: 'center', inline: 'nearest' }));
     await page.waitForTimeout(300);
     await detail.locator('.item-chapter-name', { hasText: '一元二次方程' }).waitFor();
     await detail.getByTestId('item-tags').getByText('配方法', { exact: true }).waitFor();
     await detail.getByTestId('item-tags').getByText('一元二次方程', { exact: true }).waitFor();
+    await detail.getByTestId('explainer-generate').waitFor();
     await assertReal(page, 'item-answer');
     await save(page, 'item-answer');
+
+    await page.route('**/s/api/items/*/explainer/audio/*', route => route.fulfill({
+      status: 200,
+      contentType: 'audio/wav',
+      body: speechLikeWav(1.5),
+    }));
+    await detail.getByTestId('explainer-generate').click();
+    await detail.getByTestId('explainer-play').waitFor({ timeout: 40_000 });
+    await detail.getByTestId('explainer-play').click();
+    await page.getByTestId('explainer-player').waitFor();
+    await page.locator('[data-testid="explainer-toggle"]:not([disabled])').waitFor({ timeout: 20_000 });
+    await page.getByTestId('explainer-scrubber').fill('4.3');
+    await page.getByTestId('explainer-toggle').click();
+    await page.getByTestId('explainer-start-cue').waitFor({ state: 'hidden' });
+    await page.waitForTimeout(120);
+    await assertReal(page, 'item-explainer');
+    await save(page, 'item-explainer');
+    await page.getByTestId('explainer-close').click();
+    await page.getByTestId('explainer-player').waitFor({ state: 'hidden' });
 
     await detail.getByTestId('item-photo').scrollIntoViewIfNeeded();
     await page.getByTestId('item-more').click();
