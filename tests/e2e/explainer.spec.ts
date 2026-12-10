@@ -153,9 +153,10 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   await expect(page.getByTestId('explainer-start-cue')).toBeHidden();
   await page.getByTestId('explainer-toggle').click(); // 暂停
 
-  // 关闭：回到详情页，播放按钮还在。
+  // 关闭：回到详情页，播放按钮还在，且恢复原来的音频会话（不影响同页「按一下说」录音）。
   await page.getByTestId('explainer-close').click();
   await expect(page.getByTestId('explainer-player')).toBeHidden();
+  expect(await page.evaluate(() => (navigator as unknown as { audioSession?: { type?: string } }).audioSession?.type)).toBe('ambient');
   await expect(page.getByTestId('explainer-play')).toBeVisible();
 
   // 另一道题：当天额度已减一。
