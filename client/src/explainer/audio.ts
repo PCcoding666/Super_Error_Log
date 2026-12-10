@@ -41,3 +41,19 @@ export async function loadClips(ctx: BaseAudioContext, audio: Array<{ lineId: st
     return { lineId, buffer, duration: buffer.length / buffer.sampleRate };
   }));
 }
+
+/**
+ * iOS Safari（17+）里 Web Audio API 默认走 ambient 会话，手机拨到静音模式时外放无声。
+ * 在用户手势开始播放前切到 playback，表现与系统视频一致（忽略静音开关正常外放）。
+ * 不支持 navigator.audioSession 或受限只读环境静默忽略。
+ */
+export function activatePlaybackAudioSession(nav: unknown = typeof navigator !== 'undefined' ? navigator : undefined): void {
+  if (!nav || (typeof nav !== 'object' && typeof nav !== 'function')) return;
+  try {
+    const session = (nav as { audioSession?: { type?: string } | null }).audioSession;
+    if (!session || typeof session !== 'object') return;
+    if (session.type !== 'playback') session.type = 'playback';
+  } catch {
+    // 浏览器不支持 playback 枚举值或属性只读时不影响 AudioContext 正常播放
+  }
+}

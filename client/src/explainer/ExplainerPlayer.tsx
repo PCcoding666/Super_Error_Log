@@ -10,7 +10,7 @@ import { IonButton, IonIcon, IonModal, IonSpinner } from '@ionic/react';
 import { closeOutline, pauseOutline, playOutline, refreshOutline } from 'ionicons/icons';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ItemExplainer } from '../../../src/web/apiTypes';
-import { loadClips } from './audio';
+import { activatePlaybackAudioSession, loadClips } from './audio';
 import type { Engine } from './engine';
 import { buildStage } from './scenes';
 import { buildTimeline, playbackPlan, type Timeline } from './timeline';
@@ -65,6 +65,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
   const play = useCallback((): void => {
     const ctx = ctxRef.current, tl = tlRef.current, engine = engineRef.current;
     if (!ctx || !tl || !engine || phase !== 'ready') return;
+    activatePlaybackAudioSession();
     void ctx.resume(); // iOS 必须在用户手势里恢复
     if (tRef.current >= tl.total - 0.01) tRef.current = 0;
     stopSources();
