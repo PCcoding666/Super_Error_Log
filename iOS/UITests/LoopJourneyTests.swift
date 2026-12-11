@@ -142,19 +142,25 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertFalse(submit.isEnabled)
     XCTAssertNil(server.savedReflection(for: itemID))
 
-    let note = "I will check the sign."
-    field.tap()
-    field.typeText(note)
-    dismissKeyboard(app)
     let state = app.buttons["reflect-state-时间不足"]
     let cause = app.buttons["reflect-cause-计算"]
     let confidence = app.buttons["reflect-mastery-2"]
     for choice in [state, cause, confidence] {
       reveal(choice, in: app)
+      if choice.frame.maxY > app.frame.maxY - choice.frame.height / 2 { app.swipeUp() }
       choice.tap()
+      XCTAssertTrue(choice.isSelected, "学生点选的选项应显示为已选：\(choice.identifier)")
     }
-    reveal(submit, in: app)
     XCTAssertTrue(submit.isEnabled)
+    let note = "I will check the sign."
+    for _ in 0..<6 where !field.isHittable { app.swipeDown() }
+    field.tap()
+    field.typeText(note)
+    let keyboard = app.keyboards.firstMatch
+    for _ in 0..<6 {
+      if submit.isHittable && (!keyboard.exists || submit.frame.maxY < keyboard.frame.minY) { break }
+      app.swipeUp()
+    }
     XCTAssertNil(server.savedReflection(for: itemID), "只有点击提交才能保存复盘")
     submit.tap()
 
@@ -172,28 +178,47 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertEqual(field.value as? String, note, "再打开显示学生保存的总结")
     XCTAssertTrue(state.isSelected)
     XCTAssertTrue(cause.isSelected)
+    XCTAssertEqual(server.savedReflection(for: itemID) as NSDictionary?, saved as NSDictionary)
     XCTAssertEqual(server.followupAskCount, 1, "重开已保存的复盘应直接显示上次记录")
     XCTAssertFalse(server.requestedLegacyPractice)
   }
 
   func testHistoricalQuestionRemainsReadableFromNotebook() throws {
+    try assertHistoricalQuestionHasNoReflectionEntry(status: "stably_mastered", savedNote: "My original note about the sign.")
+  }
+
+  func testQuestionFromOldPracticePacketHasNoReflectionEntry() throws {
+    try assertHistoricalQuestionHasNoReflectionEntry(status: "packet_generated", savedNote: nil)
+  }
+
+  private func assertHistoricalQuestionHasNoReflectionEntry(status: String, savedNote: String?) throws {
     continueAfterFailure = false
     let server = try SyntheticRecognitionServer()
     defer { server.stop() }
     let stem = "此前收录的合成题：求 x 的值。"
-    let note = "My original note about the sign."
-    let itemID = server.seedRegisteredQuestion(stem, previousWeek: true, status: "stably_mastered", savedSummary: note)
+    let itemID = server.seedRegisteredQuestion(stem, previousWeek: true, status: status, savedSummary: savedNote)
+    let originalRecord = server.savedReflection(for: itemID) as NSDictionary?
     let app = launch(server)
-    let older = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "更早的错题")).firstMatch
-    XCTAssertTrue(older.waitForExistence(timeout: 15))
-    reveal(older, in: app)
-    older.tap()
-    let card = app.buttons["item-card-\(itemID)"]
-    XCTAssertTrue(card.waitForExistence(timeout: 10))
-    reveal(card, in: app)
-    card.tap()
-    XCTAssertTrue(app.staticTexts[stem].waitForExistence(timeout: 10), "旧练习里的错题仍可在错题本打开")
+    openOlderQuestion(itemID, stem: stem, in: app)
     XCTAssertFalse(app.staticTexts["稳了"].exists)
+    XCTAssertFalse(app.buttons["reflect-\(itemID)"].exists, "\(status) 历史题详情不应提供复盘入口")
+    let stored = server.savedReflection(for: itemID) as NSDictionary?
+    XCTAssertEqual(stored?["summary"] as? String, savedNote)
+    XCTAssertEqual(stored, originalRecord)
+    XCTAssertEqual(server.followupAskCount, 0)
+    XCTAssertFalse(server.requestedLegacyPractice)
+  }
+
+  func testPastEligibleQuestionReopensStudentNote() throws {
+    continueAfterFailure = false
+    let server = try SyntheticRecognitionServer()
+    defer { server.stop() }
+    let stem = "上周记录的合成题：算出 x − 1。"
+    let note = "I forgot the minus sign."
+    let itemID = server.seedRegisteredQuestion(stem, previousWeek: true, status: "eligible_for_review", savedSummary: note)
+    let saved = try XCTUnwrap(server.savedReflection(for: itemID))
+    let app = launch(server)
+    openOlderQuestion(itemID, stem: stem, in: app)
     let previous = app.buttons["reflect-\(itemID)"]
     reveal(previous, in: app)
     previous.tap()
@@ -202,6 +227,8 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertEqual(summary.value as? String, note)
     XCTAssertTrue(app.buttons["reflect-state-时间不足"].isSelected)
     XCTAssertTrue(app.buttons["reflect-cause-计算"].isSelected)
+    XCTAssertEqual(saved["masteryFeeling"] as? Int, 1)
+    XCTAssertEqual(server.savedReflection(for: itemID) as NSDictionary?, saved as NSDictionary)
     XCTAssertEqual(server.followupAskCount, 0, "看旧记录时无需发起新追问")
     XCTAssertFalse(server.requestedLegacyPractice)
   }
@@ -330,6 +357,18 @@ final class LoopJourneyTests: XCTestCase {
     app.launchArguments = ["-test-session", session, "-cloud-loopback", "http://127.0.0.1:\(server.port)"]
     app.launch()
     return app
+  }
+
+  private func openOlderQuestion(_ itemID: String, stem: String, in app: XCUIApplication) {
+    let older = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "更早的错题")).firstMatch
+    XCTAssertTrue(older.waitForExistence(timeout: 15))
+    reveal(older, in: app)
+    older.tap()
+    let card = app.buttons["item-card-\(itemID)"]
+    XCTAssertTrue(card.waitForExistence(timeout: 10))
+    reveal(card, in: app)
+    card.tap()
+    XCTAssertTrue(app.staticTexts[stem].waitForExistence(timeout: 10), "以前的错题仍可在错题本打开")
   }
 
   /// 从相册加一张照片，并在首次上传确认上点「同意上传并识别」，等到本周错题出现卡片。
