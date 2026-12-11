@@ -6,8 +6,7 @@
  * study.pccoding666.com 的 GET / 仍是 404；/s、/v1、/v2、/admin 不在这里处理。
  * help.pccoding666.com 子域名暂不使用（DNS 仍是 NXDOMAIN）。不要再按主机名把 GET / 换成这一页。
  * 页面是静态文案。发布包只带 dist/，HTML 随 tsc 编译进去；图片在构建时复制到 dist/portal/help-img/。
- * 联系方式：先问老师那句始终在。微信群「超级错题本天使用户」的二维码写在页面上，2026-11-23 前有效，过期要换图。
- * 邮箱和微信号仍只从环境变量 SEL_HELP_CONTACT_WECHAT / SEL_HELP_CONTACT_EMAIL 读：没设就不显示那一行，代码里不写个人微信号。
+ * 联系方式：先问老师那句始终在；邮箱和微信号只从环境变量 SEL_HELP_CONTACT_WECHAT / SEL_HELP_CONTACT_EMAIL 读：没设就不显示那一行，代码里不写个人微信号。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -29,11 +28,11 @@ export const HELP_GUIDE_IMAGES = [
   'item-detail.webp',
   'item-menu.webp',
   'item-answer.webp',
+  'item-explainer.webp',
   'login.webp',
   'register.webp',
   'register-done.webp',
   'recover.webp',
-  'wechat-group.webp',
   'iphone-confirm.webp',
   'iphone-home.webp',
 ] as const;
@@ -70,7 +69,7 @@ function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
 }
 
-/** 联系方式：老师那句和微信群二维码始终在。邮箱、微信号有哪一项才多出那一行。 */
+/** 联系方式：先问老师那句始终在；邮箱、微信号有哪一项才多出那一行。 */
 function contactHtml(contact: HelpContact): string {
   const rows: string[] = [];
   if (contact.email) {
@@ -81,10 +80,7 @@ function contactHtml(contact: HelpContact): string {
   if (contact.wechat) rows.push(`<div><dt>微信</dt><dd data-contact="wechat">${escapeHtml(contact.wechat)}</dd></div>`);
   const directory = rows.length === 0 ? '' : `<dl class="group">${rows.join('')}</dl>`;
   const none = rows.length === 0 ? ' data-contact="none"' : '';
-  return `<p class="note"${none}>使用中有问题，先问老师。</p>
-<p>也可以加入微信群「超级错题本天使用户」。下面的二维码在 2026 年 11 月 23 日前有效（图上写的是 7 天内、11月23日前），过期后要换成新的。</p>
-<figure class="contact-qr"><img src="/help/img/wechat-group.webp" width="1220" height="2712" alt="微信群「超级错题本天使用户」的入群二维码，图上写着 11月23日前有效。" loading="eager" decoding="async"></figure>
-${directory}`;
+  return `<p class="note"${none}>使用中有问题，先问老师。</p>${directory}`;
 }
 
 /**
@@ -256,8 +252,6 @@ h1 {
 .quiet, .note { margin: 12px 0 0; color: var(--sel-muted); font-size: 15px; line-height: 1.5; }
 .hero-actions { margin: 22px 0 0; }
 .shot-note { margin: 10px 0 0; color: var(--sel-muted); font-size: 14px; line-height: 1.4; text-align: center; }
-.contact-qr { margin: 16px 0 0; max-width: 390px; }
-.contact-qr img { display: block; width: 100%; height: auto; border-radius: 22px; background: #000; }
 .cards + .group { margin-top: 14px; }
 .device {
   margin: 0;
@@ -428,7 +422,7 @@ footer p { margin: 0 0 6px; }
         ${card('register.webp', '注册页：Name、手机号、找回码，以及找回码跟手机号仅用于找回账户。', '注册', '打开 <a href="' + STUDY_URL + 'register">注册页</a>，填写 Name、手机号和找回码。页面上写着「找回码跟手机号仅用于找回账户」。已经有邀请码的，点「已有邀请码，直接登录」。')}
         ${card('register-done.webp', '注册成功页。邀请码已隐去，只在这一页完整显示一次。', '保存邀请码', '注册成功后会显示 12 位邀请码，只在这一页完整显示一次。请截图或点「复制邀请码」，不要发给别人。邀请码 60 天内可以反复登录。图里的邀请码已隐去。')}
         ${card('notebook-empty.webp', '错题本的新增入口：默认单页直接拍，点「单页 ▾」可改成多页。', '拍卷子', '点「新增」就直接拍，默认单页（一张纸）。试卷和答题卡不在同一页时，点旁边的「单页 ▾」改成「多页」，逐页拍完点「完成」。放平、拍全、光线均匀。')}
-        ${card('intake-pick.webp', '录入页列出真实题目。这页没有批改痕迹，勾出做错的题再加入。', '收进错题本', '老师打了叉、或能看出批改痕迹的题，会自动收进来。这页看不出批改痕迹时，勾出做错的题，再点「加入」。认出来的字如果和照片不一样，以照片为准。')}
+        ${card('intake-pick.webp', '录入页把识别为错题的标红排在前面并默认勾选，分隔线下是其他题，底部是加入并完成。', '收进错题本', '识别为错题的会标上红底「错题」并默认勾好；分隔线下面的其他题也能勾选。确认以后点底部「加入 N 道并完成」，题目才收进错题本。认出来的字如果和照片不一样，以照片为准。')}
       </div>
       <p class="note">第一次进入会问初中还是高中。选好以后，错题按这个学段整理。</p>
     </section>
@@ -442,7 +436,8 @@ footer p { margin: 0 0 6px; }
       <div class="cards">
         ${card('notebook-list.webp', '错题本列出真实题目，标题是章节，下面是题目原文。', '错题本', '点进一道题就能看整张原图和认出来的文字。右上角可以筛选，左下角可以搜索。')}
         ${card('item-detail.webp', '题目详情最上面是拍下的整张试卷，下面是这道题的原文。', '看整张原图', '最上面是你拍的整张照片，点开可以放大。字认错了，点「识别错了？改」，以照片为准。')}
-        ${card('item-answer.webp', '详情下半：章节、知识点，以及正确答案。解答标着仅供参考。', '章节和答案', '章节与知识点写在题目下面。正确答案和解题过程标着「仅供参考」。也可以拍照录入答案，或在备注里打字、按一下说。')}
+        ${card('item-answer.webp', '详情下半：章节、知识点、正确答案、讲解视频和错因备注。', '答案、讲解和备注', '章节与知识点写在题目下面。正确答案和解题过程标着「仅供参考」，也可以拍照录入答案。AI 解答好了还能点「生成讲解视频」；错因备注留给你自己打字或「按一下说」。')}
+        ${card('item-explainer.webp', '讲解视频全屏白板：画图分析、列式推导与同步字幕。', '看讲解视频', '点「播放讲解视频」，白板会边画图分析、边一步步列式推导，最后总结套路和二级知识点，随时能拖进度条重听。iPhone 没声音时关掉手机侧边静音模式。')}
         ${card('item-menu.webp', '题目详情右上角菜单：修改分类、改题目文字、不是错题就移除。', '改错字或移出', '右上角「…」里可以修改分类，或改题目文字。这道不该在错题本里，点「不是错题，移除」。')}
         <article class="card card-note">
           <div class="card-copy">
@@ -486,7 +481,8 @@ footer p { margin: 0 0 6px; }
         <div><dt>忘了邀请码</dt><dd>打开 <a href="${STUDY_URL}recover">${STUDY_URL}recover</a>，用注册时的姓名、手机号和找回码换一个新码，记录都在，旧码作废。没设过找回码，或找回码也忘了，找老师。</dd></div>
         <div><dt>打不开相册</dt><dd>安卓上如果桌面图标打开的是一个没有文件选择器的壳，点相册没反应。改用 Chrome 或系统浏览器打开学习页再拍。小米、红米请点页面上的相册入口。</dd></div>
         <div><dt>识别错了</dt><dd>题目详情里点「识别错了？改」，或右上角「…」→「改题目文字」。以照片为准。</dd></div>
-        <div><dt>不是错题</dt><dd>题目详情右上角「…」→「不是错题，移除」。录入页里不相关的题可以左滑删除。</dd></div>
+        <div><dt>不是错题</dt><dd>题目详情右上角「…」→「不是错题，移除」。录入页里还没加入的题取消勾选或点右侧「删除」，已经加入的题可以点「删除」或左滑删除。</dd></div>
+        <div><dt>讲解视频没声音</dt><dd>iPhone 开启静音模式时会把网页配音静音，关掉手机静音模式或戴上耳机即可。刚收进来的题等上方「正确答案」生成好，就能点「生成讲解视频」。</dd></div>
         <div><dt>重复照片</dt><dd>同一张图只保存一次。微信里如果选不了相册，先换到系统浏览器或 Safari 再拍。</dd></div>
         <div><dt>微信里打开</dt><dd>可以先看。添加到桌面和选相册时，点右上角「…」，选「在浏览器打开」（iPhone 上叫「在 Safari 中打开」），再登录一次。登录页上有「复制网址」按钮，粘到浏览器地址栏也行。</dd></div>
       </dl>
