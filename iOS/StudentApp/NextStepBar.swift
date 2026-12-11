@@ -2,10 +2,11 @@ import SwiftUI
 
 // 每屏底部固定的「下一步」按钮，以及主页推入页的路由。
 // 只做实色版；iOS 26 的 Liquid Glass 分支留待以后（下面 #available 里两边现在是同一套实色）。
-// 练习流程已整体下线：路由只剩复盘（说说这道为什么错），从题目详情推入。
+// 原题详情和复盘使用同一个导航栈，提交后回到原题。
 
 /// 从主页推入的流程页。
 enum HomeRoute: Hashable {
+  case item(itemID: String)
   /// 说说这道为什么错。
   case followup(itemID: String)
 }
