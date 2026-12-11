@@ -168,7 +168,7 @@ test('name, phone and recovery-code registration works without JavaScript; the c
     await page.getByRole('link', { name: '首次使用，注册账号' }).click();
     await expect(page.getByRole('heading', { name: '注册账号' })).toBeVisible();
     await expect(page.getByLabel('注册码（8 位，老师发的）')).toHaveCount(0);
-    await page.getByLabel('Name').fill('合成浏览器学生');
+    await page.getByLabel('姓名').fill('合成浏览器学生');
     await page.getByLabel('手机号', { exact: true }).fill('+6587654321');
     await page.getByLabel('找回码').fill('2580');
     await page.getByRole('button', { name: '注册并生成邀请码' }).click();
@@ -214,7 +214,7 @@ test('registration refuses an easy-to-guess recovery code on the server too, and
   await expect(page.getByRole('link', { name: '《个人信息处理规则》' })).toHaveCount(0);
   // 绕过浏览器端的格式检查，确认服务端也拦。
   await page.locator('#register-form').evaluate(form => form.setAttribute('novalidate', ''));
-  await page.getByLabel('Name').fill('合成无码学生');
+  await page.getByLabel('姓名').fill('合成无码学生');
   await page.getByLabel('手机号', { exact: true }).fill('+6587650000');
   await page.getByLabel('找回码').fill('1234');
   await page.getByRole('button', { name: '注册并生成邀请码' }).click();
@@ -228,7 +228,7 @@ test('registration refuses an easy-to-guess recovery code on the server too, and
 
 test('empty or easy recovery code is marked on the field without leaving the register page', async ({ page }) => {
   await page.goto(base + '/s/register');
-  await page.getByLabel('Name').fill('pctest002');
+  await page.getByLabel('姓名').fill('pctest002');
   await page.getByLabel('手机号', { exact: true }).fill('18924082429');
   await page.getByRole('button', { name: '注册并生成邀请码' }).click();
   await expect(page).toHaveURL(/\/s\/register$/);
@@ -269,14 +269,14 @@ test('a controlled service worker still shows register validation instead of the
     await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
     // 客户端会先拦住好猜的码；关掉它，确认服务端的 400 也不会被 Service Worker 换成离线页。
     await page.locator('#register-form').evaluate(form => form.setAttribute('novalidate', ''));
-    await page.getByLabel('Name').fill('pctest002');
+    await page.getByLabel('姓名').fill('pctest002');
     await page.getByLabel('手机号', { exact: true }).fill('18924082429');
     await page.getByLabel('找回码').fill('4567');
     await page.getByRole('button', { name: '注册并生成邀请码' }).click();
     await expect(page.getByTestId('offline-title')).toHaveCount(0);
     await expect(page.getByTestId('register-pin-error')).toBeVisible();
     await expect(page.getByTestId('problem')).toContainText('4 位数字');
-    await expect(page.getByLabel('Name')).toHaveValue('pctest002');
+    await expect(page.getByLabel('姓名')).toHaveValue('pctest002');
     await page.getByLabel('找回码').fill('2580');
     await page.getByRole('button', { name: '注册并生成邀请码' }).click();
     await expect(page.getByRole('heading', { name: '注册成功' })).toBeVisible();
@@ -460,5 +460,38 @@ test('invite login form still works cleanly with JavaScript disabled (#245)', as
     await expect(page.getByRole('heading', { name: '我的邀请码' })).toBeVisible();
   } finally {
     await context.close();
+  }
+});
+
+test('login & registration pages simplify copy, use 24px cards, disclosure, and keep clearance (#258)', async ({ page }) => {
+  await page.goto(base + '/s/');
+  await expect(page.getByTestId('login-card')).toHaveCSS('border-radius', '24px');
+  const disclosure = page.getByTestId('login-help-disclosure');
+  await expect(disclosure).toBeVisible();
+  expect(await disclosure.evaluate(el => el.hasAttribute('open'))).toBe(false);
+  await disclosure.locator('summary').click();
+  expect(await disclosure.evaluate(el => el.hasAttribute('open'))).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const loginOpenClearance = await page.evaluate(() => ({
+    hintBottom: document.querySelector('.login-recover-hint')!.getBoundingClientRect().bottom,
+    barTop: document.querySelector('[data-testid="next-step-bar"]')!.getBoundingClientRect().top,
+  }));
+  expect(loginOpenClearance.hintBottom).toBeLessThanOrEqual(loginOpenClearance.barTop);
+
+  await page.goto(base + '/s/register');
+  await expect(page.getByLabel('姓名')).toBeVisible();
+  for (const vp of [{ width: 390, height: 844, font: '100%' }, { width: 320, height: 740, font: '200%' }]) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.evaluate(font => {
+      document.documentElement.style.setProperty('font-size', font);
+      window.scrollTo(0, document.body.scrollHeight);
+    }, vp.font);
+    const metrics = await page.evaluate(() => {
+      const link = document.querySelector('[data-testid="login-link"]')!.getBoundingClientRect();
+      const bar = document.querySelector('[data-testid="next-step-bar"]')!.getBoundingClientRect();
+      return { linkBottom: link.bottom, barTop: bar.top, overflow: document.documentElement.scrollWidth - window.innerWidth };
+    });
+    expect(metrics.linkBottom, `${vp.width}x${vp.height} @ ${vp.font}`).toBeLessThanOrEqual(metrics.barTop);
+    expect(metrics.overflow, `no horizontal overflow on /s/register at ${vp.width}x${vp.height}`).toBeLessThanOrEqual(0);
   }
 });
