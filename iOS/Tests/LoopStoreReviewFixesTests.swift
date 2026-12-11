@@ -2,25 +2,19 @@ import XCTest
 import Foundation
 @testable import StudentCore
 
-// T6c RED：T6b 审查小修——updateClient / clearError / 接受与直改防连点 /
-// 打印三种失败统一为 failed / cropFileURL 失败不写 lastError / 修改重试标记。
+// 审查小修——updateClient / clearError / 接受与直改防连点 /
+// cropFileURL 失败不写 lastError / 修改重试标记。打印随练习整体下线，相关用例随之移除。
 @MainActor final class LoopStoreReviewFixesTests: XCTestCase {
   static let itemID = "itm_0a1b2c3d4e5f6071"
-  static let packetID = "pkt_1a2b3c4d5e6f7081"
   static let proposalID = "crp_a1b2c3d4e5f60718"
 
   override func setUp() { LoopSyntheticProtocol.reset() }
 
-  private func makeStore(client: Bool = true, directory: URL? = nil,
-    pollInterval: Duration = .milliseconds(5), pollTimeout: Duration = .seconds(1)) throws -> LoopStore {
+  private func makeStore(client: Bool = true, directory: URL? = nil) throws -> LoopStore {
     let directory = directory ?? FileManager.default.temporaryDirectory
       .appendingPathComponent("LoopStoreFix-" + UUID().uuidString)
-    guard client else {
-      return LoopStore(client: nil, cacheDirectory: directory,
-        pollInterval: pollInterval, pollTimeout: pollTimeout)
-    }
-    return LoopStore(client: try Self.makeClient(), cacheDirectory: directory,
-      pollInterval: pollInterval, pollTimeout: pollTimeout)
+    guard client else { return LoopStore(client: nil, cacheDirectory: directory) }
+    return LoopStore(client: try Self.makeClient(), cacheDirectory: directory)
   }
 
   private static func makeClient() throws -> V2Client {
@@ -75,31 +69,25 @@ import Foundation
     XCTAssertFalse(store.isShowingCache)
   }
 
-  // 换客户端：取消进行中的打印轮询、清掉复盘/修改/打印的进行中状态。
-  func testUpdateClientCancelsPrintPollingAndClearsInProgress() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueueHold("GET", "/v2/practice/\(Self.packetID)/print",
-      thenBody: #"{"status":"preparing","progress":{"done":1,"total":3}}"#)
+  // 换客户端：清掉复盘 / 修改的进行中状态；迟到的旧响应不得复活修改建议。
+  func testUpdateClientClearsInProgressAndDropsLateProposal() async throws {
     primeEvidence()
-    primeProposal()
+    LoopSyntheticProtocol.enqueueHold("POST", "/v2/items/\(Self.itemID)/correct",
+      thenBody: #"{"proposalId":"crp_a1b2c3d4e5f60718","revision":1,"changes":[{"field":"questionText","before":"已知 x+y=1，求 x 的值。","after":"已知 x+y=1，求 y 的值。","find":"x 的值","replace":"y 的值"}],"clarify":null}"#)
     let store = try makeStore()
     await store.loadEvidence(itemID: Self.itemID)
-    await store.proposeCorrection(instruction: "题目求的是 y 不是 x", method: .keyboard)
-    XCTAssertNotNil(store.proposal)
-    await store.requestPrint(practiceID: Self.packetID)
+    let first = Task { await store.proposeCorrection(instruction: "题目求的是 y 不是 x", method: .keyboard) }
     await waitUntil { LoopSyntheticProtocol.pendingCount > 0 }
-    XCTAssertTrue(store.isBusyPrint)
+    XCTAssertTrue(store.isBusyProposal)
     store.updateClient(nil)
-    XCTAssertEqual(store.printPhase, .none, "打印进行中状态清除")
-    XCTAssertFalse(store.isBusyPrint)
     XCTAssertNil(store.evidence, "修改的进行中状态清除")
     XCTAssertNil(store.proposal)
+    XCTAssertFalse(store.isBusyProposal)
     XCTAssertEqual(store.reflectionPhase, .idle)
     LoopSyntheticProtocol.releaseHeld()
-    try await Task.sleep(for: .milliseconds(30))
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "GET", path: "/v2/practice/\(Self.packetID)/print").count, 1,
-      "换客户端后旧轮询不再发请求")
-    XCTAssertEqual(store.printPhase, .none, "迟到的旧响应不得复活打印状态")
+    await first.value
+    try await Task.sleep(for: .milliseconds(20))
+    XCTAssertNil(store.proposal, "迟到的旧响应不得复活修改建议")
   }
 
   // 换客户端后，迟到旧响应不得复活复盘状态机。
@@ -170,36 +158,6 @@ import Foundation
     LoopSyntheticProtocol.releaseHeld()
     await first.value
     XCTAssertFalse(store.isBusyApply)
-  }
-
-  // MARK: - 4. 打印三种失败统一为 failed
-
-  // 轮询时网络失败：进入 failed，唯一重试路径是再调 requestPrint。
-  func testPrintPollingNetworkFailureMarksFailed() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueueTransportFailure("GET", "/v2/practice/\(Self.packetID)/print", code: .notConnectedToInternet)
-    let store = try makeStore()
-    await store.requestPrint(practiceID: Self.packetID)
-    await waitUntil { if case .failed = store.printPhase { return true }; return false }
-    XCTAssertEqual(store.printPhase,
-      .failed("暂时连不上识别服务。已保存的照片和结果仍可查看，请检查连接后重试。（-1009）"))
-    XCTAssertFalse(store.isBusyPrint)
-  }
-
-  // ready 后图片没下全：进入 failed，不停在 preparing。
-  func testPrintMediaDownloadFailureMarksFailed() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueue("GET", "/v2/practice/\(Self.packetID)/print",
-      body: #"{"status":"ready","snapshot":\#(LoopStoreTests.snapshotWithMediaJSON)}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/print/media/p0-crop.jpg", status: 404,
-      body: #"{"error":{"code":"not_found","message":"快照图片不存在。"}}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/print/media/p0-diagram.jpg", status: 404,
-      body: #"{"error":{"code":"not_found","message":"快照图片不存在。"}}"#)
-    let store = try makeStore()
-    await store.requestPrint(practiceID: Self.packetID)
-    await waitUntil { if case .failed = store.printPhase { return true }; return false }
-    XCTAssertEqual(store.printPhase, .failed("打印图片没有全部下载成功，请再试一次。"))
-    XCTAssertFalse(store.isBusyPrint)
   }
 
   // MARK: - 5. cropFileURL 失败不写 lastError

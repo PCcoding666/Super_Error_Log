@@ -27,6 +27,5 @@ it.each(['material','mixed'])('hides every %s packet and material item entrypoin
  try{for(const [method,url] of [['GET',`practice/${id}`],['GET',`practice/${id}/print`],['POST',`practice/${id}/print`],['GET',`practice/${id}/print/media/a.jpg`],['POST',`practice/${id}/return`],['GET',`practice/${id}/summary`],['GET',`items/${item}/evidence`],['POST',`items/${item}/reflection/ask`],['POST',`items/${item}/correct/direct`],['POST',`items/${item}/correct`],['POST',`items/${item}/correct/accept`],['POST',`items/${item}/reflection/answer`],['POST',`items/${item}/reflection`],['GET',`items/${item}/reflection`],['GET',`items/${item}/crop`],['POST',`items/${item}/discard`],['POST',`items/${item}/restore`]]){
  expect((await fetch(`http://127.0.0.1:${addr.port}/v2/${url}`,{method})).status,url).toBe(404);
  }
- const listed=await (await fetch(`http://127.0.0.1:${addr.port}/v2/practice`)).json();expect(listed.packets.map((p:{id:string})=>p.id)).not.toContain(id);
  }finally{await new Promise<void>(r=>server.close(()=>r()));}
 });

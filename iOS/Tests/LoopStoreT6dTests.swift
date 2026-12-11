@@ -2,17 +2,14 @@ import XCTest
 import Foundation
 @testable import StudentCore
 
-// T6d-w RED：LoopStore 新增能力——
+// LoopStore 追问复盘辅助能力——
 // 1. skipFollowup()：等待回答时跳过追问，直接进入确认页（三项建议为空）。
 // 2. 追问已结束（ask 409）恢复：读取复盘详情（§3.20），用最近一次 AI 建议进入确认页；
 //    已有复盘记录时暴露给学生作「上次的选择」初始值。
-// 3. submitReturn 保留最近一次提交的逐条结果（lastReturnResults），含成功条目的服务器文案。
-// 4. summary 记录所属练习包（summaryPracticeID），并随离线缓存保存。
+// 回传 / 回报随练习整体下线，相关用例随之移除。
 @MainActor final class LoopStoreT6dTests: XCTestCase {
   static let itemID = "itm_0a1b2c3d4e5f6071"
   static let itemID2 = "itm_1111111111111111"
-  static let packetID = "pkt_1a2b3c4d5e6f7081"
-  static let packetID2 = "pkt_2222222222222222"
 
   override func setUp() { LoopSyntheticProtocol.reset() }
 
@@ -115,63 +112,5 @@ import Foundation
       body: #"{"turn":1,"question":"这题你当时卡在哪一步？","source":"fallback"}"#)
     await store.startReflection(itemID: Self.itemID2)
     XCTAssertNil(store.reflectionPreviousRecord, "新题发起追问后不再带上一题的上次选择")
-  }
-
-  // MARK: - 3. lastReturnResults
-
-  func testSubmitReturnKeepsLastReturnResults() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/return",
-      body: #"{"results":[{"itemId":"itm_0a1b2c3d4e5f6071","ok":true,"toStatus":"temporarily_mastered","reason":"延迟 3–7 天独立做对，进入暂时掌握"},{"itemId":"itm_1111111111111111","ok":false,"error":"实际作答日期不能是未来日期"}]}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/summary", body: V2ModelTests.summaryJSON)
-    let store = try makeStore()
-    let accepted = V2ReturnEntry(itemId: Self.itemID, completion: .independent, correct: true, performedOn: "2026-10-02", stuckStep: nil)
-    let rejected = V2ReturnEntry(itemId: Self.itemID2, completion: .hint1, correct: false, performedOn: "2027-01-01", stuckStep: nil)
-    await store.submitReturn(practiceID: Self.packetID, entries: [accepted, rejected])
-    let okResult = store.lastReturnResults.first { $0.itemId == Self.itemID }
-    XCTAssertEqual(okResult?.reason, "延迟 3–7 天独立做对，进入暂时掌握",
-      "保留成功条目服务器给的那句话，供「已记录」区显示")
-    let rejectedResult = store.lastReturnResults.first { $0.itemId == Self.itemID2 }
-    XCTAssertEqual(rejectedResult?.ok, false)
-  }
-
-  func testSubmitReturnNetworkFailureClearsLastReturnResults() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/return",
-      body: #"{"results":[{"itemId":"itm_0a1b2c3d4e5f6071","ok":true,"toStatus":"temporarily_mastered","reason":"延迟 3–7 天独立做对，进入暂时掌握"}]}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/summary", body: V2ModelTests.summaryJSON)
-    let store = try makeStore()
-    let accepted = V2ReturnEntry(itemId: Self.itemID, completion: .independent, correct: true, performedOn: "2026-10-02", stuckStep: nil)
-    await store.submitReturn(practiceID: Self.packetID, entries: [accepted])
-    XCTAssertEqual(store.lastReturnResults.count, 1)
-    // 网络失败的这次提交不得留下过期结果（界面靠 pendingReturns 判断未发出）。
-    LoopSyntheticProtocol.enqueueTransportFailure("POST", "/v2/practice/\(Self.packetID)/return", code: .notConnectedToInternet)
-    let again = V2ReturnEntry(itemId: Self.itemID2, completion: .independent, correct: true, performedOn: "2026-10-02", stuckStep: nil)
-    await store.submitReturn(practiceID: Self.packetID, entries: [again])
-    XCTAssertTrue(store.lastReturnResults.isEmpty, "本次提交没发出去时清空上次结果，不误导界面")
-  }
-
-  // MARK: - 4. summary 按练习包区分
-
-  func testLoadSummaryTracksPracticeID() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/summary", body: V2ModelTests.summaryJSON)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID2)/summary",
-      body: #"{"answered":1,"total":2,"independentCorrect":0,"masteredNow":[],"again":[],"calibration":{"confidentTotal":0,"missedCount":0,"text":null,"items":[]},"nextConfirmOn":null}"#)
-    let store = try makeStore()
-    await store.loadSummary(practiceID: Self.packetID)
-    XCTAssertEqual(store.summaryPracticeID, Self.packetID)
-    XCTAssertEqual(store.summary?.answered, 3)
-    await store.loadSummary(practiceID: Self.packetID2)
-    XCTAssertEqual(store.summaryPracticeID, Self.packetID2, "打开别的练习时回报随之替换")
-    XCTAssertEqual(store.summary?.answered, 1)
-  }
-
-  func testSummaryPracticeIDSurvivesCacheRoundTrip() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/summary", body: V2ModelTests.summaryJSON)
-    let directory = FileManager.default.temporaryDirectory
-      .appendingPathComponent("LoopStoreT6d-" + UUID().uuidString)
-    let online = try makeStore(directory: directory)
-    await online.loadSummary(practiceID: Self.packetID)
-    let relaunched = try makeStore(client: false, directory: directory)
-    XCTAssertEqual(relaunched.summaryPracticeID, Self.packetID, "离线缓存里的回报也记得属于哪份练习")
-    XCTAssertEqual(relaunched.summary?.answered, 3)
   }
 }

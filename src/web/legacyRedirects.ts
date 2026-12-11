@@ -2,8 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 /**
  * Issue #217: the student UI is the Ionic SPA (`client/`, served at /s/, /s/new, /s/q/:id, /s/me).
- * The old server-rendered pages under src/web/views/ stay in the codebase (their POST endpoints and
- * image routes still work), but their GET pages must never render again. This single, explicit table
+ * Old bookmarks open the corresponding current page. This single, explicit table
  * 303-redirects every legacy GET page that has an SPA replacement. It is mounted in createWebClientRouter
  * before the materials router and the legacy page handlers, so there is exactly one place to review.
  *
@@ -13,7 +12,7 @@ import type { NextFunction, Request, Response } from 'express';
  * - Nothing from the query string is preserved; the only id that matters is the one in the path
  *   (/s/items/:id → /s/q/:id).
  * - Image/crop/asset routes (/s/img/*, /s/materials/assets/*, /s/materials/fragments/*,
- *   /s/practice/:pid/:itemId/work/:wid/image, /s/practice/:pid/submission/:id/image), the JSON APIs,
+ *   etc.), the JSON APIs,
  *   the still server-rendered pages (/s/account, /s/install, /s/materials/questions/:id, …) and the
  *   SPA shell paths are NOT in this table and keep working.
  */
@@ -31,7 +30,7 @@ const LEGACY_GET_REDIRECTS: ReadonlyArray<{ readonly match: RegExp; readonly loc
   { match: /^\/photos\/([^/]+)\/?$/i, location: '/s/new' },
   { match: /^\/capture\/?$/i, location: '/s/new' },
   { match: /^\/materials\/?$/i, location: '/s/new' },
-  // 练习模块整体「即将推出」：旧练习 / 打印 / 录结果 / 结果页一律回 SPA 错题本。
+  // 练习已下线：旧练习 / 打印 / 录结果 / 结果页一律回 SPA 错题本。
   { match: /^\/practices\/?$/i, location: '/s/' },
   { match: /^\/practice\/([^/]+)\/submit\/?$/i, location: '/s/' },
   { match: /^\/practice\/([^/]+)\/feedback\/?$/i, location: '/s/' },

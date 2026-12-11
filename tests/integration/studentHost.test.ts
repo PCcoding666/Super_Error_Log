@@ -303,7 +303,7 @@ describe('学生网关登录与退出', () => {
       expect(response.status).toBe(200);
     }
     // 匿名 POST 一律回登录页，不进 worker
-    const post = await browser.post('/s/settings', { practiceSlot: 'x', paperLocation: 'home' });
+    const post = await browser.post('/s/settings/grade', { grade: '高中' });
     expect(post.status).toBe(303);
     expect(post.headers.get('location')).toBe('/s/');
   });
@@ -408,10 +408,10 @@ describe('登录限速', () => {
 
 // ---------- 网关 + 真实 worker：隔离、代理、生命周期 ----------
 
-function savedPracticeSlot(registry: StudentRegistry, studentId: string): string {
+function savedGrade(registry: StudentRegistry, studentId: string): string {
   const db = new DatabaseSync(path.join(registry.studentDir(studentId), 'app.db'), { readOnly: true });
   try {
-    return (db.prepare('SELECT practice_slot FROM v2_setting').get() as { practice_slot: string }).practice_slot;
+    return (db.prepare('SELECT grade FROM student_profile').get() as { grade: string }).grade;
   } finally {
     db.close();
   }
@@ -529,13 +529,12 @@ describe('学生 worker 隔离与代理', () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     const b = await loginBrowser(env);
-    const saveA = await a.browser.post('/s/settings', { practiceSlot: '甲放学后', paperLocation: 'home' });
+    const saveA = await a.browser.post('/s/settings/grade', { grade: '高中' });
     expect(saveA.status).toBe(303);
-    const saveB = await b.browser.post('/s/settings', { practiceSlot: '乙晚饭后', paperLocation: 'school' });
+    const saveB = await b.browser.post('/s/settings/grade', { grade: '初中' });
     expect(saveB.status).toBe(303);
-    // 旧提交入口仍兼容，但精简后的设置页不展示这些历史偏好。
-    expect(savedPracticeSlot(env.registry, a.studentId)).toBe('甲放学后');
-    expect(savedPracticeSlot(env.registry, b.studentId)).toBe('乙晚饭后');
+    expect(savedGrade(env.registry, a.studentId)).toBe('高中');
+    expect(savedGrade(env.registry, b.studentId)).toBe('初中');
     // 独立进程 ×2、独立目录、各自 app.db
     expect(env.pool.size).toBe(2);
     for (const { studentId } of [a, b]) {
@@ -620,7 +619,7 @@ describe('学生 worker 隔离与代理', () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
     const b = await loginBrowser(env);
-    await a.browser.post('/s/settings', { practiceSlot: '甲放学后', paperLocation: 'home' });
+    await a.browser.post('/s/settings/grade', { grade: '高中' });
     // 杀 A 的 worker（模拟崩溃）
     const entries = (env.pool as unknown as { entries: Map<string, { child: { kill(s: string): void } }> }).entries;
     entries.get(a.studentId)!.child.kill('SIGKILL');
@@ -630,7 +629,7 @@ describe('学生 worker 隔离与代理', () => {
     // A 下一次请求自动重拉，设置还在（独立目录落盘）
     const page = await a.browser.get('/s/api/settings');
     expect(page.status).toBe(200);
-    expect(savedPracticeSlot(env.registry, a.studentId)).toBe('甲放学后');
+    expect(savedGrade(env.registry, a.studentId)).toBe('高中');
     expect(env.pool.isRunning(a.studentId)).toBe(true);
   }, 120_000);
 
@@ -648,7 +647,7 @@ describe('学生 worker 隔离与代理', () => {
   it('父进程重启：不预热 worker，旧会话仍有效，下次打开再拉起且数据还在', async () => {
     const env = await setupHost();
     const a = await loginBrowser(env);
-    await a.browser.post('/s/settings', { practiceSlot: '甲放学后', paperLocation: 'home' });
+    await a.browser.post('/s/settings/grade', { grade: '高中' });
     const oldToken = a.browser.cookies.get(SESSION_COOKIE)!;
     expect(env.pool.isRunning(a.studentId)).toBe(true);
     // 模拟父进程整体重启：关网关（停 worker、关 registry），同一 hostDir 上重新开。
@@ -664,7 +663,7 @@ describe('学生 worker 隔离与代理', () => {
     const page = await browser.request('/s/api/settings', { headers: { cookie: `${SESSION_COOKIE}=${oldToken}` } });
     expect(page.status).toBe(200);
     expect(pool2.isRunning(a.studentId)).toBe(true);
-    expect(savedPracticeSlot(registry2, a.studentId)).toBe('甲放学后');
+    expect(savedGrade(registry2, a.studentId)).toBe('高中');
   }, 120_000);
 
   it('空闲一段时间后退出 worker，下次请求再拉起，已保存的设置还在', async () => {
@@ -684,10 +683,10 @@ describe('学生 worker 隔离与代理', () => {
     const browser = new Browser(base);
     expect((await browser.post('/s/login', { code: registry.issueInvitation(studentId).code })).status).toBe(303);
     expect(pool.isRunning(studentId)).toBe(false);
-    expect((await browser.post('/s/settings', { practiceSlot: '甲放学后', paperLocation: 'home' })).status).toBe(303);
+    expect((await browser.post('/s/settings/grade', { grade: '高中' })).status).toBe(303);
     expect(pool.isRunning(studentId)).toBe(true);
     await waitFor(async () => !pool.isRunning(studentId), 20_000);
-    expect(savedPracticeSlot(registry, studentId)).toBe('甲放学后');
+    expect(savedGrade(registry, studentId)).toBe('高中');
     expect((await browser.get('/s/api/settings')).status).toBe(200);
     expect(pool.isRunning(studentId)).toBe(true);
   }, 90_000);

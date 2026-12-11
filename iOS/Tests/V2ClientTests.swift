@@ -7,7 +7,6 @@ final class V2ClientTests: XCTestCase {
   static let jobId = "3f7b69dc-9d37-4aaa-b965-bb61243445a0"
   static let itemId = "itm_0a1b2c3d4e5f6071"
   static let otherItemId = "itm_1111111111111111"
-  static let packetId = "pkt_1a2b3c4d5e6f7081"
   static let proposalId = "crp_a1b2c3d4e5f60718"
   static let clientRequestId = "099ea4a5-e4bf-4182-b986-a9fc7db383e9"
   static let token = "v2-synthetic-token-16"
@@ -151,170 +150,6 @@ final class V2ClientTests: XCTestCase {
     XCTAssertEqual(change.status, .eligibleForReview)
   }
 
-  // MARK: - 设置
-
-  func testGetSettingsDecodesDefaults() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/settings", body: #"{"practiceSlot":"本周内","paperLocation":"varies"}"#)
-    let settings = try await makeClient().settings()
-    XCTAssertEqual(settings.practiceSlot, "本周内")
-    XCTAssertEqual(settings.paperLocation, .varies)
-  }
-
-  func testUpdateSettingsPutsBothFields() async throws {
-    V2SyntheticProtocol.respond("PUT", "/v2/settings", body: #"{"practiceSlot":"周三晚自习","paperLocation":"school"}"#)
-    let updated = try await makeClient().updateSettings(V2Settings(practiceSlot: "周三晚自习", paperLocation: .school))
-    XCTAssertEqual(updated.paperLocation, .school)
-    let request = try lastRequest()
-    XCTAssertEqual(request.httpMethod, "PUT")
-    XCTAssertEqual(request.url?.path, "/v2/settings")
-    assertBearer(request)
-    let body = try bodyJSON(request)
-    XCTAssertEqual(body["practiceSlot"] as? String, "周三晚自习")
-    XCTAssertEqual(body["paperLocation"] as? String, "school")
-  }
-
-  // MARK: - 推荐与练习
-
-  func testRecommendDecodesCardsNotesAndLimits() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/recommend", body: #"{"recommended":[{"id":"itm_0a1b2c3d4e5f6071","shortId":"M-12","subject":"数学","knowledgeTags":["一元一次方程"],"questionExcerpt":"已知 x+y=1，求 x 的值。","badge":"ok","status":"ready_for_reflection","cropUrl":"/v2/items/itm_0a1b2c3d4e5f6071/crop","jobId":"3f7b69dc-9d37-4aaa-b965-bb61243445a0","reason":"本周新错题","tier":4,"reflected":false}],"others":[],"notes":["本周可安排题目仅 3 道，不足 5 道，已全部纳入"],"limits":{"min":5,"max":8}}"#)
-    let recommendation = try await makeClient().recommend()
-    XCTAssertEqual(recommendation.recommended[0].tier, 4)
-    XCTAssertEqual(recommendation.recommended[0].reason, "本周新错题")
-    XCTAssertFalse(recommendation.recommended[0].reflected)
-    XCTAssertEqual(recommendation.limits.min, 5)
-    XCTAssertEqual(recommendation.limits.max, 8)
-    XCTAssertEqual(recommendation.notes.count, 1)
-    assertBearer(try lastRequest())
-  }
-
-  func testCreatePracticePostsItemIDsAndSlotAndDecodesDetail() async throws {
-    V2SyntheticProtocol.respond("POST", "/v2/practice", body: V2ClientTests.detailJSON)
-    let detail = try await makeClient().createPractice(itemIds: [Self.itemId, Self.otherItemId], practiceSlot: "周三晚自习")
-    XCTAssertEqual(detail.id, Self.packetId)
-    XCTAssertEqual(detail.items[0].position, 0)
-    XCTAssertNil(detail.generatedAt)
-    let request = try lastRequest()
-    XCTAssertEqual(request.httpMethod, "POST")
-    XCTAssertEqual(request.url?.path, "/v2/practice")
-    let body = try bodyJSON(request)
-    XCTAssertEqual(body["itemIds"] as? [String], [Self.itemId, Self.otherItemId])
-    XCTAssertEqual(body["practiceSlot"] as? String, "周三晚自习")
-  }
-
-  func testCreatePracticeOmitsNilSlot() async throws {
-    V2SyntheticProtocol.respond("POST", "/v2/practice", body: V2ClientTests.detailJSON)
-    _ = try await makeClient().createPractice(itemIds: [Self.itemId], practiceSlot: nil)
-    let body = try bodyJSON(lastRequest())
-    XCTAssertNil(body["practiceSlot"])
-  }
-
-  func testCreatePracticeRejectsMalformedItemIDWithoutRequest() async throws {
-    await assertThrowsInvalidResponse { try await self.makeClient().createPractice(itemIds: ["bogus"], practiceSlot: nil) }
-    XCTAssertTrue(V2SyntheticProtocol.requests().isEmpty)
-  }
-
-  func testPracticeListDecodesSummaries() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice", body: #"{"packets":[{"id":"pkt_1a2b3c4d5e6f7081","week":"2026-W40","status":"scheduled","practiceSlot":"周三晚自习","createdAt":"2026-09-30T08:20:00.000Z","generatedAt":null,"itemCount":3}]}"#)
-    let packets = try await makeClient().practiceList()
-    XCTAssertEqual(packets.count, 1)
-    XCTAssertEqual(packets[0].itemCount, 3)
-    XCTAssertNil(packets[0].generatedAt)
-    XCTAssertEqual(try lastRequest().httpMethod, "GET")
-  }
-
-  func testPracticeDetailDecodesFrozenTierAndReason() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetId)", body: V2ClientTests.detailJSON)
-    let detail = try await makeClient().practiceDetail(id: Self.packetId)
-    XCTAssertEqual(detail.items[0].tier, 4)
-    XCTAssertEqual(detail.items[0].reason, "本周新错题")
-    XCTAssertEqual(detail.items[0].status, .scheduled)
-  }
-
-  func testPracticeDetailRejectsMalformedPacketIDWithoutRequest() async throws {
-    await assertThrowsInvalidResponse { try await self.makeClient().practiceDetail(id: "pkt_xyz") }
-    XCTAssertTrue(V2SyntheticProtocol.requests().isEmpty)
-  }
-
-  // MARK: - 打印
-
-  func testRequestPrintAccepts202Preparing() async throws {
-    V2SyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetId)/print", status: 202, body: #"{"status":"preparing"}"#)
-    let state = try await makeClient().requestPrint(packetId: Self.packetId)
-    XCTAssertEqual(state.status, .preparing)
-    XCTAssertNil(state.snapshot)
-    XCTAssertEqual(try lastRequest().httpMethod, "POST")
-  }
-
-  func testRequestPrintDecodesReadySnapshot() async throws {
-    V2SyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetId)/print",
-      body: #"{"status":"ready","snapshot":\#(V2ModelTests.snapshotJSON)}"#)
-    let state = try await makeClient().requestPrint(packetId: Self.packetId)
-    XCTAssertEqual(state.status, .ready)
-    XCTAssertEqual(state.snapshot?.packetId, Self.packetId)
-  }
-
-  func testPrintStatusDecodesProgress() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetId)/print",
-      body: #"{"status":"preparing","progress":{"done":1,"total":3}}"#)
-    let state = try await makeClient().printStatus(packetId: Self.packetId)
-    XCTAssertEqual(state.progress?.done, 1)
-    XCTAssertEqual(state.progress?.total, 3)
-  }
-
-  func testPrintStatusDecodesFailedWithError() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetId)/print",
-      body: #"{"status":"failed","error":"原图读不到"}"#)
-    let state = try await makeClient().printStatus(packetId: Self.packetId)
-    XCTAssertEqual(state.status, .failed)
-    XCTAssertEqual(state.error, "原图读不到")
-  }
-
-  func testPrintMediaReturnsJPEGBytes() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetId)/print/media/p0-crop.jpg", body: Self.jpeg, contentType: "image/jpeg")
-    let data = try await makeClient().printMedia(packetId: Self.packetId, name: "p0-crop.jpg")
-    XCTAssertEqual(data, Self.jpeg)
-    assertBearer(try lastRequest())
-  }
-
-  func testPrintMediaRejectsMalformedNameWithoutRequest() async throws {
-    await assertThrowsInvalidResponse { try await self.makeClient().printMedia(packetId: Self.packetId, name: "P0-crop.jpg") }
-    await assertThrowsInvalidResponse { try await self.makeClient().printMedia(packetId: Self.packetId, name: "p0-crop.png") }
-    await assertThrowsInvalidResponse { try await self.makeClient().printMedia(packetId: Self.packetId, name: "../secret.jpg") }
-    XCTAssertTrue(V2SyntheticProtocol.requests().isEmpty)
-  }
-
-  // MARK: - 回传与回报
-
-  func testReturnPostsResultsAndDecodesPerItemOutcomes() async throws {
-    V2SyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetId)/return",
-      body: #"{"results":[{"itemId":"itm_0a1b2c3d4e5f6071","ok":true,"toStatus":"temporarily_mastered","reason":"延迟 3–7 天独立做对，进入暂时掌握"},{"itemId":"itm_1111111111111111","ok":false,"error":"实际作答日期不能是未来日期"}]}"#)
-    let entry = V2ReturnEntry(itemId: Self.itemId, completion: .hint1, correct: true, performedOn: "2026-10-02", stuckStep: "移项")
-    let response = try await makeClient().returnResults(packetId: Self.packetId, results: [entry])
-    XCTAssertEqual(response.results.count, 2)
-    XCTAssertTrue(response.results[0].ok)
-    XCTAssertEqual(response.results[0].toStatus, .temporarilyMastered)
-    XCTAssertFalse(response.results[1].ok)
-    XCTAssertEqual(response.results[1].error, "实际作答日期不能是未来日期")
-    let request = try lastRequest()
-    XCTAssertEqual(request.url?.path, "/v2/practice/\(Self.packetId)/return")
-    let body = try bodyJSON(request)
-    let results = try XCTUnwrap(body["results"] as? [[String: Any]])
-    XCTAssertEqual(results[0]["itemId"] as? String, Self.itemId)
-    XCTAssertEqual(results[0]["completion"] as? String, "hint1")
-    XCTAssertEqual(results[0]["correct"] as? Bool, true)
-    XCTAssertEqual(results[0]["performedOn"] as? String, "2026-10-02")
-    XCTAssertEqual(results[0]["stuckStep"] as? String, "移项")
-  }
-
-  func testPracticeSummaryDecodesReport() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetId)/summary", body: V2ModelTests.summaryJSON)
-    let summary = try await makeClient().practiceSummary(packetId: Self.packetId)
-    XCTAssertEqual(summary.answered, 3)
-    XCTAssertEqual(summary.nextConfirmOn, "2026-10-10")
-    XCTAssertEqual(summary.again[0].reason, "看了提示")
-    assertBearer(try lastRequest())
-  }
-
   // MARK: - 追问与复盘
 
   func testAskReflectionPostsAndDecodesQuestion() async throws {
@@ -455,14 +290,14 @@ final class V2ClientTests: XCTestCase {
   }
 
   func testNotFoundMapsToServerError() async throws {
-    V2SyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetId)", status: 404,
-      body: #"{"error":{"code":"not_found","message":"练习不存在。"}}"#)
+    V2SyntheticProtocol.respond("GET", "/v2/items/\(Self.itemId)/evidence", status: 404,
+      body: #"{"error":{"code":"not_found","message":"题目不存在或不属于手机上传。"}}"#)
     do {
-      _ = try await makeClient().practiceDetail(id: Self.packetId)
+      _ = try await makeClient().evidence(itemId: Self.itemId)
       XCTFail("404 must throw")
     } catch RecognitionClientError.server(let status, let message) {
       XCTAssertEqual(status, 404)
-      XCTAssertEqual(message, "练习不存在。")
+      XCTAssertEqual(message, "题目不存在或不属于手机上传。")
     } catch { XCTFail("expected .server, got \(error)") }
   }
 
@@ -540,7 +375,6 @@ final class V2ClientTests: XCTestCase {
     } catch { XCTFail("expected .invalidResponse, got \(error)", file: file, line: line) }
   }
 
-  static let detailJSON = #"{"id":"pkt_1a2b3c4d5e6f7081","week":"2026-W40","status":"scheduled","practiceSlot":"周三晚自习","createdAt":"2026-09-30T08:20:00.000Z","generatedAt":null,"items":[{"id":"itm_0a1b2c3d4e5f6071","shortId":"M-12","subject":"数学","knowledgeTags":["一元一次方程"],"questionExcerpt":"已知 x+y=1，求 x 的值。","badge":"ok","status":"scheduled","cropUrl":"/v2/items/itm_0a1b2c3d4e5f6071/crop","jobId":"3f7b69dc-9d37-4aaa-b965-bb61243445a0","reason":"本周新错题","tier":4,"reflected":false,"position":0}]}"#
 }
 
 /// 合成 /v2 传输：按 "METHOD /path" 路由表回应，记录请求（含正文）。

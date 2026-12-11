@@ -59,7 +59,6 @@ export function SettingsPage(): ReactNode {
             onIonChange={event => { void api.grade(String(event.detail.value)).then(() => setToast('学段已更新')).then(reload).catch(caught => setToast(caught instanceof Error ? caught.message : '没保存成功')); }}>
             {data.stages.map(stage => <IonSelectOption key={stage} value={stage}>{stage}</IonSelectOption>)}
           </IonSelect></IonItem>
-          <IonItem><IonLabel>练习</IonLabel><IonNote slot="end">即将推出</IonNote></IonItem>
         </IonList>
         <IonListHeader className="group-label">应用</IonListHeader>
         <IonList inset lines="full">

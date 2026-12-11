@@ -11,8 +11,6 @@ import { SyntheticCropClient } from '../helpers/syntheticCropClient.js';
 import { StagedProvider } from '../../src/ai/stagedProvider.js';
 import { getItem, submitReflection } from '../../src/services/itemService.js';
 import { createApp } from '../../src/app.js';
-import { createPacket } from '../../src/services/planService.js';
-import { buildPacketPrintData } from '../../src/services/pdfService.js';
 import fs from 'node:fs';
 
 const content = () => validateEvidence({ version: 1, questionNumber: '13', questionText: '两根互为倒数，求m。', subject: '数学', chapter: '方程', knowledgeTags: ['根与系数'], questionType: '计算',
@@ -72,25 +70,15 @@ describe('真实证据在应用中流转（合成 HTTP 以外的本地业务测�
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM error_diagnosis WHERE item_id=?').get(itemId)).toEqual({ n: 0 });
     expect(getEvidence(itemId)).not.toBeNull();
   });
-  it('真实打印只嵌入确认过的图示，不能嵌入整张带答案原图', async () => {
-    const version = { ...content(), requiresDiagram: true, regions: [...content().regions, { id: 'diagram', kind: 'diagram', box: { x: .2, y: .2, width: .3, height: .3 }, confidence: .9, cleanForPrint: true }] };
-    await prepare(version); await saveEvidence(itemId, version, true);
-    submitReflection(itemId, { attemptState: '其他', cause: '计算', masteryFeeling: 2, reviewValue: '可以再做' }, 'student');
-    const packet = createPacket(getItem(itemId)!.student_id, [itemId]);
-    expect(packet.ok).toBe(true);
-    const data = buildPacketPrintData(packet.packetId!)!;
-    const asset = getDb().prepare('SELECT storage_path FROM source_asset WHERE id=?').get(getItem(itemId)!.asset_id) as {storage_path:string};
-    expect(data.questionPart).not.toContain(fs.readFileSync(asset.storage_path).toString('base64'));
-    expect(data.questionPart).toContain('data:image/jpeg;base64,');
-    expect(data.questionPart).not.toContain('x1+x2=0，m=1');
-    expect(data.questionPart).toContain('两根互为倒数');
-    expect(data.answersPart).toContain('尚未提供');
-  });
-  it('已经进入纸质复习包的证据不能原地改写', async () => {
+  it('历史练习包中的题目仍可修改和重新复核原始证据', async () => {
     const db = getDb(); const student = getItem(itemId)!.student_id;
     db.prepare("INSERT INTO review_packet(id,student_id,week,created_at) VALUES ('lock-packet',?,'2026-W37',datetime('now'))").run(student);
     db.prepare("INSERT INTO review_packet_item(packet_id,item_id,position) VALUES ('lock-packet',?,0)").run(itemId);
-    await expect(saveEvidence(itemId, content(), true)).rejects.toThrow(/复习包/);
+    const corrected = { ...content(), questionText: '更正后的完整题干' };
+    await prepare(corrected);
+    await saveEvidence(itemId, corrected, true);
+    expect(getEvidence(itemId)).toMatchObject({ verified: true, content: { questionText: corrected.questionText } });
+    expect(db.prepare('SELECT item_id FROM review_packet_item WHERE packet_id=?').all('lock-packet')).toEqual([{ item_id: itemId }]);
   });
   it('证据校对页面实际可读，家长直接访问被拒绝', async () => {
     const server = createApp().listen(0, '127.0.0.1');

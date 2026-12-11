@@ -128,12 +128,11 @@ async function main(): Promise<void> {
   const running: CloudAssembly = assembly;
   const token = await issueInternalToken(running.pairing);
   installParentPermitListener();
-  // printService 会连带加载 config（import 时读环境变量），必须等数据目录固定后再动态引入。
+  // 学生数据目录就绪后再加载后台服务。
   const busy = async (): Promise<boolean> => {
-    const { printWorkPending } = await import('../v2/printService.js');
     const { insightWorkPending } = await import('../v2/insightService.js');
     const { explainerWorkPending } = await import('../v2/explainerService.js');
-    return running.recognition.hasPendingRecognition() || printWorkPending() || insightWorkPending() || explainerWorkPending();
+    return running.recognition.hasPendingRecognition() || insightWorkPending() || explainerWorkPending();
   };
   send({ type: 'ready', port, token });
 

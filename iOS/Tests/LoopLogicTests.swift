@@ -3,35 +3,28 @@ import Foundation
 @testable import StudentCore
 
 // T6c RED：主页与修改面板的纯逻辑（Domain/V2）。
-// LoopText.itemStatus / observationKind、IntakePolicy、CorrectionHighlight、DiscardUndo、DirectCorrection。
+// LoopText、IntakePolicy、CorrectionHighlight、DiscardUndo、DirectCorrection。
 final class LoopLogicTests: XCTestCase {
 
-  // MARK: - LoopText.itemStatus：题目状态翻成学生看得懂的一句话
-
-  func testItemStatusTexts() {
-    XCTAssertEqual(LoopText.itemStatus(.readyForReflection), "还没说为什么错")
-    XCTAssertEqual(LoopText.itemStatus(.eligibleForReview), "说过了")
-    XCTAssertEqual(LoopText.itemStatus(.scheduled), "已排进本周练习")
-    XCTAssertEqual(LoopText.itemStatus(.packetGenerated), "在练习纸上")
-    XCTAssertEqual(LoopText.itemStatus(.needsRecheck), "上次没独立做对，要再练")
-    XCTAssertEqual(LoopText.itemStatus(.temporarilyMastered), "真会了（还要再确认一次）")
-    XCTAssertEqual(LoopText.itemStatus(.stablyMastered), "稳了")
-    XCTAssertEqual(LoopText.itemStatus(.archivedNotWorthReview), "已移出")
+  func testNotebookCardsIgnoreFormerPracticeStatusesAndCanBeRemoved() {
+    let statuses: [V2ItemStatus] = [.readyForReflection, .eligibleForReview, .scheduled, .packetGenerated,
+      .attempted, .needsRecheck, .temporarilyMastered, .stablyMastered]
+    for status in statuses {
+      XCTAssertNil(LoopText.cardStatus(status), status.rawValue)
+      XCTAssertTrue(LoopText.canDiscard(status), status.rawValue)
+    }
   }
 
-  /// 设计稿 §5：主页错题卡不显示「还没说为什么错」「说过了」这类流程状态（卡片上没有入口）。
-  func testCardStatusHidesFlowStatesOnly() {
-    XCTAssertNil(LoopText.cardStatus(.readyForReflection))
-    XCTAssertNil(LoopText.cardStatus(.eligibleForReview))
-    XCTAssertEqual(LoopText.cardStatus(.packetGenerated), "在练习纸上")
-    XCTAssertEqual(LoopText.cardStatus(.needsRecheck), "上次没独立做对，要再练")
-    XCTAssertEqual(LoopText.cardStatus(.unknown("future_status")), "状态更新中")
+  func testPendingAndUnknownCardsRetainTheirStatusAndCannotBeRemoved() {
+    for status in [V2ItemStatus.captured, .needsReview, .unknown("future_status")] {
+      XCTAssertEqual(LoopText.cardStatus(status), "状态更新中")
+      XCTAssertFalse(LoopText.canDiscard(status), status.rawValue)
+    }
   }
 
-  func testItemStatusUnknownAndPreBridgeShowUpdating() {
-    XCTAssertEqual(LoopText.itemStatus(.unknown("future_status")), "状态更新中")
-    XCTAssertEqual(LoopText.itemStatus(.captured), "状态更新中")
-    XCTAssertEqual(LoopText.itemStatus(.needsReview), "状态更新中")
+  func testArchivedCardCannotBeRemovedAgain() {
+    XCTAssertEqual(LoopText.cardStatus(.archivedNotWorthReview), "已移出")
+    XCTAssertFalse(LoopText.canDiscard(.archivedNotWorthReview))
   }
 
   // MARK: - LoopText.observationKind：观察记录种类的展示名
@@ -145,18 +138,6 @@ final class LoopLogicTests: XCTestCase {
     undo.begin(itemID: "itm_1111111111111111", at: start.addingTimeInterval(2))
     XCTAssertEqual(undo.pendingItemID, "itm_1111111111111111", "同一时间只有一条撤销条，新的顶替旧的")
     XCTAssertEqual(undo.expiresAt, start.addingTimeInterval(10))
-  }
-
-  // MARK: - LoopText.canDiscard：只有「待复盘」「已复盘，等着进练习」能移出（服务器规则）
-
-  func testCanDiscardOnlyBeforeScheduling() {
-    XCTAssertTrue(LoopText.canDiscard(.readyForReflection))
-    XCTAssertTrue(LoopText.canDiscard(.eligibleForReview))
-    let rest: [V2ItemStatus] = [.captured, .needsReview, .scheduled, .packetGenerated, .attempted,
-      .needsRecheck, .temporarilyMastered, .stablyMastered, .archivedNotWorthReview, .unknown("future")]
-    for status in rest {
-      XCTAssertFalse(LoopText.canDiscard(status), "\(status) 不显示「不是错题」")
-    }
   }
 
   // MARK: - T6c-R1 SpeechText.merge：语音整句替换（相对基底替换，不追加）

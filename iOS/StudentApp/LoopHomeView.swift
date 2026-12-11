@@ -3,11 +3,10 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-// T6c：单一「本周」主页。自上而下：顶部与连接状态、拍这周的错题、照片进度、本周错题卡片。
-// 练习与结果两块留给 T6d/T6e（本视图不放占位）。界面只求可用、清楚。
-// 学生端重做第 1 期：顶部加「今天」卡（WeekPlan 算出的步骤清单 / 做完了 / 周中），底部固定下一步按钮；
-// 练习流程的路由提到这里（HomeFlow.path），下一步按钮、清单行、练习卡推同一套页面；
-// 拍照、勾选面板、上传、扫码仍由主页现有状态触发。其余部分原样留在卡片下面。
+// 单一「本周」主页。自上而下：顶部与连接状态、「今天」清单、拍这周的错题、照片进度、本周错题卡片。
+// 界面只求可用、清楚。练习已整体下线：本周练习区与练习流程页面随之移除，
+// 复盘（说说这道为什么错）从题目详情推入（HomeFlow.path）；
+// 拍照、勾选面板、上传、扫码仍由主页现有状态触发。
 
 struct LoopHomeView: View {
   @Environment(StudyStore.self) private var store
@@ -39,13 +38,11 @@ struct LoopHomeView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 24) {
         header
-        TodayStepsCard(result: plan, practiceSlot: plan.practice?.practiceSlot ?? loopStore.settings?.practiceSlot,
-          offlineNote: offlineNote, perform: perform)
+        TodayStepsCard(result: plan, offlineNote: offlineNote, perform: perform)
         connectionSection
         captureSection
         photoProgressSection
         itemSection
-        LoopPracticeSection()
       }.padding(24)
     }
     .background(Palette.paper)
@@ -63,7 +60,7 @@ struct LoopHomeView: View {
       }
     }
     .photosPicker(isPresented: $showLibrary, selection: $photos, maxSelectionCount: 10, matching: .images)
-    .navigationDestination(for: PracticeRoute.self) { route in practiceDestination(route) }
+    .navigationDestination(for: HomeRoute.self) { route in homeDestination(route) }
     .onChange(of: flow.homeRequest) { _, request in
       guard request != nil, let action = flow.consumeHomeRequest() else { return }
       pendingHomeAction = action
@@ -219,20 +216,10 @@ struct LoopHomeView: View {
     }
   }
 
-  @ViewBuilder private func practiceDestination(_ route: PracticeRoute) -> some View {
+  @ViewBuilder private func homeDestination(_ route: HomeRoute) -> some View {
     switch route {
-    case .pick:
-      PracticePickView()
-    case .detail(let practiceID):
-      PracticeDetailView(practiceID: practiceID)
-    case .followup(let practiceID, let itemID):
-      FollowupView(itemID: itemID, practiceID: practiceID).id(itemID)
-    case .print(let practiceID):
-      PracticePrintView(practiceID: practiceID)
-    case .record(let practiceID):
-      PracticeRecordEntry(practiceID: practiceID)
-    case .summary(let practiceID):
-      PracticeSummaryView(practiceID: practiceID)
+    case .followup(let itemID):
+      FollowupView(itemID: itemID).id(itemID)
     }
   }
 
@@ -691,6 +678,7 @@ struct LoopItemDetailView: View {
   let onCorrect: (String) -> Void
   let onDiscard: (String) -> Void
   @Environment(LoopStore.self) private var loopStore
+  @Environment(HomeFlow.self) private var flow
 
   private var card: V2ItemCard? {
     loopStore.week?.items.first { $0.id == itemID } ?? loopStore.week?.backlog.first { $0.id == itemID }
@@ -718,6 +706,15 @@ struct LoopItemDetailView: View {
           ProgressView("正在读取识别结果…")
         }
         if let card {
+          // 复盘入口（练习下线后从题目详情进入）：还没说 / 说过了的题都能进。
+          if card.status == .readyForReflection || card.status == .eligibleForReview {
+            Button(card.status == .eligibleForReview ? "再看一下为什么错" : "说说这道为什么错") {
+              flow.push(.followup(itemID: card.id))
+            }
+            .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(Palette.teal)
+            .accessibilityIdentifier("reflect-\(card.id)")
+          }
           HStack(spacing: 12) {
             if LoopText.canDiscard(card.status) {
               Button("不是错题") { onDiscard(card.id) }
@@ -737,29 +734,6 @@ struct LoopItemDetailView: View {
     .navigationBarTitleDisplayMode(.inline)
     .task {
       await loopStore.loadEvidence(itemID: itemID)
-    }
-  }
-}
-
-// MARK: - 录结果入口
-
-/// 录结果页要这份练习的详情：不是当前打开的那份时先取详情（周末 B 录上一份时会走到这里）。
-struct PracticeRecordEntry: View {
-  let practiceID: String
-  @Environment(LoopStore.self) private var store
-
-  var body: some View {
-    Group {
-      if let practice = store.currentPractice, practice.id == practiceID {
-        PracticeReturnView(practice: practice)
-      } else if let error = store.lastError {
-        Text(error).font(.subheadline).foregroundStyle(CardTone.red.color).padding(24)
-      } else {
-        Text("正在读取练习…").font(.subheadline).foregroundStyle(Palette.muted)
-      }
-    }
-    .task {
-      if store.currentPractice?.id != practiceID { await store.openPractice(id: practiceID) }
     }
   }
 }

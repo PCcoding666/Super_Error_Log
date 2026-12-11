@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
 import { getDb } from '../db/connection.js';
+import { notebookItemStatus } from '../domain/types.js';
 import { requireStudent } from './middleware.js';
 import { getItem } from '../services/itemService.js';
 import { parentAggregateJson } from './parent.js';
@@ -18,7 +19,7 @@ export function apiRouter(): Router {
     const rows = getDb()
       .prepare('SELECT id, short_id, subject, knowledge_tags, status, confidence FROM error_item ORDER BY created_at')
       .all();
-    res.json({ items: rows });
+    res.json({ items: rows.map(row => ({ ...row, status: notebookItemStatus(row.status) })) });
   });
 
   r.get('/items/:id', requireStudent, (req, res) => {
@@ -27,7 +28,8 @@ export function apiRouter(): Router {
       res.status(404).json({ error: 'not found' });
       return;
     }
-    res.json({ item });
+    const { next_review_at: _retiredSchedule, ...notebookItem } = item;
+    res.json({ item: { ...notebookItem, status: notebookItemStatus(item.status) } });
   });
 
   /** 家长聚合（任何角色可访问，内容本身只含聚合数据） */

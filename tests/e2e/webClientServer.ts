@@ -7,7 +7,7 @@
  * 合成照片：偏红的图 = 有批改痕迹的卷子（3 道红叉题，自动精读）；偏蓝的图 = 没批改的答题卡页（3 道都要学生自己勾）。
  * 控制口（只监听 127.0.0.1，测试专用，不在生产代码里）：
  *   GET  /pairing-link        经管理 socket 生成一次性配对码，返回网页版配对链接
- *   POST /time-travel?days=7  把已有记录整体往前挪 N 天（等于过了 N 天），用来走「下个周末」
+ *   POST /time-travel?days=7  把已有记录整体往前挪 N 天，用来检查历史错题和照片
  *   GET  /trail               网页版互动记录（audit_event 里 web_* 的行：时间、类型、路由模板#动作、设备 ID），给 E2E 断言用
  *   故障注入（quality round 2：截错误 / 等待状态、测局部轮询）：
  *   POST /fault?vision=hold      之后上传的照片停在「AI 正在找题」，直到 vision=release
@@ -16,12 +16,8 @@
  *   POST /fault?vision=unreadable&count=1  之后 count 张照片读不出来（不能重试：「这张识别不了」）
  *   POST /fault?asr=fail | asr=ok           语音转写失败（/s/voice 回 502）/ 恢复
  *   POST /fault?asr=hold | asr=release      转写停在「正在转成文字」，直到 release
- *   POST /fault?print=preparing&done=1      把最近一份练习的打印快照改成「准备中」（第 done 道；开始时间改成 40 秒前）
- *   POST /fault?print=failed                改成「准备失败」（服务器原文是合成的）
- *   POST /fault?print=restore               恢复成注入之前的样子
  *   POST /fault?reset=1                     全部恢复正常
  *   GET  /fault                             现在注入了什么
- *   打印快照的注入直接改数据库里的那一行（并把这份练习的 generated_at 暂时清空，和真的还没生成时一样），restore 时放回原样。
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -49,7 +45,6 @@ const { MockTranscriber } = await import('../../src/ai/asr.js');
 const { webPairingLink } = await import('../../src/mobile/pairing.js');
 const { cropPhoto } = await import('../../src/media/images.js');
 const { getDb } = await import('../../src/db/connection.js');
-const { isoWeekKey } = await import('../../src/domain/scheduling.js');
 const { readTrail } = await import('../../src/web/trail.js');
 const { MobileVisionError } = await import('../../src/mobile/vision.js');
 const { TranscribeError } = await import('../../src/ai/asr.js');
@@ -70,7 +65,6 @@ const faults = {
   visionUnreadable: 0,
   asrFail: false,
   asrHold: null as null | { promise: Promise<void>; release: () => void },
-  print: null as null | { packetId: string; row: Record<string, unknown> },
 };
 
 /** 合成识别：按照片颜色决定这一页有没有批改痕迹；题目、作答全部是编的。 */
@@ -119,40 +113,6 @@ class SwitchableTranscriber {
   }
 }
 
-/** 打印快照注入：改最近一份练习的 v2_print_snapshot 那一行；restore 时放回原样。 */
-function injectPrint(state: string, done: number): string {
-  const db = getDb();
-  if (state === 'restore') {
-    if (!faults.print) return 'nothing to restore';
-    const { packetId, row } = faults.print;
-    db.prepare('UPDATE v2_print_snapshot SET status = ?, progress_done = ?, progress_total = ?, snapshot_json = ?, error = ?, created_at = ?, ready_at = ? WHERE packet_id = ?')
-      .run(row.status as string, row.progress_done as number, row.progress_total as number, row.snapshot_json as string | null, row.error as string | null, row.created_at as string, row.ready_at as string | null, packetId);
-    db.prepare('UPDATE review_packet SET generated_at = ? WHERE id = ?').run(row.generated_at as string | null, packetId);
-    faults.print = null;
-    return 'restored';
-  }
-  const latest = db.prepare('SELECT s.* FROM v2_print_snapshot s JOIN review_packet p ON p.id = s.packet_id ORDER BY p.created_at DESC LIMIT 1').get() as Record<string, unknown> | undefined;
-  if (!latest) throw new Error('还没有打印快照：先建一份练习并开始准备练习纸');
-  const packetId = latest.packet_id as string;
-  if (!faults.print || faults.print.packetId !== packetId) {
-    const generated = db.prepare('SELECT generated_at FROM review_packet WHERE id = ?').get(packetId) as { generated_at: string | null };
-    faults.print = { packetId, row: { ...latest, generated_at: generated.generated_at } };
-  }
-  // 真的在准备 / 准备失败时练习纸还没生成：练习的 generated_at 也是空的。
-  db.prepare('UPDATE review_packet SET generated_at = NULL WHERE id = ?').run(packetId);
-  const total = Number(faults.print.row.progress_total) || 3;
-  if (state === 'preparing') {
-    const started = new Date(Date.now() - 40_000).toISOString();
-    db.prepare("UPDATE v2_print_snapshot SET status = 'preparing', progress_done = ?, progress_total = ?, error = NULL, created_at = ? WHERE packet_id = ?").run(Math.min(done, total), total, started, packetId);
-    return `preparing ${Math.min(done, total)}/${total}`;
-  }
-  if (state === 'failed') {
-    db.prepare("UPDATE v2_print_snapshot SET status = 'failed', error = ? WHERE packet_id = ?").run('辅导服务暂时没响应（合成故障）', packetId);
-    return 'failed';
-  }
-  throw new Error(`unknown print state ${state}`);
-}
-
 function releaseVision(): void {
   const hold = faults.visionHold;
   faults.visionHold = null;
@@ -179,23 +139,20 @@ function pairingCode(): Promise<{ payload: Parameters<typeof webPairingLink>[0] 
   });
 }
 
-/** 把记录整体往前挪 days 天（ISO 时间戳列；练习的 ISO 周按新的建包时间重算）。 */
+/** 用合成数据模拟一批旧照片及其错题和备注。 */
 function timeTravel(days: number): void {
   const db = getDb();
   const shift = `-${days} days`;
   const columns: Array<[string, string[]]> = [
-    ['v2_photo', ['registered_at']], ['review_packet', ['created_at', 'generated_at']], ['v2_print_snapshot', ['created_at', 'ready_at']],
+    ['v2_photo', ['registered_at']],
     ['error_item', ['created_at', 'updated_at']], ['error_diagnosis', ['created_at']], ['v2_reflection_turn', ['created_at', 'answered_at']],
-    ['review_attempt', ['created_at']], ['mastery_event', ['created_at']],
   ];
   for (const [table, names] of columns) {
     for (const name of names) {
       try { db.prepare(`UPDATE ${table} SET ${name} = strftime('%Y-%m-%dT%H:%M:%fZ', ${name}, ?) WHERE ${name} IS NOT NULL`).run(shift); } catch { /* 列不存在就跳过 */ }
     }
   }
-  for (const row of db.prepare('SELECT id, created_at FROM review_packet').all() as Array<{ id: string; created_at: string }>) {
-    db.prepare('UPDATE review_packet SET week = ? WHERE id = ?').run(isoWeekKey(new Date(row.created_at)), row.id);
-  }
+
 }
 
 const base = `http://127.0.0.1:${port}`;
@@ -218,7 +175,7 @@ http.createServer((request, response) => {
         const done: string[] = [];
         if (request.method === 'POST') {
           const q = url.searchParams;
-          if (q.get('reset') === '1') { releaseVision(); faults.visionFail = 0; faults.visionUnreadable = 0; faults.asrFail = false; faults.asrHold?.release(); faults.asrHold = null; if (faults.print) injectPrint('restore', 0); done.push('reset'); }
+          if (q.get('reset') === '1') { releaseVision(); faults.visionFail = 0; faults.visionUnreadable = 0; faults.asrFail = false; faults.asrHold?.release(); faults.asrHold = null; done.push('reset'); }
           const vision = q.get('vision');
           const count = Math.max(1, Math.min(20, Number(q.get('count') ?? 1)));
           if (vision === 'hold' && !faults.visionHold) { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); faults.visionHold = { promise, release }; done.push('vision hold'); }
@@ -230,11 +187,9 @@ http.createServer((request, response) => {
           if (asr === 'fail' || asr === 'ok') { faults.asrFail = asr === 'fail'; done.push(`asr ${asr}`); }
           if (asr === 'hold' && !faults.asrHold) { let release!: () => void; const promise = new Promise<void>(resolve => { release = resolve; }); faults.asrHold = { promise, release }; done.push('asr hold'); }
           if ((asr === 'release' || asr === 'ok') && faults.asrHold) { const hold = faults.asrHold; faults.asrHold = null; hold.release(); done.push('asr release'); }
-          const print = q.get('print');
-          if (print) done.push(injectPrint(print, Math.max(0, Number(q.get('done') ?? 1))));
         }
         response.setHeader('content-type', 'application/json');
-        response.end(JSON.stringify({ done, visionHold: faults.visionHold !== null, visionFail: faults.visionFail, visionUnreadable: faults.visionUnreadable, asrFail: faults.asrFail, print: faults.print ? 'injected' : null }));
+        response.end(JSON.stringify({ done, visionHold: faults.visionHold !== null, visionFail: faults.visionFail, visionUnreadable: faults.visionUnreadable, asrFail: faults.asrFail }));
         return;
       }
       if (request.method === 'POST' && url.pathname === '/time-travel') {

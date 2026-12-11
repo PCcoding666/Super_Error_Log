@@ -82,7 +82,7 @@ export function NextBar(props: { model: BarModel; extra?: ReactNode; inline?: bo
 
 export interface PageProps {
   title: string;
-  /** 三个常驻内容入口；任务页保留返回和当前任务操作。 */
+  /** 常驻内容入口；任务页保留返回和当前任务操作。 */
   tab?: 'today' | 'capture' | 'items' | 'practices';
   /** 顶部左边的返回：缺省回到「今天」；首页传 null。label 只写去哪（「今天」），箭头由外壳画。 */
   back?: { href: string; label: string } | null;
@@ -161,7 +161,6 @@ function TabBar(props: { selected: NonNullable<PageProps['tab']> }): ReactNode {
   const tabs = [
     { key: 'capture' as const, href: '/s/capture', label: '错题录入', path: 'M7 3v3m10-3v3M4 10h16M5 5h14a1 1 0 0 1 1 1v14H4V6a1 1 0 0 1 1-1Zm3 10 3 3 5-5' },
     { key: 'items' as const, href: '/s/items', label: '错题本', path: 'M5 3h13a1 1 0 0 1 1 1v17H6a2 2 0 0 1-2-2V5a2 2 0 0 1 1-2Zm-1 14h15M8 7h7M8 11h5' },
-    { key: 'practices' as const, href: '/s/practices', label: '练习', path: 'M7 4h11a1 1 0 0 1 1 1v16H6V5a1 1 0 0 1 1-1Zm2-1h7v4H9Zm0 9 2 2 4-4m-6 7h6' },
   ];
   return <nav className="tab-bar" aria-label="主要导航" data-testid="root-tabs">
     {tabs.map(tab => <a key={tab.key} href={tab.href} aria-current={props.selected === tab.key ? 'page' : undefined} data-testid={`tab-${tab.key}`} data-key={`tab-${tab.key}`}>

@@ -405,7 +405,7 @@ enum RecognitionClientError: Error, LocalizedError {
     case .invalidPairing: "请输入本机回环地址（如 http://127.0.0.1:3101）和至少 16 位配对口令。"
     case .invalidResponse: "本机服务返回的内容无法安全使用，请检查连接后重试。"
     case .service(let message): message
-    case .missingMedia: "题目需要的安全图示尚未完整保存在本机，暂时不能生成练习包。"
+    case .missingMedia: "题目需要的安全图示尚未完整保存在本机。"
     case .server(_, let message): message
     case .incompatiblePairing: "识别服务版本或归属与配对不一致，请重新扫码配对。"
     case .networkFailure(let error): "暂时连不上识别服务。已保存的照片和结果仍可查看，请检查连接后重试。（\(error.code.rawValue)）"

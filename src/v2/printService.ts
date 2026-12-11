@@ -1,3 +1,4 @@
+import { expandItemCropMargin as expandPrintCropMargin } from '../media/images.js';
 /**
  * v2.0 T5：打印快照（D17：服务器生成并冻结"结构化内容 + 图片"，PDF 由手机原生排版生成）。
  *
@@ -102,23 +103,8 @@ function diagnosisFor(itemId: string): Diagnosis {
   return { summary: row.confirmed_summary ?? '', possibleCause: row.cause, confidence: 0.5, findings: [], clarificationQuestion: null };
 }
 
-/**
- * T5R2-F1：打印专用裁图余量。识别流程的 expandCropMargin 纵向最多 1.2%，
- * 真实模型走查里框整体下漂约 1% 就把题干上沿切掉了；打印没有二次校验机会，用更宽的纵向余量：
- * 纵向每侧 clamp(区域高度 × 0.5, 0.02, 0.04)，横向沿用识别规则，裁到页面边界内。
- */
-export function expandPrintCropMargin(box: Box): Box {
-  const dx = Math.min(0.03, Math.max(0.01, box.width * 0.06));
-  const dy = Math.min(0.04, Math.max(0.02, box.height * 0.5));
-  const x = Math.max(0, box.x - dx);
-  const y = Math.max(0, box.y - dy);
-  const round6 = (value: number): number => Math.round(value * 1e6) / 1e6;
-  return {
-    x: round6(x), y: round6(y),
-    width: round6(Math.min(1, box.x + box.width + dx) - x),
-    height: round6(Math.min(1, box.y + box.height + dy) - y),
-  };
-}
+export { expandItemCropMargin as expandPrintCropMargin } from '../media/images.js';
+
 
 export interface PixelRect { x: number; y: number; width: number; height: number }
 

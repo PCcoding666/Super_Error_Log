@@ -23,7 +23,7 @@ export function notebookStatusFilter(value: string): NotebookStatusGroup | '' {
   if (Object.hasOwn(NOTEBOOK_STATUS_GROUPS, value)) return value as NotebookStatusGroup;
   return notebookStatusGroup(value) ?? '';
 }
-export interface NotebookFilters { grade: string; subject: string; chapter: string; status: string; q: string }
+export interface NotebookFilters { grade: string; subject: string; chapter: string; status?: string; q: string }
 export const MAX_NOTEBOOK_RETURN_LENGTH = 6000;
 export function validNotebookSelection(ids: string[]): boolean {
   return ids.every(id=>/^itm_[0-9a-f]{16}$/.test(id)) && new Set(ids).size === ids.length;

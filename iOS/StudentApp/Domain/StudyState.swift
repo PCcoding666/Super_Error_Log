@@ -8,8 +8,8 @@ enum StudyError: Error, Equatable, LocalizedError {
     case .incompleteReflection: "请回答每一个问题，再保存复盘。"
     case .unknownProblem:
       "当前版本无法使用这道题。你已保存的数据没有被修改。"
-    case .selectionNotReady: "请先完成复盘，再把这道题加入练习包。"
-    case .emptySelection: "请至少选择一道题加入练习包。"
+    case .selectionNotReady: "这道题还没完成确认，暂时不能使用。"
+    case .emptySelection: "请至少选择一道题。"
     case .unsupportedState:
       "无法安全打开这份已保存的内容。你的原有数据仍然保留。"
     }

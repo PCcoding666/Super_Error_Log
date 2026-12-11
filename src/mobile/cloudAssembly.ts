@@ -15,7 +15,6 @@ import { getDb } from '../db/connection.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { bridgePending } from '../bridge/recognitionToItems.js';
 import { createV2Router } from '../v2/router.js';
-import { printWorkPending, resumePendingSnapshots } from '../v2/printService.js';
 import { startInsightQueue } from '../v2/insightService.js';
 import { explainerQueueBusy, startExplainerQueue } from '../v2/explainerService.js';
 import { createWebClientRouter } from '../web/router.js';
@@ -68,8 +67,6 @@ export async function assembleCloudService(configuration: MobileConfiguration, o
   const materialStore = new MaterialStore(getDb(), ensureStudentProfile().id);
   // T3：启动时把已登记但尚未桥接的 v2 识别任务补桥一次（单个失败不影响启动）。
   bridgePending(configuration.dataDir);
-  // T5：重启后续做 preparing 状态的打印快照（已完成的题不重做）。
-  resumePendingSnapshots();
   const pairing = await PairingManager.open(configuration.dataDir, { pairingUrl: configuration.pairingUrl });
   const admin = overrides.adminServer === false ? null : await createAdminServer(pairing);
   // 语音转写缺配置在这里就失败（启动即失败，不等到第一次录音）。
@@ -93,18 +90,18 @@ export async function assembleCloudService(configuration: MobileConfiguration, o
       ? ({ ipOf }) => createAdminRouter({ registry: studentHost.registry, auth: adminAuth, ipOf, originScheme: 'https:', live: () => studentHost.live.status() })
       : undefined,
   });
-  // 详情页解答在后台排队：这个学生不忙（没有在识别、整理材料、准备打印）时一道一道做。网关进程不服务学生页面，不开。
+  // 详情页解答在后台排队：这个学生不忙（没有在识别、整理材料）时一道一道做。网关进程不服务学生页面，不开。
   const recognition = app.locals.mobileRecognitionService as MobileRecognitionService;
   const materialJobs = (app.locals.materials as { jobs?: MaterialJobs } | undefined)?.jobs;
   const stopInsights = studentHost ? null : startInsightQueue({
-    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending(),
+    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false),
     // 学生主动要的讲解视频排在后台解答回填之前：有讲解在跑或排着时只停回填；学生正打开的题照常解（独立审查发现原先连它也挡）。
     deferBackfill: explainerQueueBusy,
     intervalMs: config.insightQueueIntervalMs, backfillDays: config.insightBackfillDays,
   });
   // 讲解视频脚本/配音也在后台排队：同一个「不忙」条件，网关进程不开。
   const stopExplainers = studentHost ? null : startExplainerQueue({
-    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false) || printWorkPending(),
+    busy: () => recognition.hasPendingRecognition() || (materialJobs?.busy() ?? false),
     intervalMs: config.insightQueueIntervalMs,
   });
   let server: Awaited<ReturnType<typeof app.listen>> | null = null;

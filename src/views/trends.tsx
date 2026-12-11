@@ -1,6 +1,5 @@
 import type { ReactNode } from 'react';
 import type { Role } from '../domain/types.js';
-import { STATUS_LABEL, type ItemStatus } from '../domain/types.js';
 import { Layout } from './layout.js';
 import type { RecurrenceAlert, WeakTag } from '../services/trendService.js';
 
@@ -8,7 +7,6 @@ export function TrendsPage(props: {
   role: Role;
   weakTags: WeakTag[];
   alerts: RecurrenceAlert[];
-  mastery: Array<{ status: string; n: number }>;
 }): ReactNode {
   return (
     <Layout title="趋势" role={props.role}>
@@ -24,7 +22,7 @@ export function TrendsPage(props: {
               <li key={`${a.kind}-${a.name}`} className="row">
                 <span className="badge conf-low">{a.kind === 'tag' ? '知识点' : '错因'}复发</span>
                 <span>
-                  「{a.name}」已出现 <strong>{a.count}</strong> 次 —— 单题掌握不代表这个模式已消失
+                  「{a.name}」已出现 <strong>{a.count}</strong> 次
                 </span>
               </li>
             ))}
@@ -48,18 +46,6 @@ export function TrendsPage(props: {
             ))}
           </ul>
         )}
-      </section>
-
-      <section className="card">
-        <h2>掌握状态分布</h2>
-        <ul className="list">
-          {props.mastery.map((m) => (
-            <li key={m.status} className="row">
-              <span>{STATUS_LABEL[m.status as ItemStatus] ?? m.status}</span>
-              <strong>{m.n}</strong>
-            </li>
-          ))}
-        </ul>
       </section>
     </Layout>
   );

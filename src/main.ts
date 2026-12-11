@@ -7,7 +7,6 @@ import { assembleCloudService } from './mobile/cloudAssembly.js';
 import { createMobileApp } from './mobile/router.js';
 import { BailianMobileVision } from './mobile/vision.js';
 import { createV2Router } from './v2/router.js';
-import { resumePendingSnapshots } from './v2/printService.js';
 import { assertV2AiConfigured } from './v2/aiConfigGuard.js';
 import { assertAsrConfigured } from './ai/asr.js';
 
@@ -37,8 +36,6 @@ if (configuration.mode === 'cloud') {
   ensureStudentProfile();
   // T3：启动时把已登记但尚未桥接的 v2 识别任务补桥一次（单个失败不影响启动）。
   bridgePending(configuration.dataDir);
-  // T5：重启后续做 preparing 状态的打印快照（已完成的题不重做）。
-  resumePendingSnapshots();
   const app = await createMobileApp({ dataDir: configuration.dataDir, pairingToken: configuration.pairingToken, vision: new BailianMobileVision(configuration.vision), v2Router: () => createV2Router({ mobileDataDir: configuration.dataDir }) });
   app.listen(configuration.port, configuration.host, () => {
     console.log(`单进程服务已启动：http://${configuration.host}:${configuration.port}（模式：loopback，/v1 + /v2）`);

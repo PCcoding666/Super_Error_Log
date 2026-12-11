@@ -76,7 +76,7 @@ export function ReflectPage(props: {
   if (!item) {
     return (
       <Layout title="最小反思" role={props.role} flash={props.flash}>
-        <EmptyState title="没有待反思的题目" hint="所有已校正的题目都已完成反思。" actionHref="/plan" actionText="去生成复习包" />
+        <EmptyState title="没有待反思的题目" hint="所有已校正的题目都已完成反思。" actionHref="/items" actionText="查看错题" />
       </Layout>
     );
   }

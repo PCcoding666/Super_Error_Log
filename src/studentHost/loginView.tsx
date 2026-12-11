@@ -23,7 +23,7 @@ function throttleText(block: NonNullable<AttemptBlock>, subject = '这个码'): 
 }
 
 /**
- * 微信等应用内置浏览器的提示（P0-11 / B5；2026-11-01 改成分步引导）：可以继续用，但换到浏览器才能放到桌面、打印，
+ * 微信等应用内置浏览器的提示（P0-11 / B5；2026-11-01 改成分步引导）：可以继续用，但换到浏览器才能放到桌面，
  * 而且微信里登录过的状态到了浏览器里不通用。给出右上角「…」的具体步骤，再给一个「复制网址」按钮：
  * copyUrl 由网关按本站入口拼好（带着预填的邀请码时连码一起带上），粘到浏览器地址栏就是同一个填好码的登录页。
  * 复制脚本是网关自己的 /s/account-copy.js（CSP script-src 'self'）；没有脚本时按钮不出现，步骤照样能看。
@@ -33,7 +33,7 @@ export function InAppBrowserNotice(props: { show: boolean; where: 'login' | 'reg
   const withCode = props.copyUrl?.includes('?code=') === true;
   return (
     <section className="card tone-orange" data-testid="in-app-browser-notice" role="note">
-      <p><b>现在是在微信（或其他 App）里打开的。</b>可以先在这里用；想放到手机桌面、打印练习，换到浏览器打开：</p>
+      <p><b>现在是在微信（或其他 App）里打开的。</b>可以先在这里用；想放到手机桌面，换到浏览器打开：</p>
       <ol className="steps-text" data-testid="in-app-browser-steps">
         <li>点右上角「…」。</li>
         <li>选「在浏览器打开」（iPhone 上叫「在 Safari 中打开」，有的手机叫「用浏览器打开」）。</li>
@@ -125,7 +125,7 @@ export function HostErrorPage(props: { title: string; detail: string }): ReactNo
       <h1>{props.title}</h1>
       <section className="card">
         <p>{props.detail}</p>
-        <p className="muted small">照片、错题和练习都存在服务器上，不会丢。</p>
+        <p className="muted small">照片和错题都存在服务器上，不会丢。</p>
       </section>
     </Page>
   );

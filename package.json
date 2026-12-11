@@ -2,7 +2,7 @@
   "name": "super-error-log",
   "version": "0.1.1",
   "private": true,
-  "description": "纸错题延迟重做闭环 MVP：周末数字化，工作日纸质复习，下周结果回传",
+  "description": "拍照整理错题，查看 AI 参考解答，播放带语音的白板讲解",
   "type": "module",
   "engines": {
     "node": ">=24"

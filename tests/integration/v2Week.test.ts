@@ -208,7 +208,7 @@ describe('T4a 本周错题卡片 / 删恢复 / 学生设置', () => {
     expect((await fetch(`${base}/v2/items/itm_missing/crop`, { headers: auth })).status).toBe(404);
   });
 
-  it('RED4 discard 后从 items 消失、restore 后回来；未回传练习包里的题 discard 409', async () => {
+  it('RED4 discard 后从 items 消失、restore 后回来；旧练习里的题仍可移出和恢复', async () => {
     const { base, dataDir, auth } = await setupApp();
     const jobId = await makeJob(dataDir, [question({ number: '1' }), question({ number: '2' })]);
     await registerPhoto(base, auth, jobId);
@@ -219,15 +219,15 @@ describe('T4a 本周错题卡片 / 删恢复 / 学生设置', () => {
     // Web 来源题不可 discard。
     expect((await fetch(`${base}/v2/items/itm_web/discard`, { method: 'POST', headers: auth })).status).toBe(404);
 
-    // 第二题放进未回传的练习包：discard 409（中文原因）。
+    // Even an unfinished packet from a previous installation must not lock a notebook question.
     const db = getDb();
     const student = ensureStudentProfile();
     db.prepare("INSERT INTO review_packet (id, student_id, week, status, created_at) VALUES ('pkt_1', ?, ?, 'generated', ?)").run(student.id, isoWeekKey(new Date()), now());
     db.prepare("INSERT INTO review_packet_item (packet_id, item_id, position) VALUES ('pkt_1', ?, 0)").run(second.id);
-    const blocked = await fetch(`${base}/v2/items/${second.id}/discard`, { method: 'POST', headers: auth });
-    expect(blocked.status).toBe(409);
-    const blockedBody = (await blocked.json()) as { error: { code: string; message: string } };
-    expect(blockedBody.error.message).toMatch(/练习包/);
+    db.prepare("UPDATE error_item SET status='packet_generated' WHERE id=?").run(second.id);
+    expect((await fetch(`${base}/v2/items/${second.id}/discard`, { method: 'POST', headers: auth })).status).toBe(200);
+    expect((await getWeek(base, auth)).items.map(item => item.id)).not.toContain(second.id);
+    expect((await fetch(`${base}/v2/items/${second.id}/restore`, { method: 'POST', headers: auth })).status).toBe(200);
 
     // 第一题正常 discard：从 items 消失；重复 discard 409。
     const discarded = await fetch(`${base}/v2/items/${first.id}/discard`, { method: 'POST', headers: auth });
@@ -270,34 +270,6 @@ describe('T4a 本周错题卡片 / 删恢复 / 学生设置', () => {
     expect(week.backlog[0]).toMatchObject({ jobId, status: 'ready_for_reflection', cropUrl: `/v2/items/${week.backlog[0]!.id}/crop` });
   });
 
-  it('RED6 设置：默认值、合法更新、非法值 400', async () => {
-    const { base, auth } = await setupApp();
-    const json = { 'content-type': 'application/json' };
-
-    const initial = await fetch(`${base}/v2/settings`, { headers: auth });
-    expect(initial.status).toBe(200);
-    expect(await initial.json()).toEqual({ practiceSlot: '本周内', paperLocation: 'varies' });
-
-    const updated = await fetch(`${base}/v2/settings`, { method: 'PUT', headers: { ...auth, ...json }, body: JSON.stringify({ practiceSlot: '周三晚自习', paperLocation: 'school' }) });
-    expect(updated.status).toBe(200);
-    expect(await updated.json()).toEqual({ practiceSlot: '周三晚自习', paperLocation: 'school' });
-    expect(await (await fetch(`${base}/v2/settings`, { headers: auth })).json()).toEqual({ practiceSlot: '周三晚自习', paperLocation: 'school' });
-
-    for (const body of [
-      { practiceSlot: '', paperLocation: 'home' },
-      { practiceSlot: 'x'.repeat(21), paperLocation: 'home' },
-      { practiceSlot: '本周内', paperLocation: 'moon' },
-      { practiceSlot: 7, paperLocation: 'home' },
-      { paperLocation: 'home' },
-      { practiceSlot: '本周内' },
-    ]) {
-      const response = await fetch(`${base}/v2/settings`, { method: 'PUT', headers: { ...auth, ...json }, body: JSON.stringify(body) });
-      expect(response.status).toBe(400);
-    }
-    // 更新未被破坏。
-    expect(await (await fetch(`${base}/v2/settings`, { headers: auth })).json()).toEqual({ practiceSlot: '周三晚自习', paperLocation: 'school' });
-  });
-
   it('RED7 所有 /v2 新接口无令牌 401', async () => {
     const { base } = await setupApp();
     const jobId = crypto.randomUUID();
@@ -307,8 +279,6 @@ describe('T4a 本周错题卡片 / 删恢复 / 学生设置', () => {
       ['GET', '/v2/items/itm_x/crop'],
       ['POST', '/v2/items/itm_x/discard'],
       ['POST', '/v2/items/itm_x/restore'],
-      ['GET', '/v2/settings'],
-      ['PUT', '/v2/settings', '{}'],
     ];
     for (const [method, path, body] of calls) {
       const response = await fetch(`${base}${path}`, {

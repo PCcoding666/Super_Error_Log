@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { ItemStatus, Role } from '../domain/types.js';
-import { STATUS_LABEL } from '../domain/types.js';
+import { notebookItemStatus, STATUS_LABEL } from '../domain/types.js';
 
 export function Layout(props: {
   title: string;
@@ -24,14 +24,13 @@ export function Layout(props: {
       <body>
         <header className="topbar">
           <a className="brand" href={role === 'parent' ? '/parent' : '/'}>
-            错题复习闭环
+            错题本
           </a>
           <nav aria-label="主导航">
             {role === 'student' ? (
               <>
                 <a href="/">首页</a>
                 <a href="/items">错题</a>
-                <a href="/plan">复习计划</a>
                 <a href="/trends">趋势</a>
                 <a href="/settings">设置</a>
                 <a className="role-switch" href="/role/parent">
@@ -56,7 +55,8 @@ export function Layout(props: {
 }
 
 export function StatusBadge(props: { status: ItemStatus }): ReactNode {
-  return <span className={`badge st-${props.status}`}>{STATUS_LABEL[props.status]}</span>;
+  const status = notebookItemStatus(props.status);
+  return status ? <span className={`badge st-${status}`}>{STATUS_LABEL[status]}</span> : null;
 }
 
 export function ConfidenceBadge(props: { confidence: number }): ReactNode {

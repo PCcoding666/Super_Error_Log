@@ -42,9 +42,9 @@ const test = baseTest.extend<{ categoryServer: { WEB: string; CONTROL: string } 
 // 整个文件走旧服务端渲染页面；#217 起这些 GET 一律 303 到单页应用，旧页面不再可达。
 test.skip(true, 'legacy page unreachable since #217');
 
-for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚本${javaScriptEnabled ? '开启' : '关闭'}）`, () => {
+for (const javaScriptEnabled of [true, false]) test.describe(`章节浏览（脚本${javaScriptEnabled ? '开启' : '关闭'}）`, () => {
   test.use({ javaScriptEnabled });
-  test('单题修改、跨章节全选、超过8题不截断，调整后继续现有练习', async ({ page, request, categoryServer: {WEB, CONTROL} }, testInfo) => {
+  test('单题修改分类后，保留原学段和章节位置', async ({ page, request, categoryServer: {WEB, CONTROL} }) => {
     const { link } = await (await request.get(`${CONTROL}/pairing-link`)).json() as {link:string};
     await page.goto(link.replace('https://study.pccoding666.com', WEB));
     await page.getByTestId('next-step-primary').click();
@@ -94,36 +94,9 @@ for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚
     await expect(page.locator('form.notebook-filters input[name=grade]')).toHaveValue('高中');
     await expect(page.getByTestId('subject-switch')).toContainText(subject);
     await expect(page.locator(`#item-${ids[0]}`)).toBeInViewport();
-    await page.getByRole('link',{name:'选题练习',exact:true}).click();
-    await page.getByRole('button',{name:'添加 一元二次方程',exact:true}).click();
-    await expect(page.locator('input[name=itemIds]:checked')).toHaveCount(5);
-    await page.getByRole('button',{name:'添加 二次函数',exact:true}).click();
-    await expect(page.locator('input[name=itemIds]:checked')).toHaveCount(9);
-    await expect(page.getByTestId('next-step-caption')).toHaveText('已选 9 道 / 最多 8 道');
-    await page.screenshot({path:testInfo.outputPath('explicit-selection.png'),fullPage:true});
-    if(javaScriptEnabled) await expect(page.getByTestId('next-step-primary')).toBeDisabled();
-    else {
-      await page.getByTestId('next-step-primary').click();
-      await expect(page.getByRole('alert')).toContainText('最多 8 道');
-    }
-    await expect(page.locator('input[name=itemIds]:checked')).toHaveCount(9);
-    const nineSelected=await page.locator('input[name=itemIds]:checked').evaluateAll(nodes=>nodes.map(node=>(node as HTMLInputElement).value));
-    await page.getByTestId('item-card').first().click();
-    await page.getByTestId('back-link').click();
-    await expect(page).toHaveURL(/mode=select/);
-    expect(await page.locator('input[name=itemIds]:checked').evaluateAll(nodes=>nodes.map(node=>(node as HTMLInputElement).value))).toEqual(nineSelected);
-    await expect(page.getByTestId('next-step-caption')).toHaveText('已选 9 道 / 最多 8 道');
-    await expect(page.locator(`#item-${ids[0]}`)).toBeInViewport();
-    await page.locator('input[name=itemIds]:checked').first().uncheck();
-    if (javaScriptEnabled) {
-      await expect(page.getByTestId('next-step-caption')).toHaveText('已选 8 道 / 最多 8 道');
-      await expect(page.getByTestId('next-step-primary')).toBeEnabled();
-    }
-    await page.getByTestId('next-step-primary').click();
-    await expect(page).toHaveURL(/\/s\/practice\/pkt_/);
     await page.request.post(`${WEB}/s/settings/grade`, {headers,form:{grade:'初中'}});
   });
-  test('阅读、联合搜索、返回定位与选题恢复在浅深色和大字下可用', async ({page,request,categoryServer:{WEB,CONTROL}},testInfo)=>{
+  test('阅读、联合搜索和返回定位在浅深色和大字下可用', async ({page,request,categoryServer:{WEB,CONTROL}},testInfo)=>{
     const {link}=await (await request.get(`${CONTROL}/pairing-link`)).json() as {link:string};
     await page.goto(link.replace('https://study.pccoding666.com',WEB));
     await page.getByTestId('next-step-primary').click();
@@ -152,12 +125,10 @@ for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚
     await page.reload();
     await page.getByTestId('notebook-filters').locator('summary').click();
     await page.getByTestId('notebook-filters').getByRole('link',{name:'阅读定位',exact:true}).click();
-    await page.getByTestId('notebook-filters').locator('summary').click();
-    await page.getByTestId('notebook-filters').getByRole('link',{name:'待练习',exact:true}).click();
     await page.getByLabel('搜索题目',{exact:true}).fill('x');
     await page.getByLabel('搜索题目',{exact:true}).press('Enter');
     await expect(cards).toHaveCount(1);
-    const expected=`${WEB}/s/items?${new URLSearchParams({grade:'初中',subject:'数学',chapter:'阅读定位',status:'todo',q:'x'})}#item-${id}`;
+    const expected=`${WEB}/s/items?${new URLSearchParams({grade:'初中',subject:'数学',chapter:'阅读定位',q:'x'})}#item-${id}`;
     const photo=cards.locator('img');
     await expect(photo).toHaveAttribute('src',/\?s=thumb$/);
     await expect.poll(()=>photo.evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0)).toBe(true);
@@ -166,10 +137,8 @@ for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚
     expect(thumbBox.height).toBeGreaterThanOrEqual(44);
     expect(thumbBox.height).toBeLessThanOrEqual(64);
     await cards.click();
-    await expect(page.getByTestId('next-step-primary')).toHaveText('重做这题');
     await expect(page.getByText('查看原图',{exact:true})).toBeVisible();
     await expect(page.getByTestId('item-reflection')).toContainText('还没有已确认的错因记录');
-    await expect(page.locator('#bar-redo input[name=returnTo]')).toHaveValue(expected.slice(WEB.length));
     await page.getByTestId('back-link').click();
     await expect(page).toHaveURL(expected);
     await expect(cards).toBeInViewport();
@@ -184,64 +153,6 @@ for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚
     await expect(page.getByRole('heading',{name:'没有符合筛选的题目'})).toBeVisible();
     await page.getByRole('link',{name:'清除筛选',exact:true}).click();
     await expect(cards).toHaveCount(3);
-    await page.getByRole('link',{name:'选题练习',exact:true}).click();
-    const countStatus=page.getByTestId('next-step-caption');
-    await expect(countStatus).toHaveAttribute('role','status');
-    await expect(countStatus).toHaveAttribute('aria-live','polite');
-    await expect(countStatus).toHaveAttribute('aria-atomic','true');
-    await expect(page.getByTestId('next-step-primary')).toHaveAttribute('aria-describedby','notebook-selection-count notebook-selection-hint');
-    await expect(page.getByTestId('next-step-primary')).toHaveAccessibleDescription('已选 0 道 / 最多 8 道 至少选 1 道题');
-    await expect(page.getByTestId('next-step-bar').locator('[aria-live]')).toHaveCount(1);
-    if(javaScriptEnabled) await expect(page.getByTestId('next-step-primary')).toBeDisabled();
-    else {
-      await page.getByTestId('next-step-primary').click();
-      await expect(page.getByRole('alert')).toContainText('至少选 1 道');
-    }
-    await page.setViewportSize({width:844,height:390});
-    await page.locator('input[name=itemIds]').first().check();
-    if(!javaScriptEnabled) await page.getByRole('button',{name:'添加 阅读定位',exact:true}).click();
-    await expect(countStatus).toBeVisible();
-    await expect(countStatus).toHaveText('已选 1 道 / 最多 8 道');
-    await expect(page.locator('[data-caption-flow]')).not.toBeVisible();
-    await expect(page.getByTestId('next-step-primary')).toHaveAccessibleDescription('已选 1 道 / 最多 8 道 可逐题取消');
-    await expect(page.getByTestId('next-step-bar').locator('[aria-live]')).toHaveCount(1);
-    const landscapeRow=page.getByTestId('item-card').last();
-    await landscapeRow.scrollIntoViewIfNeeded();
-    const landscapeFinalBox=(await landscapeRow.boundingBox())!,landscapeBar=(await page.getByTestId('next-step-bar').boundingBox())!;
-    expect(landscapeFinalBox.y+landscapeFinalBox.height).toBeLessThanOrEqual(landscapeBar.y);
-    await expect(page.getByTestId('next-step-primary')).toBeInViewport();
-    await page.screenshot({path:testInfo.outputPath('selection-landscape-count.png')});
-    await page.setViewportSize({width:390,height:844});
-    if(javaScriptEnabled) {
-      await expect(page.getByTestId('next-step-caption')).toHaveText('已选 1 道 / 最多 8 道');
-      await expect(page.getByTestId('next-step-primary')).toBeEnabled();
-      await page.locator('input[name=itemIds]').nth(1).check();
-      await expect(countStatus).toHaveText('已选 2 道 / 最多 8 道');
-      await expect(page.getByTestId('next-step-primary')).toHaveAccessibleDescription('已选 2 道 / 最多 8 道 可逐题取消');
-      await page.locator('input[name=itemIds]').nth(1).uncheck();
-      await expect(countStatus).toHaveText('已选 1 道 / 最多 8 道');
-      expect(await countStatus.evaluate(el=>{
-        const observer=new MutationObserver(()=>{});
-        observer.observe(el,{childList:true,characterData:true,subtree:true});
-        document.querySelector('#notebook-selection')!.dispatchEvent(new Event('change',{bubbles:true}));
-        window.dispatchEvent(new Event('pageshow'));
-        const mutations=observer.takeRecords().length;
-        observer.disconnect();return mutations;
-      })).toBe(0);
-      const openedId=(await cards.first().getAttribute('id'))!.slice('item-'.length);
-      await cards.first().click();
-      await page.waitForURL(url=>url.pathname===`/s/items/${openedId}`,{waitUntil:'domcontentloaded'});
-      await expect(page.getByTestId('question-text')).toBeVisible();
-      await page.goBack();
-      await expect(page.locator('input[name=itemIds]:checked')).toHaveCount(1);
-      await expect(page.getByTestId('next-step-caption')).toHaveText('已选 1 道 / 最多 8 道');
-      await expect(page.getByTestId('next-step-primary')).toBeEnabled();
-    }
-    await page.getByLabel('搜索题目',{exact:true}).press('Enter');
-    await expect(page.getByRole('checkbox')).toHaveCount(0);
-    await page.getByRole('link',{name:'选题练习',exact:true}).click();
-    await expect(page.locator('input[name=itemIds]:checked')).toHaveCount(0);
-    await page.getByRole('link',{name:'取消选题',exact:true}).click();
     // Real keyboard traversal and visible focus, with an associated native label.
     await page.getByLabel('搜索题目',{exact:true}).focus();
     await page.getByTestId('notebook-filters').locator('summary').focus();
@@ -263,7 +174,7 @@ for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚
         await page.evaluate(()=>document.documentElement.style.setProperty('font-size','200%'));
         expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
         await page.getByTestId('notebook-filters').locator('summary').click();
-        for(const selector of ['#library-search','[data-testid="notebook-filters"] summary','[data-testid="subject-switch"]','a.practice-fab']){
+        for(const selector of ['#library-search','[data-testid="notebook-filters"] summary','[data-testid="subject-switch"]']){
           const box=await page.locator(selector).first().boundingBox();
           expect(box!.width).toBeGreaterThanOrEqual(44);
           expect(box!.height).toBeGreaterThanOrEqual(44);
@@ -274,54 +185,12 @@ for (const javaScriptEnabled of [true, false]) test.describe(`章节选题（脚
       }
     }
     await page.setViewportSize({width:320,height:740});
-    await page.getByRole('link',{name:'选题练习',exact:true}).click();
-    for(const target of [page.locator('.notebook-choice').first(),page.getByRole('button',{name:'添加 阅读定位',exact:true}),page.getByRole('link',{name:'取消选题',exact:true}),page.getByTestId('next-step-primary')]){
-      const box=(await target.boundingBox())!;expect(box.width).toBeGreaterThanOrEqual(44);expect(box.height).toBeGreaterThanOrEqual(44);
-    }
-    await page.locator('input[name=itemIds]').first().focus();
-    expect(await page.locator('input[name=itemIds]').first().evaluate(el=>getComputedStyle(el).outlineStyle)).not.toBe('none');
-    await page.screenshot({path:testInfo.outputPath('selection-dark.png'),fullPage:true});
-    await page.evaluate(()=>document.documentElement.style.setProperty('font-size','200%'));
-    const submit=page.getByTestId('next-step-primary');
-    await submit.scrollIntoViewIfNeeded();
-    await expect(page.getByRole('navigation',{name:'主要导航'})).toHaveCount(0);
-    const submitBox=(await submit.boundingBox())!;
-    expect(submitBox.y+submitBox.height).toBeLessThanOrEqual(740);
-    await page.getByTestId('item-card').last().scrollIntoViewIfNeeded();
-    const finalBox=(await page.getByTestId('item-card').last().boundingBox())!,barBox=(await page.getByTestId('next-step-bar').boundingBox())!;
-    expect(finalBox.y+finalBox.height).toBeLessThanOrEqual(barBox.y);
-    await expect(submit).toBeInViewport();
-    expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
     // A failed photograph still leaves the question text usable. The full photo lives on the detail screen.
     await page.route('**/s/img/item/**',route=>route.abort());
     await page.reload();
     await expect(page.getByTestId('item-card').first().locator('.excerpt')).not.toBeEmpty();
     await expect(page.getByTestId('item-card').first()).toBeVisible();
     await page.unroute('**/s/img/item/**');
-    const questionIds=await cards.evaluateAll(nodes=>nodes.map(node=>node.id.slice('item-'.length)));
-    for(const questionId of questionIds) await page.request.post(`${WEB}/s/items/${questionId}/category`,{headers,form:{grade:'初中',subject:'数学',chapter:'往返定位'}});
-    const selectionFilters={grade:'初中',subject:'数学',chapter:'往返定位',status:'todo',q:'x'};
-    await page.goto(`${WEB}/s/items?${new URLSearchParams(selectionFilters)}`);
-    await expect(cards).toHaveCount(2);
-    await page.getByRole('link',{name:'选题练习',exact:true}).click();
-    await cards.first().click();
-    await page.getByTestId('back-link').click();
-    await expect(page).toHaveURL(/mode=select/);
-    await expect(page.locator('input[name=itemIds]:checked')).toHaveCount(0);
-    await expect(page.getByTestId('next-step-caption')).toHaveText('已选 0 道 / 最多 8 道');
-    for(const input of await page.locator('input[name=itemIds]').all()) await input.check();
-    const selectedPair=await page.locator('input[name=itemIds]:checked').evaluateAll(nodes=>nodes.map(node=>(node as HTMLInputElement).value));
-    await cards.first().click();
-    await page.getByTestId('back-link').click();
-    const restoredContext=new URL(page.url());
-    expect(restoredContext.searchParams.get('mode')).toBe('select');
-    expect(restoredContext.searchParams.getAll('itemIds')).toEqual(selectedPair);
-    for(const [key,value] of Object.entries(selectionFilters)) expect(restoredContext.searchParams.get(key)).toBe(value);
-    expect(restoredContext.hash).toBe(`#item-${selectedPair[0]}`);
-    expect(await page.locator('input[name=itemIds]:checked').evaluateAll(nodes=>nodes.map(node=>(node as HTMLInputElement).value))).toEqual(selectedPair);
-    await expect(page.getByTestId('next-step-caption')).toHaveText('已选 2 道 / 最多 8 道');
-    await expect(page.getByTestId('next-step-primary')).toHaveAccessibleDescription('已选 2 道 / 最多 8 道 可逐题取消');
-
   });
 
 });

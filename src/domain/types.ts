@@ -28,6 +28,12 @@ export const STATUS_LABEL: Record<ItemStatus, string> = {
   archived_not_worth_review: '已归档',
 };
 
+export const NOTEBOOK_ITEM_STATUSES = ['captured', 'needs_review', 'ready_for_reflection', 'archived_not_worth_review'] as const;
+
+export function notebookItemStatus(value: unknown): typeof NOTEBOOK_ITEM_STATUSES[number] | undefined {
+  return NOTEBOOK_ITEM_STATUSES.find(status => status === value);
+}
+
 export const ATTEMPT_STATES = [
   '完全不会',
   '知道考什么但没想到方法',

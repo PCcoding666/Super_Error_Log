@@ -22,18 +22,18 @@ import { JUNIOR_CATALOG } from '../classification/juniorCatalog.js';
 import { ALL_STAGES } from '../classification/stages.js';
 import { categoryForItem, chapterOf, chooseStudentStage, editItemCategory, stageChoices, STAGE_REQUIRED_MESSAGE } from '../classification/itemCategories.js';
 import { ACCOUNT_ROLE_LABELS, isAccountRole, type AccountRole } from '../studentHost/accountRole.js';
-import { getLearningWeek, listLearningPractices, getLearningPractice } from '../learning/queries.js';
+import { getLearningWeek } from '../learning/queries.js';
 import type { Figure } from '../ai/evidence.js';
 import type { LearningCard } from '../learning/contracts.js';
 import { getLearningSource, learningCard, learningImageFragments, materialStoreForItem } from '../learning/sources.js';
 import { intakeDay } from '../learning/redoSchedule.js';
 import {
-  addAnswerPhoto, ANSWER_TEXT_MAX_CHARS, answerPhotoImage, deleteAnswerPhoto, editAnswerPhoto, getItemNote, insightState, listAnswerPhotos, NOTE_MAX_CHARS,
-  prioritizeInsight, requestInsight, retryAnswerPhoto, saveItemNote, type AnswerPhotoRecord, type InsightState,
+addAnswerPhoto,ANSWER_TEXT_MAX_CHARS,answerPhotoImage,deleteAnswerPhoto,editAnswerPhoto,getItemNote,insightState,listAnswerPhotos,NOTE_MAX_CHARS,
+prioritizeInsight,requestInsight,retryAnswerPhoto,saveItemNote,type AnswerPhotoRecord,type InsightState,
 } from '../v2/insightService.js';
 import { directCorrection, getEvidenceView } from '../v2/correctionService.js';
 import { explainerAudio, explainerState, requestExplainer } from '../v2/explainerService.js';
-import { discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
+import { canDiscardV2Item, discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
 import { intakeGradesPending, intakeVerdict } from '../materials/grading.js';
@@ -42,17 +42,9 @@ import { ASSET_PAGE_SIZE, createdAtRangeSql, DayFilterError, instantInRange, par
 import { unsupportedSubject, UNSUPPORTED_SUBJECT_MESSAGE } from '../materials/subjects.js';
 import type { MaterialJobs } from '../materials/jobs.js';
 import type { QuestionBundle } from '../materials/contracts.js';
-
-function questionOnPhoto(question: QuestionBundle, photoId: string): boolean {
-  const stem = question.stem.find(fragment => fragment.role === 'question');
-  if (stem) return stem.assetId === photoId;
-  return question.stem.some(fragment => fragment.assetId === photoId)
-    || question.teacherMarks.some(fragment => fragment.assetId === photoId)
-    || question.attempts.some(attempt => attempt.fragments.some(fragment => fragment.assetId === photoId));
-}
 import { dayOrdinal, localDayText } from '../domain/calendarDay.js';
 import { COOKIE, readCookies, readPhotoMarks, setCookie, clearCookie, writePhotoMarks } from './session.js';
-import { matchesNotebook, NOTEBOOK_STATUS_GROUPS, notebookStatusFilter, notebookStatusGroup, resolveNotebookStage, stagesInScope } from './notebook.js';
+import { matchesNotebook, resolveNotebookStage, stagesInScope } from './notebook.js';
 import { loadPhotos, type PhotoView, type WebContext } from './state.js';
 import { detailPhotos } from './detailPhotos.js';
 import { stemFirstSentence } from './views/materials.js';
@@ -61,9 +53,17 @@ import { buildIntakeGroups } from './intakeGroups.js';
 import { INTAKE_SELECT_LIMIT } from './intakeSelection.js';
 import { questionLabel } from './questionLabel.js';
 import type {
-  DebugTraceBadge, DiscardResponse, IntakeCandidate, IntakePhoto, IntakeQuestion, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemInsight, ItemTrace,
-  NotebookGroup, NotebookItem, NotebookResponse, SettingsResponse, UploadModeResponse,
+DebugTraceBadge,DiscardResponse,IntakeCandidate,IntakePhoto,IntakeQuestion,IntakeResponse,ItemAnswerPhoto,ItemDetailResponse,ItemInsight,ItemTrace,
+NotebookGroup,NotebookItem,NotebookResponse,SettingsResponse,UploadModeResponse,
 } from './apiTypes.js';
+
+function questionOnPhoto(question: QuestionBundle, photoId: string): boolean {
+  const stem = question.stem.find(fragment => fragment.role === 'question');
+  if (stem) return stem.assetId === photoId;
+  return question.stem.some(fragment => fragment.assetId === photoId)
+    || question.teacherMarks.some(fragment => fragment.assetId === photoId)
+    || question.attempts.some(attempt => attempt.fragments.some(fragment => fragment.assetId === photoId));
+}
 
 const require = createRequire(import.meta.url);
 const VERSION: string = (require('../../package.json') as { version: string }).version;
@@ -201,23 +201,15 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
 
   // ---------- 错题本 ----------
   const findItem = (itemId: string): LearningCard => {
-    if (!ITEM_ID.test(itemId) || !getLearningSource(itemId)) fail(404, 'not_found', '题目不存在。');
-    const week = getLearningWeek(ctx.mobileDataDir, 'all', true);
-    const item = [...week.items, ...week.backlog].find(entry => entry.id === itemId);
-    if (item) return item;
-    for (const summary of listLearningPractices('all', -1)) {
-      const card = getLearningPractice(summary.id)?.items.find(entry => entry.id === itemId);
-      if (card) return card;
-    }
+    if (!ITEM_ID.test(itemId)) return fail(404, 'not_found', '题目不存在。');
     const stored = learningCard(itemId);
     if (stored) return stored;
     return fail(404, 'not_found', '题目不存在。');
   };
   const toNotebookItem = (item: LearningCard): NotebookItem => {
-    const group = notebookStatusGroup(item.status) ?? 'todo';
     return {
       id: item.id, shortId: item.shortId, subject: item.subject || '未分类', grade: item.grade ?? null, chapter: item.chapter || '未分类',
-      knowledgeTags: item.knowledgeTags, excerpt: item.questionExcerpt ?? '', status: group, statusLabel: NOTEBOOK_STATUS_GROUPS[group],
+      knowledgeTags: item.knowledgeTags, excerpt: item.questionExcerpt ?? '',
       thumb: `/s/img/item/${item.id}?s=thumb`, intakeDay: intakeDay(item.id),
     };
   };
@@ -244,12 +236,11 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const chapters = [...new Set(scope.map(item => item.chapter || '未分类'))];
     const chapter = str(request.query.chapter).trim().slice(0, 100);
     if (chapter && !chapters.includes(chapter)) chapters.push(chapter);
-    const status = notebookStatusFilter(str(request.query.status));
     const tag = str(request.query.tag).trim().slice(0, 100);
     const tags = [...new Set(scope.flatMap(item => item.knowledgeTags.map(value => value.trim()).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'zh'));
     if (tag && !tags.includes(tag)) tags.push(tag);
     const q = str(request.query.q).trim().slice(0, 200);
-    const filters = { grade: resolved.grade, subject, chapter, status, q };
+    const filters = { grade: resolved.grade, subject, chapter, q };
     const shown = scope.filter(item => matchesNotebook(item, filters, q ? getEvidenceView(item.id)?.questionText : '') && (!tag || item.knowledgeTags.includes(tag)));
     const today = todayText(), todayOrdinal = dayOrdinal(today) ?? 0;
     const groups: Record<NotebookGroup['key'], NotebookItem[]> = { today: [], week: [], earlier: [] };
@@ -264,8 +255,8 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     // pending is the same not-yet-included count as before; processing is not added there.
     const intake = ctx.materials ? materialIntakeSummary(ctx.materials) : null;
     const body: NotebookResponse = {
-      subject, subjects, grade: resolved.grade, stages: resolved.stages, chapter, chapters, status, tag, tags, q,
-      total: scope.length, shown: shown.length, todo: shown.filter(item => notebookStatusGroup(item.status) === 'todo').length,
+      subject, subjects, grade: resolved.grade, stages: resolved.stages, chapter, chapters, tag, tags, q,
+      total: scope.length, shown: shown.length,
       groups: ([['today', '今天'], ['week', '本周'], ['earlier', '更早']] as const).filter(([key]) => groups[key].length).map(([key, title]) => ({ key, title, items: order(groups[key]) })),
       finding: photos.filter(photo => photo.recognition === 'processing').length + (intake?.processing ?? 0),
       pendingIntake: intake?.pending ?? 0,
@@ -300,7 +291,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       item: toNotebookItem(item), questionText: evidence?.questionText || item.questionExcerpt || '', badge, revision: evidence?.revision ?? null,
       images, ...traces, answerPhotos: listAnswerPhotos(item.id).map(photo => toAnswerPhoto(item.id, photo)), editable: !!evidence,
       insight: toItemInsight(insightState(item.id), badge === 'low', figureUrlFor(item.id), insightTrace), remark: getItemNote(item.id),
-      canDiscard: item.source.kind === 'material' || item.status === 'ready_for_reflection' || item.status === 'eligible_for_review',
+      canDiscard: item.source.kind === 'material' || canDiscardV2Item(item.status),
       category: { grade: category.grade, subject: category.subject, chapter: category.chapter, stages, subjects, chapterOptions },
       materialUrl: item.source.kind === 'material' && item.source.questionId ? `/s/materials/questions/${item.source.questionId}` : null,
       ...(itemTrace ? { trace: itemTrace } : {}),

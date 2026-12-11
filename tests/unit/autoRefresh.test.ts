@@ -6,7 +6,6 @@ import { HomePage, type HomeData } from '../../src/views/home.js';
 const batchBase = { id: 'b-123456', status: 'processing', total_files: 19, done_files: 3, failed_files: 0, created_at: '2026-09-20T00:00:00Z' };
 const homeBase: HomeData = {
   nickname: '测试', aiMode: 'mock', aiDegraded: false, pendingCorrection: 0, pendingReflection: 0,
-  eligibleCount: 0, activePacket: null,
   recentBatch: { id: 'b-123456', status: 'processing', total: 19, done: 3, failed: 0 },
 };
 

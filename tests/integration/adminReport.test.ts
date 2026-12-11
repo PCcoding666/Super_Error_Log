@@ -144,7 +144,7 @@ describe('admin account and usage report', () => {
     db.close();
     const report = await readAdminReport(registry, parseAdminFilters({}));
     expect(report.accounts[0]).toMatchObject({ label: '小林', grade: null, lastActiveAt: '2026-10-20T05:00:00.000Z',
-      activity: { photos: 2, items: 1, packets: 1, printed: 1, reflections: 1, returns: 1 } });
+      activity: { photos: 2, items: 1, reflections: 1 } });
     expect(JSON.stringify(report)).not.toContain('private-student-words');
   });
   it('counts material uploads and legacy photos once across a mixed workspace', async () => {

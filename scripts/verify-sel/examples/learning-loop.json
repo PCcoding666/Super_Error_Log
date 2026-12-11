@@ -61,6 +61,7 @@
 
   {"op": "click", "testid": "settings-link"},
   {"op": "wait", "heading": "设置"},
+  {"op": "wait", "text": "练习", "exact": true, "state": "hidden"},
   {"op": "shot", "feature": "settings", "name": "me", "entry": "notebook"},
   {"op": "click", "testid": "back-link", "nth": -1},
   {"op": "wait", "testid": "item-card"},

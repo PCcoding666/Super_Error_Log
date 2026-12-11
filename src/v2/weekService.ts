@@ -159,22 +159,18 @@ export type V2ItemAction =
   | { ok: true; status: ItemStatus }
   | { ok: false; httpStatus: 404 | 409; message: string };
 
-/** "不是错题"：仅 v2 来源、待反思/待安排、且不在未回传的练习包里。 */
+/** 未完成录入或已归档的题维持原有保护，历史练习记录不限制错题管理。 */
+export function canDiscardV2Item(status: ItemStatus): boolean {
+  return status !== 'captured' && status !== 'needs_review' && status !== 'archived_not_worth_review';
+}
+
 export function discardV2Item(itemId: string): V2ItemAction {
   const db = getDb();
   const item = getItem(itemId);
   if (!item || !isV2Item(itemId)) return { ok: false, httpStatus: 404, message: '题目不存在或不属于手机上传。' };
-  if (item.status !== 'ready_for_reflection' && item.status !== 'eligible_for_review') {
+  if (!canDiscardV2Item(item.status)) {
     return { ok: false, httpStatus: 409, message: '当前状态不能标记为"不是错题"。' };
   }
-  const inOpenPacket = db.prepare(
-    `SELECT 1 FROM review_packet_item rpi
-     WHERE rpi.item_id = ?
-       AND NOT EXISTS (SELECT 1 FROM practice_task pt WHERE pt.packet_id = rpi.packet_id AND pt.lifecycle = 'cancelled')
-       AND NOT EXISTS (SELECT 1 FROM review_attempt ra WHERE ra.packet_id = rpi.packet_id AND ra.item_id = rpi.item_id)
-     LIMIT 1`,
-  ).get(itemId);
-  if (inOpenPacket) return { ok: false, httpStatus: 409, message: '该题已在未回传的练习包中，请先完成练习回传。' };
   db.prepare("UPDATE error_item SET status = 'archived_not_worth_review', archived_reason = 'not_a_mistake', updated_at = ? WHERE id = ?")
     .run(now(), itemId);
   audit('v2_item_discarded', 'item', itemId);
