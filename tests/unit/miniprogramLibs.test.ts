@@ -58,6 +58,8 @@ describe('miniprogram 纯逻辑库', () => {
 
     const blocks = parseMarkdownBlocks('## 解析\n- 第一步：设 $x^2=4$\n$$\nx = \\pm 2\n$$');
     expect(blocks.map(b => b.kind)).toEqual(['heading', 'list_item', 'math_block']);
+    expect(parseMarkdownBlocks('- \n1. \n# \n> \n正常段落').map(b => b.kind)).toEqual(['paragraph']);
+    expect(parseMarkdownBlocks('#hashtag\n-5')).toHaveLength(1);
   });
 
   it('solidProjection：3D 坐标归一化、远近虚实线判定与下标格式化', () => {

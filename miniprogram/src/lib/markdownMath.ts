@@ -530,10 +530,13 @@ export function parseMarkdownBlocks(md: string): MarkdownBlock[] {
       continue;
     }
 
-    // Heading
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line.trim());
-    if (heading) {
-      blocks.push({ kind: 'heading', level: heading[1]!.length, spans: parseInlineSpans(heading[2]!) });
+    // Heading (including empty `# ` markers)
+    const heading = /^\s*(#{1,6})(?:\s+(.*))?$/.exec(line);
+    if (heading && (heading[2] !== undefined || /^\s*#{1,6}\s*$/.test(line))) {
+      const title = (heading[2] ?? '').trim();
+      if (title) {
+        blocks.push({ kind: 'heading', level: heading[1]!.length, spans: parseInlineSpans(title) });
+      }
       i += 1;
       continue;
     }
@@ -545,25 +548,32 @@ export function parseMarkdownBlocks(md: string): MarkdownBlock[] {
         quoteLines.push(lines[i]!.replace(/^\s*>\s?/, ''));
         i += 1;
       }
-      blocks.push({ kind: 'blockquote', spans: parseInlineSpans(quoteLines.join(' ')) });
+      const quoteText = quoteLines.join(' ').trim();
+      if (quoteText) {
+        blocks.push({ kind: 'blockquote', spans: parseInlineSpans(quoteText) });
+      }
       continue;
     }
 
-    // List item
-    const listMatch = /^\s*([-*+]|\d+[.)])\s+(.+)$/.exec(line);
-    if (listMatch) {
-      const bullet = /^\d/.test(listMatch[1]!) ? listMatch[1]! : '•';
-      blocks.push({ kind: 'list_item', bullet, spans: parseInlineSpans(listMatch[2]!) });
+    // List item (including empty `- ` or `1. ` markers)
+    const listMatch = /^\s*([-*+]|\d+[.)])(?:\s+(.*))?$/.exec(line);
+    if (listMatch && (listMatch[2] !== undefined || /^\s*(?:[-*+]|\d+[.)])\s*$/.test(line))) {
+      const itemBody = (listMatch[2] ?? '').trim();
+      if (itemBody) {
+        const bullet = /^\d/.test(listMatch[1]!) ? listMatch[1]! : '•';
+        blocks.push({ kind: 'list_item', bullet, spans: parseInlineSpans(itemBody) });
+      }
       i += 1;
       continue;
     }
 
-    // Paragraph (coalesce consecutive plain lines)
-    const paraLines: string[] = [];
+    // Paragraph (always consume at least the current line so `i` strictly advances)
+    const paraLines: string[] = [line.trim()];
+    i += 1;
     while (
       i < lines.length
       && lines[i]!.trim()
-      && !/^\s*(?:```|\$\$|#{1,6}\s|>\s?|[-*+]\s|\d+[.)]\s)/.test(lines[i]!)
+      && !/^\s*(?:```|\$\$|#{1,6}(?:\s|$)|>\s?|(?:[-*+]|\d+[.)])(?:\s|$))/.test(lines[i]!)
       && !(lines[i]!.includes('|') && i + 1 < lines.length && delimiterAlign(lines[i + 1]!))
     ) {
       paraLines.push(lines[i]!.trim());
