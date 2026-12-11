@@ -28,12 +28,16 @@ Page({
   },
 
   async loadAll() {
+    const self = this as unknown as { _loadSeq?: number };
+    const seq = (self._loadSeq ?? 0) + 1;
+    self._loadSeq = seq;
     this.setData({ errorMsg: '', errorRid: '' });
     try {
       const [settings, account] = await Promise.all([
         api.settings(),
         api.account().catch(() => null),
       ]);
+      if (self._loadSeq !== seq) return;
       const stageIdx = Math.max(0, settings.stages.indexOf(settings.grade));
       const expiresAt = account?.inviteExpires ?? settings.inviteExpires;
       const expMs = expiresAt && expiresAt !== 'none' ? Date.parse(expiresAt) : NaN;
@@ -47,6 +51,7 @@ Page({
         showDevSwitch: Boolean(settings.debugEligible || devMode),
       });
     } catch (caught) {
+      if (self._loadSeq !== seq) return;
       this.setData({
         errorMsg: caught instanceof Error ? caught.message : '加载设置失败',
         errorRid: caught instanceof RequestError && caught.requestId ? caught.requestId : '',

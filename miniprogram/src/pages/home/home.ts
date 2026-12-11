@@ -84,14 +84,23 @@ Page({
     void this.loadNotebook().finally(() => wx.stopPullDownRefresh());
   },
 
+  clearSearchTimer() {
+    const self = this as unknown as { _searchTimer?: ReturnType<typeof setTimeout> };
+    if (self._searchTimer) {
+      clearTimeout(self._searchTimer);
+      self._searchTimer = undefined;
+    }
+  },
+
   stopTimers() {
     const self = this as unknown as {
+      _loadSeq?: number;
       _pollTimer?: ReturnType<typeof setInterval>;
-      _searchTimer?: ReturnType<typeof setTimeout>;
       _undoTimer?: ReturnType<typeof setTimeout>;
     };
+    self._loadSeq = (self._loadSeq ?? 0) + 1;
     if (self._pollTimer) { clearInterval(self._pollTimer); self._pollTimer = undefined; }
-    if (self._searchTimer) { clearTimeout(self._searchTimer); self._searchTimer = undefined; }
+    this.clearSearchTimer();
     if (self._undoTimer) { clearTimeout(self._undoTimer); self._undoTimer = undefined; }
   },
 
@@ -106,21 +115,25 @@ Page({
   },
 
   async loadNotebook(silent = false) {
+    const self = this as unknown as { _loadSeq?: number };
+    const seq = (self._loadSeq ?? 0) + 1;
+    self._loadSeq = seq;
+    const reqQuery = { ...this.data.query };
     if (!silent) this.setData({ loading: true, errorMsg: '', errorRid: '' });
     try {
-      const res = await api.notebook(this.data.query);
+      const res = await api.notebook(reqQuery);
+      if (self._loadSeq !== seq) return;
       const groups: DecoratedGroup[] = res.groups.map(g => ({
         key: g.key,
         title: g.title,
         items: g.items.map(it => ({ ...it, dateLabel: formatDateLabel(it.intakeDay, g.key) })),
       }));
       const totalRendered = groups.reduce((n, g) => n + g.items.length, 0);
-      const q = this.data.query;
       const activeFilters: Array<{ key: string; label: string }> = [];
-      if (q.grade) activeFilters.push({ key: 'grade', label: `学段：${q.grade}` });
-      if (q.chapter) activeFilters.push({ key: 'chapter', label: `章节：${q.chapter}` });
-      if (q.tag) activeFilters.push({ key: 'tag', label: `知识点：${q.tag}` });
-      if (q.q) activeFilters.push({ key: 'q', label: `搜索：${q.q}` });
+      if (reqQuery.grade) activeFilters.push({ key: 'grade', label: `学段：${reqQuery.grade}` });
+      if (reqQuery.chapter) activeFilters.push({ key: 'chapter', label: `章节：${reqQuery.chapter}` });
+      if (reqQuery.tag) activeFilters.push({ key: 'tag', label: `知识点：${reqQuery.tag}` });
+      if (reqQuery.q) activeFilters.push({ key: 'q', label: `搜索：${reqQuery.q}` });
       const subtitle = `${res.grade} · ${res.total} 道错题${res.shown !== res.total ? ` · 显示 ${res.shown} 道` : ''}`;
 
       this.setData({
@@ -138,11 +151,13 @@ Page({
       if (this.data.view === 'grid') {
         const paths = groups.flatMap(g => g.items.map(it => it.thumb));
         const resolved = await resolveMediaMap(paths);
+        if (self._loadSeq !== seq) return;
         if (Object.keys(resolved).length) {
           this.setData({ thumbMap: { ...this.data.thumbMap, ...resolved } });
         }
       }
     } catch (caught) {
+      if (self._loadSeq !== seq) return;
       if (caught instanceof RequestError && caught.code === 'stage_required') {
         this.syncPoll(0);
         this.setData({ loading: false, stageRequired: true });
@@ -168,6 +183,9 @@ Page({
   },
 
   patchQuery(changes: Partial<{ subject: string; grade: string; chapter: string; tag: string; q: string }>) {
+    if ('q' in changes) {
+      this.clearSearchTimer();
+    }
     this.setData({ query: { ...this.data.query, ...changes } }, () => {
       void this.loadNotebook();
     });
@@ -310,24 +328,28 @@ Page({
   },
 
   onToggleSearch() {
+    if (this.data.searchOpen) this.clearSearchTimer();
     this.setData({ searchOpen: !this.data.searchOpen });
   },
 
   onSearchInput(e: WechatMiniprogram.Input) {
     const val = e.detail.value;
     this.setData({ searchInput: val });
+    this.clearSearchTimer();
     const self = this as unknown as { _searchTimer?: ReturnType<typeof setTimeout> };
-    if (self._searchTimer) clearTimeout(self._searchTimer);
     self._searchTimer = setTimeout(() => {
+      self._searchTimer = undefined;
       this.patchQuery({ q: val.trim() });
     }, 300);
   },
 
   onSearchConfirm(e: WechatMiniprogram.InputConfirm) {
+    this.clearSearchTimer();
     this.patchQuery({ q: String(e.detail.value || '').trim() });
   },
 
   onCancelSearch() {
+    this.clearSearchTimer();
     this.setData({ searchOpen: false, searchInput: '' });
     this.patchQuery({ q: '' });
   },

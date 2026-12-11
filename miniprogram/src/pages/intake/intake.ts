@@ -135,7 +135,8 @@ Page({
   },
 
   stopPoll() {
-    const self = this as unknown as { _pollTimer?: ReturnType<typeof setInterval> };
+    const self = this as unknown as { _pollTimer?: ReturnType<typeof setInterval>; _loadSeq?: number };
+    self._loadSeq = (self._loadSeq ?? 0) + 1;
     if (self._pollTimer) { clearInterval(self._pollTimer); self._pollTimer = undefined; }
   },
 

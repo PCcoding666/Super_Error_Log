@@ -108,10 +108,14 @@ Page({
 
   stopTimers() {
     const self = this as unknown as {
+      _loadSeq?: number;
+      _explainerSeq?: number;
       _insightTimer?: ReturnType<typeof setTimeout>;
       _explainerTimer?: ReturnType<typeof setTimeout>;
       _remarkTimer?: ReturnType<typeof setTimeout>;
     };
+    self._loadSeq = (self._loadSeq ?? 0) + 1;
+    self._explainerSeq = (self._explainerSeq ?? 0) + 1;
     if (self._insightTimer) { clearTimeout(self._insightTimer); self._insightTimer = undefined; }
     if (self._explainerTimer) { clearTimeout(self._explainerTimer); self._explainerTimer = undefined; }
     if (self._remarkTimer) { clearTimeout(self._remarkTimer); self._remarkTimer = undefined; }
@@ -120,17 +124,21 @@ Page({
   async loadItem() {
     const id = this.data.itemId;
     if (!id) return;
+    const self = this as unknown as {
+      _loadSeq?: number;
+      _remarkInited?: boolean;
+      _savedRemark?: string;
+      _latestRemark?: string;
+      _requestedInsight?: boolean;
+    };
+    const seq = (self._loadSeq ?? 0) + 1;
+    self._loadSeq = seq;
     if (!this.data.data) this.setData({ loading: true });
     try {
       const res = await api.item(id);
+      if (self._loadSeq !== seq) return;
       const subtitle = [res.item.shortId, res.item.grade, res.item.subject].filter(Boolean).join(' · ');
       const hasOriginPhoto = res.images.some(img => img.title === '原图');
-      const self = this as unknown as {
-        _remarkInited?: boolean;
-        _savedRemark?: string;
-        _latestRemark?: string;
-        _requestedInsight?: boolean;
-      };
       if (!self._remarkInited) {
         self._remarkInited = true;
         self._savedRemark = res.remark.text;
@@ -149,7 +157,10 @@ Page({
       this.applyInsight(res.insight);
       if ((res.insight.state === 'none' || res.insight.state === 'queued') && !self._requestedInsight) {
         self._requestedInsight = true;
-        void api.requestInsight(id).then(next => this.applyInsight(next)).catch(() => undefined);
+        void api.requestInsight(id).then(next => {
+          if (self._loadSeq !== seq) return;
+          this.applyInsight(next);
+        }).catch(() => undefined);
       }
       if (res.answerPhotos.some(p => p.status === 'reading')) {
         this.scheduleInsightPoll(true);
@@ -161,11 +172,13 @@ Page({
         ...res.answerPhotos.map(p => p.imageUrl),
       ];
       void resolveMediaMap(urls).then(resolved => {
+        if (self._loadSeq !== seq) return;
         if (Object.keys(resolved).length) {
           this.setData({ mediaMap: { ...this.data.mediaMap, ...resolved } });
         }
       });
     } catch (caught) {
+      if (self._loadSeq !== seq) return;
       if (caught instanceof RequestError && caught.code === 'stage_required') {
         this.stopTimers();
         this.setData({ loading: false, stageRequired: true });
@@ -216,8 +229,12 @@ Page({
   },
 
   async loadExplainer() {
+    const self = this as unknown as { _explainerSeq?: number };
+    const seq = (self._explainerSeq ?? 0) + 1;
+    self._explainerSeq = seq;
     try {
       const ex = await api.explainer(this.data.itemId);
+      if (self._explainerSeq !== seq) return;
       this.applyExplainer(ex);
     } catch {
       /* ignore */
