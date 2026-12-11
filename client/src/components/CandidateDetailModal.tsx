@@ -98,25 +98,31 @@ function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
   const lead = detailLead(props.detail.status);
   const diagram = props.detail.figures.length > 0 || props.detail.stem.some(fragment => fragment.role === 'diagram' || fragment.requiresDiagram);
   return <>
-    {lead ? <p className="item-hint">{lead}</p> : null}
-    <h3>题目</h3>
-    {text ? <div className="item-stem candidate-stem" data-testid="candidate-stem"><StemText text={text} /></div> : <p className="muted" data-testid="candidate-stem-empty">还没有读出题目文字。</p>}
-    {diagram ? <p className="muted">{props.detail.figures.length ? '这道题有图，请对照上面的题目裁图、题目图形和来源页。' : '这道题有图，请对照上面的裁图和来源页。'}</p> : null}
-    {notes.map(note => <p key={note} className="muted">{note}</p>)}
-    {props.detail.work.length ? <section data-testid="candidate-work"><h3>你写的</h3>{props.detail.work.map((line, index) => <p key={`${line.label ?? ''}-${index}`}>{line.label ? `${line.label}：` : ''}{line.text}</p>)}</section> : null}
-    {props.detail.marks.length ? <section data-testid="candidate-mark"><h3>批改痕迹</h3>{props.detail.marks.map((line, index) => <p key={index}>{line.text}</p>)}</section> : null}
-    {!props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">还没有作答或批改记录。</p> : null}
-    <h3>已有的答案和判断</h3>
-    {props.detail.answers.map((answer, index) => <section key={`${answer.source}-${index}`} data-testid="candidate-answer">
-      <p>{answerLabel(answer)}{answer.stale ? <span className="candidate-stale"> · 依据已过期</span> : null}</p>
-      <div className="candidate-stem"><StemText text={answer.text} /></div>
-      {answer.claimedSource ? <p className="muted">来源：{answer.claimedSource}</p> : null}
-    </section>)}
-    {props.detail.grades.map((grade, index) => <section key={index} data-testid="candidate-grade">
-      <p>判断：{GRADE_RESULT[grade.result]}{grade.stale ? <span className="candidate-stale"> · 依据已过期</span> : null}{grade.score ? ` · ${grade.score.earned} / ${grade.score.total} 分` : ''}</p>
-      {grade.findings.map(finding => <p key={finding}>{finding}</p>)}
-    </section>)}
-    {!props.detail.answers.length && !props.detail.grades.length ? <p className="muted" data-testid="candidate-judgment-empty">还没有答案或判断。</p> : null}
+    {lead ? <div className="sheet-lead-banner"><p className="item-hint">{lead}</p></div> : null}
+    <section className="sheet-card">
+      <h3>题目</h3>
+      {text ? <div className="item-stem candidate-stem" data-testid="candidate-stem"><StemText text={text} /></div> : <p className="muted" data-testid="candidate-stem-empty">还没有读出题目文字。</p>}
+      {diagram ? <p className="muted">{props.detail.figures.length ? '这道题有图，请对照上面的题目裁图、题目图形和来源页。' : '这道题有图，请对照上面的裁图和来源页。'}</p> : null}
+      {notes.map(note => <p key={note} className="muted">{note}</p>)}
+    </section>
+    <section className="sheet-card">
+      {props.detail.work.length ? <div data-testid="candidate-work"><h3>你写的</h3>{props.detail.work.map((line, index) => <p key={`${line.label ?? ''}-${index}`}>{line.label ? `${line.label}：` : ''}{line.text}</p>)}</div> : null}
+      {props.detail.marks.length ? <div data-testid="candidate-mark"><h3>批改痕迹</h3>{props.detail.marks.map((line, index) => <p key={index}>{line.text}</p>)}</div> : null}
+      {!props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">还没有作答或批改记录。</p> : null}
+    </section>
+    <section className="sheet-card">
+      <h3>已有的答案和判断</h3>
+      {props.detail.answers.map((answer, index) => <div key={`${answer.source}-${index}`} className="candidate-judgment-entry" data-testid="candidate-answer">
+        <p>{answerLabel(answer)}{answer.stale ? <span className="candidate-stale"> · 依据已过期</span> : null}</p>
+        <div className="candidate-stem"><StemText text={answer.text} /></div>
+        {answer.claimedSource ? <p className="muted">来源：{answer.claimedSource}</p> : null}
+      </div>)}
+      {props.detail.grades.map((grade, index) => <div key={index} className="candidate-judgment-entry" data-testid="candidate-grade">
+        <p>判断：{GRADE_RESULT[grade.result]}{grade.stale ? <span className="candidate-stale"> · 依据已过期</span> : null}{grade.score ? ` · ${grade.score.earned} / ${grade.score.total} 分` : ''}</p>
+        {grade.findings.map(finding => <p key={finding}>{finding}</p>)}
+      </div>)}
+      {!props.detail.answers.length && !props.detail.grades.length ? <p className="muted" data-testid="candidate-judgment-empty">还没有答案或判断。</p> : null}
+    </section>
   </>;
 }
 
@@ -141,27 +147,31 @@ export function CandidateDetailModal(props: {
   onClosed: () => void;
 }): ReactNode {
   const showLegacy = props.legacy !== null;
-  return <IonModal isOpen={props.open} onDidDismiss={props.onClosed} data-testid="candidate-detail-sheet">
-    <IonHeader><IonToolbar>
+  return <IonModal isOpen={props.open} onDidDismiss={props.onClosed} className="candidate-detail-modal" data-testid="candidate-detail-sheet">
+    <IonHeader className="modal-glass-header"><IonToolbar>
       <IonTitle>查看详情</IonTitle>
       <IonButtons slot="end"><IonButton strong onClick={props.onRequestClose} data-testid="candidate-detail-close">完成</IonButton></IonButtons>
     </IonToolbar></IonHeader>
-    <IonContent><div className="candidate-detail">
+    <IonContent fullscreen><div className="candidate-detail">
       <h2>{props.title}</h2>
       {showLegacy ? <>
-        <Images crop={props.legacy!.crop} source={props.legacy!.source} />
-        <h3>题目</h3>
-        <p className="muted" data-testid="candidate-stem-empty">还没有读出题目文字。</p>
-        <p className="muted" data-testid="candidate-traces-empty">还没有作答或批改记录。</p>
-        <h3>已有的答案和判断</h3>
-        <p className="muted" data-testid="candidate-judgment-empty">还没有答案或判断。</p>
+        <section className="sheet-card"><Images crop={props.legacy!.crop} source={props.legacy!.source} /></section>
+        <section className="sheet-card">
+          <h3>题目</h3>
+          <p className="muted" data-testid="candidate-stem-empty">还没有读出题目文字。</p>
+          <p className="muted" data-testid="candidate-traces-empty">还没有作答或批改记录。</p>
+        </section>
+        <section className="sheet-card">
+          <h3>已有的答案和判断</h3>
+          <p className="muted" data-testid="candidate-judgment-empty">还没有答案或判断。</p>
+        </section>
       </> : <>
-        <Images preview={props.previewCrop} crop={props.detail?.crop ?? null} source={props.detail?.source ?? null} figures={props.detail?.figures} deferSource pending={props.loading && !props.detail} />
-        {props.loading && !props.detail ? <p className="muted" role="status"><IonSpinner name="lines-small" /> 正在读取这道题…</p>
-          : props.error ? <p className="tone-red" role="alert" data-testid="candidate-detail-error">{props.error}</p>
+        <section className="sheet-card"><Images preview={props.previewCrop} crop={props.detail?.crop ?? null} source={props.detail?.source ?? null} figures={props.detail?.figures} deferSource pending={props.loading && !props.detail} /></section>
+        {props.loading && !props.detail ? <section className="sheet-card"><p className="muted candidate-status-line" role="status"><IonSpinner name="lines-small" /> 正在读取这道题…</p></section>
+          : props.error ? <section className="sheet-card"><p className="tone-red candidate-status-line" role="alert" data-testid="candidate-detail-error">{props.error}</p></section>
             : props.detail ? <Recognized detail={props.detail} /> : null}
       </>}
-      {props.addable === false ? null : <div className="candidate-select">
+      {props.addable === false ? null : <section className="sheet-card candidate-select-card"><div className="candidate-select">
         <IonCheckbox
           checked={props.selected}
           disabled={props.submitted}
@@ -173,7 +183,7 @@ export function CandidateDetailModal(props: {
           <b>勾选这道题</b>
           <p className="muted">{props.submitted ? (props.terminal && props.detail?.status !== 'verified' ? '已保存选择，但暂未收录。请重试或补拍清楚的照片。' : '已保存选择，校验通过后会加入错题本。') : '只是勾选，还不会加入错题本。'}</p>
         </div>
-      </div>}
+      </div></section>}
     </div></IonContent>
   </IonModal>;
 }

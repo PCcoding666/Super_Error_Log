@@ -110,6 +110,11 @@ test('students can select one source page and review an unsaved candidate withou
     const sheet = page.getByTestId('candidate-detail-sheet');
     await expect(sheet).toBeVisible();
     await expect(sheet).toContainText('甲'.repeat(70));
+    const content = sheet.locator('ion-content');
+    const card = sheet.locator('.sheet-card').first();
+    await expect(content).toHaveCSS('--background', '#f2f2f7');
+    await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(card).toHaveCSS('border-radius', '16px');
     await expect(sheet).toContainText('PAGE-A-WORK');
     await expect(sheet).toContainText('已阅 PAGE-A-MARK');
     await expect(sheet).toContainText('PAGE-A-ANSWER');
@@ -213,6 +218,14 @@ test('students can select one source page and review an unsaved candidate withou
     await page.emulateMedia({ colorScheme: 'dark' });
     await pageA.getByRole('button', { name: '查看第 1 题的详情' }).click();
     await expect(sheet).toBeVisible();
+    await expect(content).toHaveCSS('--background', '#1c1c1e');
+    await expect(card).toHaveCSS('background-color', 'rgb(44, 44, 46)');
+    const toolbar = sheet.locator('ion-toolbar');
+    await expect(toolbar).not.toHaveCSS('backdrop-filter', 'none');
+    await page.emulateMedia({ contrast: 'more' });
+    await expect(toolbar).toHaveCSS('--background', '#1c1c1e');
+    await expect(toolbar).toHaveCSS('backdrop-filter', 'none');
+    await page.emulateMedia({ contrast: 'no-preference' });
     const colors = await sheet.locator('h2').evaluate(element => {
       const color = getComputedStyle(element).color;
       let node: Element | null = element;

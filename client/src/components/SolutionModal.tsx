@@ -28,20 +28,20 @@ export function SolutionModal(props: {
 }): ReactNode {
   const { insight } = props;
   const ready = insight?.state === 'ready' ? insight : null;
-  return <IonModal isOpen={props.open} onDidDismiss={props.onClose} data-testid="solution-sheet">
-    <IonHeader><IonToolbar>
+  return <IonModal isOpen={props.open} onDidDismiss={props.onClose} className="solution-modal" data-testid="solution-sheet">
+    <IonHeader className="modal-glass-header"><IonToolbar>
       <IonTitle>正确答案</IonTitle>
       <IonButtons slot="end"><IonButton strong onClick={props.onClose} data-testid="solution-close">完成</IonButton></IonButtons>
     </IonToolbar></IonHeader>
-    <IonContent><div className="solution">
-      {props.sourceAnswers.length ? <section>
+    <IonContent fullscreen><div className="solution">
+      {props.sourceAnswers.length ? <section className="sheet-card">
         <h3>照片里的参考答案</h3>
         {props.sourceAnswers.map(trace => <div key={trace.id} className="trace-entry">
           <pre>{trace.text}</pre>
           {props.onEditSource ? <IonButton size="small" fill="clear" onClick={() => props.onEditSource!(trace)}>改</IonButton> : null}
         </div>)}
       </section> : null}
-      {props.answerPhotos.length ? <section data-testid="answer-photos">
+      {props.answerPhotos.length ? <section className="sheet-card" data-testid="answer-photos">
         <h3>你拍的答案</h3>
         {props.answerPhotos.map(photo => <div key={photo.id} className="answer-photo" data-testid="answer-photo">
           <button type="button" className="answer-photo-thumb" onClick={() => props.onViewPhoto(photo)} aria-label="查看答案照片"><img src={photo.imageUrl} alt="答案照片" /></button>
@@ -56,15 +56,23 @@ export function SolutionModal(props: {
         </div>)}
       </section> : null}
       {ready ? <>
-        <p className="solution-badge">AI 解答，仅供参考</p>
-        {ready.warnings.map(warning => <p key={warning} className="item-hint tone-orange">{warning}</p>)}
-        <section data-testid="solution-answer"><h3>答案</h3><Md text={ready.answer} /></section>
-        {ready.figureUrl ? <section><h3>看图理解</h3><FigureFrame src={ready.figureUrl} /></section> : null}
-        <section data-testid="solution-steps"><h3>解题过程</h3><Md text={ready.solution} /></section>
-      </> : insight?.state === 'failed' ? <div className="insight-failed">
+        {ready.warnings.length ? <div className="sheet-warning-banner" role="note">
+          {ready.warnings.map(warning => <p key={warning} className="item-hint tone-orange">{warning}</p>)}
+        </div> : null}
+        <section className="sheet-card solution-answer-card" data-testid="solution-answer">
+          <div className="sheet-card-head">
+            <h3>答案</h3>
+            <span className="solution-badge">AI 解答，仅供参考</span>
+          </div>
+          <Md text={ready.answer} />
+        </section>
+        {ready.figureUrl ? <section className="sheet-card solution-figure-card"><h3>看图理解</h3><FigureFrame src={ready.figureUrl} /></section> : null}
+        <section className="sheet-card solution-steps-card" data-testid="solution-steps"><h3>解题过程</h3><Md text={ready.solution} /></section>
+      </> : insight?.state === 'failed' ? <section className="sheet-card insight-failed">
         <p>{insight.message}</p>
         {insight.retryable ? <IonButton size="small" onClick={props.onRetryInsight} data-testid="insight-retry-sheet">重试</IonButton> : null}
-      </div> : insight?.state === 'unavailable' ? <p className="muted">{insight.message}</p> : <p className="muted">AI 解答稍后就好。</p>}
+      </section> : insight?.state === 'unavailable' ? <section className="sheet-card"><p className="muted">{insight.message}</p></section>
+        : <section className="sheet-card"><p className="muted">AI 解答稍后就好。</p></section>}
     </div></IonContent>
   </IonModal>;
 }
