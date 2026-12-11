@@ -44,6 +44,13 @@ describe('miniprogram 纯逻辑库', () => {
     expect(latexToReadable('\\frac{1}{\\sqrt{2}}')).toBe('1/√2');
     expect(latexToReadable('\\frac{3}{2}^2')).toBe('(3/2)²');
     expect(latexToReadable('\\left(\\frac{3}{2}\\right)^2')).toBe('(3/2)²');
+    expect(latexToReadable('2\\frac{1}{3}')).toBe('2 1/3');
+    expect(latexToReadable('-2\\frac{1}{3}')).toBe('-2 1/3');
+    expect(latexToReadable('2\\frac{1}{3}x')).toBe('(2 1/3)x');
+    expect(latexToReadable('\\frac{1}{2}\\frac{3}{4}')).toBe('(1/2)(3/4)');
+    expect(latexToReadable('\\frac{1}{2}x')).toBe('(1/2)x');
+    expect(latexToReadable('2\\frac{\\sqrt{3}}{3}')).toBe('2(√3/3)');
+    expect(formatInlinePlain('$2\\frac{1}{3}$ 与 $\\frac{1}{2}\\frac{3}{4}$')).toBe('2 1/3 与 (1/2)(3/4)');
     expect(latexToReadable('0.\\overline{3}')).toBe('0.3\u0305');
     expect(latexToReadable('\\vec{a} + \\overrightarrow{AB}')).toBe('a\u20d7 + \\overrightarrow{AB}');
     expect(latexToReadable('30^\\circ')).toBe('30°');

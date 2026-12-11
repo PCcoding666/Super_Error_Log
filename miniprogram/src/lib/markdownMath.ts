@@ -174,6 +174,36 @@ function toUnicodeScript(text: string, table: Record<string, string>): string | 
   return out;
 }
 
+const NON_MULTIPLICATIVE_NEXT_CMDS = new Set([
+  'right', 'end', 'quad', 'qquad',
+  'times', 'div', 'cdot', 'pm', 'mp',
+  'leq', 'le', 'geq', 'ge', 'neq', 'ne', 'approx', 'equiv', 'sim', 'cong',
+  'in', 'notin', 'subset', 'subseteq', 'cup', 'cap',
+  'rightarrow', 'to', 'Rightarrow', 'Leftrightarrow', 'iff',
+  'because', 'therefore', 'perp', 'parallel',
+]);
+
+function hasRightMultiplicativeOrScriptNeighbor(afterFrac: string): boolean {
+  const s = afterFrac.trimStart();
+  if (!s) return false;
+  const first = s[0]!;
+  if (first === '^' || first === '_') return true;
+  if (/[)\]}|+\-−*/=<>:,;，；：、。?!？！]/.test(first)) return false;
+  if (first === '\\') {
+    if (s[1] === ',' || s[1] === ';' || s[1] === '!' || s[1] === '}') return false;
+    const m = /^\\([A-Za-z]+)/.exec(s);
+    if (!m) return false;
+    return !NON_MULTIPLICATIVE_NEXT_CMDS.has(m[1]!);
+  }
+  return true;
+}
+
+function hasLeftMultiplicativeNeighbor(beforeOut: string): boolean {
+  const s = beforeOut.trimEnd();
+  if (!s) return false;
+  return !/[([{|+\-−±∓×÷*/·=≠≈≡~≅<>≤≥∈∉⊂⊆∪∩→⇒⇔∵∴⊥∥:,;，；：、]$/.test(s);
+}
+
 function isSingleOuterParens(text: string): boolean {
   if (!text.startsWith('(') || !text.endsWith(')')) return false;
   let depth = 0;
@@ -254,9 +284,16 @@ export function latexToReadable(tex: string): string {
           const wrapN = needsNumeratorGrouping(n) ? `(${n})` : n;
           const wrapD = isAtomicDenominator(d) ? d : `(${d})`;
           const flat = `${wrapN}/${wrapD}`;
-          const afterFrac = input.slice(den.next).trimStart();
-          const hasScript = afterFrac.startsWith('^') || afterFrac.startsWith('_');
-          out += hasScript ? `(${flat})` : flat;
+          const rightNeighbor = hasRightMultiplicativeOrScriptNeighbor(input.slice(den.next));
+          const wholeMatch = /(\d+)$/.exec(out);
+          if (wholeMatch && /^\d+$/.test(n) && /^\d+$/.test(d)) {
+            const prefix = out.slice(0, wholeMatch.index);
+            const mixed = `${wholeMatch[1]} ${flat}`;
+            out = prefix + (rightNeighbor ? `(${mixed})` : mixed);
+          } else {
+            const leftNeighbor = hasLeftMultiplicativeNeighbor(out);
+            out += leftNeighbor || rightNeighbor ? `(${flat})` : flat;
+          }
           i = den.next;
           continue;
         }
