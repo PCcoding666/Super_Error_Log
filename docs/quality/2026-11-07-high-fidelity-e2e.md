@@ -60,7 +60,7 @@
 
 ### F2 定位输出缺 `warnings` 字段就整张作废：8 张里 2 张，温度 0 下永久复现
 
-照片 4、7 的 locate 调用模型返回了 `document` + `candidates` 但没有 `warnings` 键，`src/materials/provider.ts` 的 `inventory()` 用 `list(v.warnings)` 把 `undefined` 判成 `invalid_output`「材料提取结果未通过来源或结构校验」，不可重试。原始输出已重放并保存：[replay-locate-geometry-raw.json](assets/hf-e2e-20261107/replay-locate-geometry-raw.json)、[replay-locate-physics-qwen3pro-raw.json](assets/hf-e2e-20261107/replay-locate-physics-qwen3pro-raw.json)（`role` 是单元素数组，这个是允许的；唯一不过的就是缺 `warnings`）。
+照片 4、7 的 locate 调用模型返回了 `document` + `candidates` 但没有 `warnings` 键，`src/materials/provider.ts` 的 `inventory()` 用 `list(v.warnings)` 把 `undefined` 判成 `invalid_output`「材料提取结果未通过来源或结构校验」，不可重试。当时用[定位回放脚本](assets/hf-e2e-20261107/harness/replay-locate.mjs)逐项校验，单元素数组 `role` 通过，只有 `warnings` 缺失。对应的两页收在[回归页集](AI_REGRESSION.md)，用例名是 `real-geometry-print` 和 `gen-physics-qwen`。
 
 修复一行：`warnings: list(v.warnings ?? [])`。顺带建议把被拒的原始输出落盘（现在任何地方都没有存，只能靠重放还原）。
 

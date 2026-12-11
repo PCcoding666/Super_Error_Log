@@ -528,6 +528,9 @@ describe('勾出做错的题：没批改的页由学生勾，勾了才精读', (
     await waitFor(async () => (await env.service.getJob(jobId)).status === 'completed' && (await env.service.getJob(jobId)).questions.filter(q => q.status === 'ready').length === 2);
     const notebook = await browser.json<NotebookBody>('/s/api/notebook');
     expect(notebookIds(notebook)).toHaveLength(2);
+    // The notebook UI and the main error_item table must agree on the active item population.
+    const active = getDb().prepare("SELECT COUNT(*) AS n FROM error_item WHERE status != 'archived_not_worth_review'").get() as { n: number };
+    expect(active.n).toBe(notebook.total);
     // One candidate is still unpicked: the intake API keeps offering it (the SPA renders candidates regardless of state).
     const remaining = await browser.json<{ photos: Array<{ state: string; candidates: Array<{ id: string }> }> }>('/s/api/intake');
     expect(remaining.photos[0]!.candidates.map(candidate => candidate.id)).toEqual([ids[2]]);

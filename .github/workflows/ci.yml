@@ -1,7 +1,6 @@
 name: CI
 
 # PR 只验证；集成分支 push 全部验证通过后调用受限生产发布。
-# 说明文档：docs/ci.md
 
 on:
   pull_request:
@@ -82,6 +81,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Policy lint
+        run: npm run lint
+
       - name: Build
         run: npm run build
 
@@ -120,8 +122,8 @@ jobs:
           retention-days: 14
 
   # 只跑 StudentCore 包的单元测试（合成传输，不连网络、不连真实服务）。
-  # 范围外（目前不做）：iOS/UITests 下的界面回归测试需要模拟器、签名步骤和约 9 分钟以上的运行时间，
-  # 见 iOS/README.md「界面回归测试」。要加的话另起一个 job，不要塞进这个。
+  # 范围外（目前不做）：iOS/UITests 下的界面回归测试需要模拟器、签名步骤和约 9 分钟以上的运行时间。
+  # 要加的话另起一个 job，不要塞进这个。
   #
   # 只在改动涉及 iOS/** 或本工作流文件时运行。条件不满足时这个 job 仍会出现在检查列表里，状态是「skipped」，
   # GitHub 的分支保护把 skipped 当作通过，所以以后可以只把 `server` 设为必需检查，不会被 ios-unit 卡住。

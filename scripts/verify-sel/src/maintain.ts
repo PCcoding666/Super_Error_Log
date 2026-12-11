@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { FEATURE_SPECS, type FeatureSpec } from './featureSpecs.js';
 
 export const EXPECTED_H2 = [
   'Sub-features',
@@ -9,6 +10,7 @@ export const EXPECTED_H2 = [
 ] as const;
 
 const LEGACY_OPEN = /drive open \/s\/(items|photos|practices|practice|capture|choose|settings|why|print|record)(\b|\/)/;
+const LEGACY_ROUTE_PATH = /^\/s\/(items|photos|practices|practice|capture|choose|settings|why|print|record)(\b|\/)/;
 
 export interface AuditFinding {
   file: string;
@@ -21,6 +23,60 @@ export interface AuditReport {
   outcome: 'clean' | 'changed' | 'blocked';
   findings: AuditFinding[];
   features: string[];
+}
+
+export function auditFeatureSpecs(
+  specs: readonly FeatureSpec[],
+  sourceDirs: string[],
+  examplesDir?: string,
+): AuditReport {
+  const source = loadSource(sourceDirs);
+  const findings: AuditFinding[] = [];
+  for (const spec of specs) {
+    for (const route of spec.routes) {
+      if (LEGACY_ROUTE_PATH.test(route)) {
+        findings.push({ file: spec.id, kind: 'legacy-route', detail: `route "${route}" is a deprecated legacy SSR path` });
+      }
+    }
+    for (const id of spec.testids) {
+      if (!source.includes(id)) {
+        findings.push({ file: spec.id, kind: 'testid', detail: `data-testid "${id}" is not in client/src or src` });
+      }
+    }
+  }
+  if (examplesDir && existsSync(examplesDir)) {
+    for (const name of readdirSync(examplesDir).filter(entry => entry.endsWith('.json')).sort()) {
+      const ops = JSON.parse(readFileSync(path.join(examplesDir, name), 'utf8')) as Array<{ op?: string; path?: string; testid?: string }>;
+      for (const op of ops) {
+        if (op.op === 'open' && typeof op.path === 'string' && LEGACY_ROUTE_PATH.test(op.path)) {
+          findings.push({ file: name, kind: 'legacy-route', detail: `example opens legacy route "${op.path}"` });
+        }
+        if (typeof op.testid === 'string' && !source.includes(op.testid)) {
+          findings.push({ file: name, kind: 'testid', detail: `data-testid "${op.testid}" is not in client/src or src` });
+        }
+      }
+    }
+  }
+  return {
+    phase: 'source',
+    outcome: findings.length ? 'changed' : 'clean',
+    findings,
+    features: specs.map(spec => spec.id),
+  };
+}
+
+export function auditCanonicalFeatures(featuresDir: string, sourceDirs: string[], examplesDir?: string): AuditReport {
+  const specReport = auditFeatureSpecs(FEATURE_SPECS, sourceDirs, examplesDir);
+  if (!existsSync(featuresDir)) return specReport;
+  const dirReport = auditFeatureDir(featuresDir, sourceDirs);
+  if (dirReport.outcome === 'blocked') return dirReport;
+  const findings = [...specReport.findings, ...dirReport.findings];
+  return {
+    phase: 'source',
+    outcome: findings.length ? 'changed' : 'clean',
+    findings,
+    features: dirReport.features.length ? dirReport.features : specReport.features,
+  };
 }
 
 export function auditFeatureDir(featuresDir: string, sourceDirs: string[]): AuditReport {

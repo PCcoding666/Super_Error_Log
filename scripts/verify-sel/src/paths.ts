@@ -6,10 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-/** Canonical skill directory. Cursor's copy is only a pointer. */
+/** Canonical verify-sel tool directory (`scripts/verify-sel`). */
 export const skillDir = path.resolve(here, '..');
-/** Repository root: `.claude/skills/verify-sel/src` is four levels down. */
-export const repoRoot = path.resolve(here, '../../../..');
+/** Repository root: `scripts/verify-sel/src` is three levels down. */
+export const repoRoot = path.resolve(here, '../../..');
+export const examplesDir = path.join(skillDir, 'examples');
 export const runDir = path.join(repoRoot, 'artifacts', 'verify-sel');
 export const evidenceDir = path.join(runDir, 'evidence');
 export const sessionDir = path.join(runDir, 'session');
@@ -20,7 +21,7 @@ export const serverLogPath = path.join(runDir, 'server.log');
 export const launchErrorPath = path.join(runDir, 'launch-error.txt');
 export const storageStatePath = path.join(sessionDir, 'storage.json');
 export const clientIndexPath = path.join(repoRoot, 'dist', 'client', 'index.html');
-export const featureDir = path.join(skillDir, 'features');
+export const featureDir = path.join(repoRoot, '.claude', 'skills', 'verify-sel', 'features');
 export const serverScript = path.join(repoRoot, 'tests', 'e2e', 'studentHostServer.ts');
 
 export const IPHONE_SAFARI =

@@ -128,6 +128,10 @@ export type Figure = SolidFigure | { kind: 'html'; html: string };
  * 不推测错因（错因由学生自己写在备注里）；uncertain 是要学生对照原题核实的地方；figure 见上，其他题为 null。
  */
 export interface Insight { answer: string; solution: string; uncertain: string | null; figure: Figure | null }
+type ForbiddenAiCauseKey = 'cause' | 'causes' | 'mistake' | 'mistakeCause' | 'errorCause';
+export type AssertNoAiMistakeCause<T> = Extract<keyof T, ForbiddenAiCauseKey> extends never ? T : never;
+const _assertInsightHasNoCause: AssertNoAiMistakeCause<Insight> | null = null;
+void _assertInsightHasNoCause;
 const INSIGHT_UNCERTAIN_MAX_CHARS = 200;
 export const INSIGHT_FIGURE_MAX_CHARS = 30000;
 const POINT_NAME = /^[A-Za-z][A-Za-z0-9₀-₉'′]{0,5}$/u;

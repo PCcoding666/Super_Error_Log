@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config, eventsLogPath, packetsDir, uploadsDir } from '../config.js';
 import { getDb } from '../db/connection.js';
-import { parentAggregate } from '../services/trendService.js';
+import { parentAggregate, type AssertAggregateOnly, type ParentAggregate } from '../services/trendService.js';
 import { getProfile } from '../services/studentService.js';
 import { ParentPage } from '../views/parent.js';
 import { sendHtml } from '../views/render.js';
@@ -24,7 +24,7 @@ export function parentRouter(): Router {
 }
 
 /** 家长可见的聚合 API（无反思/原文/图片字段） */
-export function parentAggregateJson(): unknown {
+export function parentAggregateJson(): AssertAggregateOnly<ParentAggregate> | null {
   const profile = getProfile();
   if (!profile) return null;
   return parentAggregate(profile.id);
