@@ -87,14 +87,6 @@ final class RecognitionTests: XCTestCase {
     XCTAssertEqual(try Data(contentsOf: persistence.stateURL), corrupted)
   }
 
-  func testPrintedTextPaginationRetainsEveryLongStemCharacter() throws {
-    let text = (1...160).map { "第\($0)小问：求 x² + y² 的值，保留条件 α ≥ 2。" }.joined(separator: "\n")
-    let ranges = try PrintedTextLayout.ranges(for: text, width: 511, height: 550)
-    XCTAssertGreaterThan(ranges.count, 2)
-    XCTAssertEqual(ranges.map { (text as NSString).substring(with: $0) }.joined(), text)
-    XCTAssertTrue(ranges.allSatisfy { $0.length > 0 })
-  }
-
   func testSyntheticHTTPUploadReusesSavedBytesAndKeyAndDecodesEnvelope() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [SyntheticRecognitionProtocol.self]

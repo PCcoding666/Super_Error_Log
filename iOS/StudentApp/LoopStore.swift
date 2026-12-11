@@ -1,9 +1,10 @@
 import Foundation
 import Observation
 
-// T6b：LoopStore——学生一周闭环的界面状态（纯逻辑，不含界面；docs/mobile-v2-api.md 为唯一接口依据）。
+// LoopStore——错题本闭环的界面状态（纯逻辑，不含界面；docs/mobile-v2-api.md 为唯一接口依据）。
 // 服务器是记录源，本机磁盘缓存只用于离线时显示「上次看到的内容」并标注为缓存。
 // 不写任何日志；错误文案只用服务器返回的中文 message 或通用连接提示。
+// 练习（选题/打印/回传/回报）与设置已整体下线，相关状态与接口随之移除。
 
 /// 「生成修改建议」的一次点击：clientRequestId 是幂等键，同一次点击的重试复用同一个。
 private struct PendingCorrectionRequest: Equatable, Sendable {
@@ -12,15 +13,11 @@ private struct PendingCorrectionRequest: Equatable, Sendable {
   let clientRequestId: String
 }
 
-/// 离线缓存形状（loop-cache.json）：周视图、当前练习、设置、最近一次回报与保存时间。
-/// 不缓存学生的追问回答与 AI 归纳。
+/// 离线缓存形状（loop-cache.json）：周视图与保存时间。
+/// 练习已整体下线：旧缓存里的练习/设置/回报键解码时自然忽略（不迁移、不删数据），
+/// 下次刷新成功后按新形状落盘。不缓存学生的追问回答与 AI 归纳。
 private struct LoopCacheSnapshot: Codable {
   var week: V2WeekView?
-  var currentPractice: V2PracticeDetail?
-  var settings: V2Settings?
-  var summary: V2ReturnSummary?
-  /// T6d：summary 属于哪份练习（旧缓存没有此键，解码为 nil）。
-  var summaryPracticeID: String?
   var savedAt: Date
 }
 
@@ -38,41 +35,17 @@ final class LoopStore {
     case done
   }
 
-  /// 打印状态机：none → preparing(progress) → ready(snapshot) / failed(message)。
-  /// ready 仅在快照登记的全部图片下载到缓存目录后进入（可生成 PDF 的前提）。
-  enum PrintPhase: Equatable, Sendable {
-    case none
-    case preparing(V2PrintProgress?)
-    case ready(V2PrintSnapshot)
-    case failed(String)
-  }
-
   private var client: V2Client?
   /// 客户端代次：updateClient 换客户端时 +1，进行中的异步流程落地前比对代次，
   /// 旧客户端的迟到响应一律丢弃（不复活已清除的进行中状态）。
   private var generation = 0
   private let cacheDirectory: URL
-  private let pollInterval: Duration
-  private let pollTimeout: Duration
 
   private(set) var week: V2WeekView?
   /// 周视图刷新失败分类（离线/服务暂不可用/配对失效/未知），复用 TaskPresentation.classifyRefreshIssue。
   private(set) var weekIssue: RefreshIssue?
   /// 最近一次失败的服务器中文文案（或通用连接提示）。
   private(set) var lastError: String?
-  private(set) var settings: V2Settings?
-
-  private(set) var recommended: [V2RecommendedItem] = []
-  private(set) var others: [V2RecommendedItem] = []
-  private(set) var notes: [String] = []
-  private(set) var limits: V2Recommendation.Limits?
-  /// 学生当前勾选的题目 ID（初始为推荐的那几道），限制 1–8 道。
-  private(set) var selectedItemIDs: [String] = []
-
-  private(set) var practices: [V2PracticeSummary] = []
-  private(set) var currentPractice: V2PracticeDetail?
-  private(set) var summary: V2ReturnSummary?
-  /// 本地暂存的「不是错题」卡片：restore 成功后就地加回，不必整页重取。
   private(set) var discardedItems: [V2ItemCard] = []
 
   private(set) var reflectionPhase: ReflectionPhase = .idle
@@ -85,11 +58,6 @@ final class LoopStore {
   /// 修改已生效的显式信号：接受/直改成功一次 +1（界面据此关闭修改面板，
   /// 不再靠「识别结果变成空」推断——成功后识别结果会保留并重取最新）。
   private(set) var correctionAppliedCount = 0
-  private(set) var printPhase: PrintPhase = .none
-
-  /// 回传待提交列表：ok:false 的保留并带原因（returnIssues），ok:true 的移除。
-  private(set) var pendingReturns: [V2ReturnEntry] = []
-  private(set) var returnIssues: [String: String] = [:]
 
   private(set) var isShowingCache = false
   private(set) var cacheSavedAt: Date?
@@ -98,7 +66,6 @@ final class LoopStore {
   private(set) var isBusyReflection = false
   private(set) var isBusyProposal = false
   private(set) var isBusyApply = false
-  private(set) var isBusyPrint = false
   /// 上次「生成修改建议」失败是否属于连接失败（没有收到服务器回应）：
   /// 界面只在此时提供原样重试（retryProposal 复用同一 clientRequestId）；
   /// 收到了服务器回应（含 502/429）则重试必须走 proposeCorrection 换新的请求标识。
@@ -108,30 +75,24 @@ final class LoopStore {
   private(set) var reflectionItemID: String?
   private var evidenceItemID: String?
   private var pendingProposal: PendingCorrectionRequest?
-  private var printTask: Task<Void, Never>?
   private var cropDownloads: [String: Task<URL, Error>] = [:]
 
   private static let genericConnectionText = "暂时连不上学习服务。请检查连接后重试。"
 
-  init(client: V2Client?, cacheDirectory: URL,
-    pollInterval: Duration = .seconds(2), pollTimeout: Duration = .seconds(300)) {
+  init(client: V2Client?, cacheDirectory: URL) {
     self.client = client
     self.cacheDirectory = cacheDirectory
-    self.pollInterval = pollInterval
-    self.pollTimeout = pollTimeout
     loadCache()
   }
 
   // MARK: - 客户端切换与错误清除
 
-  /// 配对变化后换上新客户端（nil = 未配对）：取消进行中的打印轮询，
-  /// 清掉与旧服务相关的进行中状态（复盘、修改、打印）；已显示的数据保留并标为缓存，
+  /// 配对变化后换上新客户端（nil = 未配对）：
+  /// 清掉与旧服务相关的进行中状态（复盘、修改）；已显示的数据保留并标为缓存，
   /// 直到下一次刷新成功。旧客户端的迟到响应由代次守卫丢弃。
   func updateClient(_ client: V2Client?) {
     generation += 1
     self.client = client
-    printTask?.cancel()
-    printTask = nil
     for (_, download) in cropDownloads { download.cancel() }
     cropDownloads = [:]
     reflectionPhase = .idle
@@ -143,12 +104,10 @@ final class LoopStore {
     proposalNotice = nil
     clarifyPrompt = nil
     proposalRetryable = false
-    printPhase = .none
     isBusyReflection = false
     isBusyProposal = false
     isBusyApply = false
-    isBusyPrint = false
-    if week != nil || currentPractice != nil || settings != nil || summary != nil {
+    if week != nil {
       isShowingCache = true
     }
   }
@@ -196,86 +155,6 @@ final class LoopStore {
         week = current.with(items: current.items + [restored])
         persistCache()
       }
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  // MARK: - 设置
-
-  func loadSettings() async {
-    guard let client else { return }
-    do {
-      settings = try await client.settings()
-      persistCache()
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  func saveSettings(practiceSlot: String, paperLocation: V2PaperLocation) async {
-    guard let client else { return }
-    do {
-      settings = try await client.updateSettings(V2Settings(practiceSlot: practiceSlot, paperLocation: paperLocation))
-      persistCache()
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  // MARK: - 推荐与勾选
-
-  func loadRecommendation() async {
-    guard let client else { return }
-    do {
-      let recommendation = try await client.recommend()
-      recommended = recommendation.recommended
-      others = recommendation.others
-      notes = recommendation.notes
-      limits = recommendation.limits
-      selectedItemIDs = recommendation.recommended.map(\.id)
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  /// 勾选候选里的题（推荐或候选池）；至多 8 道。
-  func selectItem(_ id: String) {
-    guard selectedItemIDs.count < 8, !selectedItemIDs.contains(id),
-      recommended.contains(where: { $0.id == id }) || others.contains(where: { $0.id == id })
-    else { return }
-    selectedItemIDs.append(id)
-  }
-
-  /// 取消勾选；至少保留 1 道。
-  func deselectItem(_ id: String) {
-    guard selectedItemIDs.count > 1 else { return }
-    selectedItemIDs.removeAll { $0 == id }
-  }
-
-  // MARK: - 练习
-
-  func createPractice(practiceSlot: String? = nil) async {
-    guard let client, !selectedItemIDs.isEmpty else { return }
-    do {
-      currentPractice = try await client.createPractice(itemIds: selectedItemIDs, practiceSlot: practiceSlot)
-      // 成功后清空推荐状态。
-      recommended = []; others = []; notes = []; limits = nil; selectedItemIDs = []
-      persistCache()
-    } catch RecognitionClientError.server(status: 409, let message) {
-      lastError = message
-      await loadRecommendation()
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  func loadPractices() async {
-    guard let client else { return }
-    do {
-      practices = try await client.practiceList()
-      // currentPractice 默认取最新一份。
-      if currentPractice == nil, let latest = practices.first {
-        await openPractice(id: latest.id)
-      }
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  func openPractice(id: String) async {
-    guard let client else { return }
-    do {
-      currentPractice = try await client.practiceDetail(id: id)
-      persistCache()
     } catch { lastError = Self.errorText(error) }
   }
 
@@ -352,7 +231,7 @@ final class LoopStore {
     isBusyReflection = false
   }
 
-  /// 提交成功后更新对应题卡的 reflected 与状态（周视图、推荐、当前练习）。
+  /// 提交成功后更新对应题卡的状态（周视图）。
   private func applyReflectionResult(itemID: String, status: V2ItemStatus?) {
     guard let status else { return }
     if let current = week {
@@ -366,17 +245,6 @@ final class LoopStore {
         backlog[index] = backlog[index].with(status: status); changed = true
       }
       if changed { week = current.with(items: items, backlog: backlog) }
-    }
-    if let index = recommended.firstIndex(where: { $0.id == itemID }) {
-      recommended[index] = recommended[index].with(status: status, reflected: true)
-    }
-    if let index = others.firstIndex(where: { $0.id == itemID }) {
-      others[index] = others[index].with(status: status, reflected: true)
-    }
-    if let practice = currentPractice, let index = practice.items.firstIndex(where: { $0.id == itemID }) {
-      var items = practice.items
-      items[index] = items[index].with(status: status, reflected: true)
-      currentPractice = practice.with(items: items)
     }
     persistCache()
   }
@@ -544,224 +412,8 @@ final class LoopStore {
       if changed { week = current.with(items: items, backlog: backlog) }
     }
     if let index = discardedItems.firstIndex(where: { $0.id == card.id }) { discardedItems[index] = card }
-    if let index = recommended.firstIndex(where: { $0.id == card.id }) {
-      recommended[index] = recommended[index].with(card: card)
-    }
-    if let index = others.firstIndex(where: { $0.id == card.id }) {
-      others[index] = others[index].with(card: card)
-    }
-    if let practice = currentPractice, let index = practice.items.firstIndex(where: { $0.id == card.id }) {
-      var items = practice.items
-      items[index] = items[index].with(card: card)
-      currentPractice = practice.with(items: items)
-    }
     persistCache()
   }
-
-  // MARK: - 打印
-
-  func requestPrint(practiceID: String) async {
-    guard let client, !isBusyPrint else { return }
-    isBusyPrint = true
-    let requestGeneration = generation
-    printTask?.cancel()
-    printTask = nil
-    do {
-      let state = try await client.requestPrint(packetId: practiceID)
-      guard requestGeneration == generation else { return }
-      await applyPrintState(state, packetID: practiceID, client: client, generation: requestGeneration)
-    } catch {
-      guard requestGeneration == generation else { return }
-      if !Task.isCancelled { lastError = Self.errorText(error) }
-      isBusyPrint = false
-    }
-  }
-
-  /// 单次状态检查；已到 ready 时补齐图片（已存在不重下），preparing 时确保轮询进行中。
-  func pollPrint(practiceID: String) async {
-    guard let client, !isBusyPrint else { return }
-    let requestGeneration = generation
-    do {
-      let state = try await client.printStatus(packetId: practiceID)
-      if Task.isCancelled { return }
-      guard requestGeneration == generation else { return }
-      await applyPrintState(state, packetID: practiceID, client: client, generation: requestGeneration)
-    } catch {
-      if !Task.isCancelled, requestGeneration == generation { lastError = Self.errorText(error) }
-    }
-  }
-
-  func cancelPrint() {
-    printTask?.cancel()
-    printTask = nil
-    printPhase = .none
-    isBusyPrint = false
-  }
-
-  func printMediaURL(packetID: String, name: String) -> URL {
-    cacheDirectory.appendingPathComponent("PrintMedia/\(packetID)/\(name)")
-  }
-
-  private func applyPrintState(_ state: V2PrintState, packetID: String, client: V2Client, generation requestGeneration: Int) async {
-    switch state.status {
-    case .ready:
-      guard let snapshot = state.snapshot else {
-        printPhase = .failed(Self.genericConnectionText)
-        isBusyPrint = false
-        return
-      }
-      await finishPrintReady(packetID: packetID, snapshot: snapshot, client: client, generation: requestGeneration)
-    case .failed:
-      printPhase = .failed(state.error ?? "打印准备失败，请稍后再试。")
-      isBusyPrint = false
-    default:
-      printPhase = .preparing(state.progress)
-      isBusyPrint = true
-      startPrintPolling(packetID: packetID, client: client, generation: requestGeneration)
-    }
-  }
-
-  /// ready 后下载快照登记的全部图片；全部到齐才把状态标为 ready（可生成 PDF）。
-  /// 图片没下全统一进入 failed（不停在 preparing），重试路径只有再调 requestPrint（服务器幂等）。
-  private func finishPrintReady(packetID: String, snapshot: V2PrintSnapshot, client: V2Client, generation requestGeneration: Int) async {
-    do {
-      try await downloadPrintMedia(packetID: packetID, snapshot: snapshot, client: client)
-      if Task.isCancelled { return }
-      guard requestGeneration == generation else { return }
-      printPhase = .ready(snapshot)
-      // 就绪即不再忙碌：后面的刷新只是让主页卡片跟上，不能让打印页继续显示为进行中。
-      isBusyPrint = false
-      // T6j：就绪后重取这份练习详情（generatedAt 已由服务器写入）并刷新本周错题，
-      // 主页练习卡随即从「还没打印」变成「录结果」；失败不影响打印页显示。
-      await refreshPracticeAfterPrint(packetID: packetID, client: client, generation: requestGeneration)
-    } catch {
-      if !Task.isCancelled, requestGeneration == generation {
-        printPhase = .failed("打印图片没有全部下载成功，请再试一次。")
-      }
-    }
-    if requestGeneration == generation { isBusyPrint = false }
-  }
-
-  /// T6j：打印就绪后重取这份练习详情（更新 currentPractice 与练习列表里的对应项）并刷新本周错题。
-  /// 失败只让主页卡片晚一点更新，不写错误提示、不影响打印页显示。
-  private func refreshPracticeAfterPrint(packetID: String, client: V2Client, generation requestGeneration: Int) async {
-    do {
-      let detail = try await client.practiceDetail(id: packetID)
-      guard requestGeneration == generation else { return }
-      if currentPractice?.id == packetID { currentPractice = detail }
-      if let index = practices.firstIndex(where: { $0.id == packetID }) {
-        practices[index] = practices[index].with(status: detail.status, generatedAt: detail.generatedAt)
-      }
-      persistCache()
-    } catch {
-      // 详情重取失败：打印页已就绪，卡片等下次刷新跟上。
-    }
-    guard requestGeneration == generation else { return }
-    await refreshWeek()
-  }
-
-  private func startPrintPolling(packetID: String, client: V2Client, generation requestGeneration: Int) {
-    printTask?.cancel()
-    let deadline = ContinuousClock.now + pollTimeout
-    printTask = Task { [weak self] in
-      guard let self else { return }
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: pollInterval) } catch { break }
-        if Task.isCancelled { break }
-        if ContinuousClock.now >= deadline {
-          // 轮询超时统一进入 failed（不停在 preparing），重试路径只有再调 requestPrint。
-          self.printPhase = .failed("打印准备时间太久，请再试一次。")
-          self.isBusyPrint = false
-          return
-        }
-        do {
-          let state = try await client.printStatus(packetId: packetID)
-          if Task.isCancelled { break }
-          guard requestGeneration == self.generation else { return }
-          switch state.status {
-          case .ready, .failed:
-            await self.applyPrintState(state, packetID: packetID, client: client, generation: requestGeneration)
-            return
-          default:
-            self.printPhase = .preparing(state.progress)
-          }
-        } catch {
-          if Task.isCancelled { break }
-          // 轮询时网络失败统一进入 failed（不停在 preparing）。
-          self.printPhase = .failed(Self.errorText(error))
-          self.isBusyPrint = false
-          return
-        }
-      }
-    }
-  }
-
-  private func downloadPrintMedia(packetID: String, snapshot: V2PrintSnapshot, client: V2Client) async throws {
-    let names = snapshot.items.flatMap { item in
-      (item.cropMedia.map { [$0] } ?? []) + item.diagramMedia
-    }
-    let directory = cacheDirectory.appendingPathComponent("PrintMedia/\(packetID)", isDirectory: true)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    for name in names {
-      let url = printMediaURL(packetID: packetID, name: name)
-      if FileManager.default.fileExists(atPath: url.path) { continue }
-      let data = try await client.printMedia(packetId: packetID, name: name)
-      try data.write(to: url, options: .atomic)
-      try StudyPersistence.excludeFromBackup(url)
-    }
-  }
-
-  // MARK: - 回传与回报
-
-  func submitReturn(practiceID: String, entries: [V2ReturnEntry]) async {
-    guard let client else { return }
-    for entry in entries {
-      pendingReturns.removeAll { $0.itemId == entry.itemId }
-      pendingReturns.append(entry)
-      returnIssues.removeValue(forKey: entry.itemId)
-    }
-    guard !pendingReturns.isEmpty else { return }
-    // T6d：本次提交没发出去时不得留下上次的逐条结果误导界面。
-    lastReturnResults = []
-    do {
-      let response = try await client.returnResults(packetId: practiceID, results: pendingReturns)
-      // T6d：保留逐条结果（含成功条目服务器给的那句话），供录结果页「已记录」区显示。
-      lastReturnResults = response.results
-      for result in response.results {
-        if result.ok {
-          pendingReturns.removeAll { $0.itemId == result.itemId }
-          returnIssues.removeValue(forKey: result.itemId)
-        } else {
-          returnIssues[result.itemId] = result.error ?? "这一条没有提交成功，请检查后再试。"
-        }
-      }
-      await loadSummary(practiceID: practiceID)
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  func loadSummary(practiceID: String) async {
-    guard let client else { return }
-    do {
-      let fresh = try await client.practiceSummary(packetId: practiceID)
-      summary = fresh
-      summaryPracticeID = practiceID
-      summaries[practiceID] = fresh
-      persistCache()
-    } catch { lastError = Self.errorText(error) }
-  }
-
-  /// 第 1 期：只取回报放进按练习分开的内存表，不动当前显示的那一份（summary / summaryPracticeID）。
-  /// 「今天」卡要知道上一份练习纸录完没有；失败不提示（下次刷新再取）。
-  func refreshSummary(practiceID: String) async {
-    guard let client else { return }
-    if let fresh = try? await client.practiceSummary(packetId: practiceID) {
-      summaries[practiceID] = fresh
-      if summaryPracticeID == practiceID { summary = fresh }
-    }
-  }
-
-  /// 第 1 期：每份练习最近取到的回报（只在内存里，不写缓存；启动时用缓存里那一份打底）。
-  private(set) var summaries: [String: V2ReturnSummary] = [:]
 
   // MARK: - 图片
 
@@ -800,14 +452,8 @@ final class LoopStore {
     do {
       let cache = try RecognitionCodec.decoder().decode(LoopCacheSnapshot.self, from: data)
       week = cache.week
-      currentPractice = cache.currentPractice
-      settings = cache.settings
-      summary = cache.summary
-      summaryPracticeID = cache.summaryPracticeID
-      if let summary = cache.summary, let id = cache.summaryPracticeID { summaries[id] = summary }
       cacheSavedAt = cache.savedAt
-      isShowingCache = cache.week != nil || cache.currentPractice != nil
-        || cache.settings != nil || cache.summary != nil
+      isShowingCache = cache.week != nil
     } catch {
       try? FileManager.default.removeItem(at: cacheFileURL)
     }
@@ -815,8 +461,7 @@ final class LoopStore {
 
   /// 联网刷新成功后更新缓存（原子写入、排除备份）。
   private func persistCache() {
-    let cache = LoopCacheSnapshot(week: week, currentPractice: currentPractice,
-      settings: settings, summary: summary, summaryPracticeID: summaryPracticeID, savedAt: Date())
+    let cache = LoopCacheSnapshot(week: week, savedAt: Date())
     do {
       try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
       try JSONEncoder().encode(cache).write(to: cacheFileURL, options: .atomic)
@@ -837,14 +482,10 @@ final class LoopStore {
     return genericConnectionText
   }
 
-  // MARK: - T6d（选题 / 追问复盘 / 练习入口接线）
+  // MARK: - 追问复盘辅助
 
-  /// T6d：复盘详情里已有的复盘记录（§3.20），作为确认页「上次的选择」初始值；无则 nil。
+  /// 复盘详情里已有的复盘记录（§3.20），作为确认页「上次的选择」初始值；无则 nil。
   private(set) var reflectionPreviousRecord: V2ReflectionRecord?
-  /// T6d：最近一次回传提交的逐条结果（含成功条目服务器给的那句话）；网络失败时清空。
-  private(set) var lastReturnResults: [V2ReturnResult] = []
-  /// T6d：summary 属于哪份练习；不匹配时界面不得显示。
-  private(set) var summaryPracticeID: String?
 
   /// 「跳过追问，直接选」：仅在等待回答时有效，直接进入确认页（三项建议为空）。
   /// 不调用模型；学生已输入的回答文字由视图层保留。
@@ -880,51 +521,9 @@ private extension V2WeekView {
   }
 }
 
-private extension V2PracticeDetail {
-  func with(items: [V2PracticeItem]) -> V2PracticeDetail {
-    V2PracticeDetail(id: id, week: week, status: status, practiceSlot: practiceSlot,
-      createdAt: createdAt, generatedAt: generatedAt, items: items)
-  }
-}
-
-private extension V2PracticeSummary {
-  func with(status: String, generatedAt: Date?) -> V2PracticeSummary {
-    V2PracticeSummary(id: id, week: week, status: status, practiceSlot: practiceSlot,
-      createdAt: createdAt, generatedAt: generatedAt, itemCount: itemCount)
-  }
-}
-
 private extension V2ItemCard {
   func with(status: V2ItemStatus) -> V2ItemCard {
     V2ItemCard(id: id, shortId: shortId, subject: subject, knowledgeTags: knowledgeTags,
       questionExcerpt: questionExcerpt, badge: badge, status: status, cropUrl: cropUrl, jobId: jobId)
-  }
-}
-
-private extension V2RecommendedItem {
-  func with(status: V2ItemStatus, reflected: Bool) -> V2RecommendedItem {
-    V2RecommendedItem(id: id, shortId: shortId, subject: subject, knowledgeTags: knowledgeTags,
-      questionExcerpt: questionExcerpt, badge: badge, status: status, cropUrl: cropUrl, jobId: jobId,
-      reason: reason, tier: tier, reflected: reflected)
-  }
-  func with(card: V2ItemCard) -> V2RecommendedItem {
-    V2RecommendedItem(id: card.id, shortId: card.shortId, subject: card.subject,
-      knowledgeTags: card.knowledgeTags, questionExcerpt: card.questionExcerpt, badge: card.badge,
-      status: card.status, cropUrl: card.cropUrl, jobId: card.jobId,
-      reason: reason, tier: tier, reflected: reflected)
-  }
-}
-
-private extension V2PracticeItem {
-  func with(status: V2ItemStatus, reflected: Bool) -> V2PracticeItem {
-    V2PracticeItem(id: id, shortId: shortId, subject: subject, knowledgeTags: knowledgeTags,
-      questionExcerpt: questionExcerpt, badge: badge, status: status, cropUrl: cropUrl, jobId: jobId,
-      reason: reason, tier: tier, reflected: reflected, position: position)
-  }
-  func with(card: V2ItemCard) -> V2PracticeItem {
-    V2PracticeItem(id: card.id, shortId: card.shortId, subject: card.subject,
-      knowledgeTags: card.knowledgeTags, questionExcerpt: card.questionExcerpt, badge: card.badge,
-      status: card.status, cropUrl: card.cropUrl, jobId: card.jobId,
-      reason: reason, tier: tier, reflected: reflected, position: position)
   }
 }

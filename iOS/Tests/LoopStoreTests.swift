@@ -6,23 +6,21 @@ import Foundation
 @MainActor final class LoopStoreTests: XCTestCase {
   static let itemID = "itm_0a1b2c3d4e5f6071"
   static let itemID2 = "itm_1111111111111111"
-  static let packetID = "pkt_1a2b3c4d5e6f7081"
   static let proposalID = "crp_a1b2c3d4e5f60718"
   static let jobID = "3f7b69dc-9d37-4aaa-b965-bb61243445a0"
   static let jpeg = Data([0xff, 0xd8, 0xff, 0xd9])
 
   override func setUp() { LoopSyntheticProtocol.reset() }
 
-  private func makeStore(client: Bool = true, directory: URL? = nil,
-    pollInterval: Duration = .milliseconds(5), pollTimeout: Duration = .seconds(1)) throws -> LoopStore {
+  private func makeStore(client: Bool = true, directory: URL? = nil) throws -> LoopStore {
     let directory = directory ?? FileManager.default.temporaryDirectory
       .appendingPathComponent("LoopStore-" + UUID().uuidString)
-    guard client else { return LoopStore(client: nil, cacheDirectory: directory, pollInterval: pollInterval, pollTimeout: pollTimeout) }
+    guard client else { return LoopStore(client: nil, cacheDirectory: directory) }
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [LoopSyntheticProtocol.self]
     let pairing = try PairingConfiguration(baseURL: "http://127.0.0.1:3196", token: "loop-synthetic-token")
     return LoopStore(client: V2Client(configuration: pairing, sessionConfiguration: configuration),
-      cacheDirectory: directory, pollInterval: pollInterval, pollTimeout: pollTimeout)
+      cacheDirectory: directory)
   }
 
   private func waitUntil(_ predicate: @MainActor () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
@@ -126,90 +124,6 @@ import Foundation
     XCTAssertTrue(store.discardedItems.isEmpty)
   }
 
-  // MARK: - 设置
-
-  func testSettingsLoadAndSave() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/settings", body: #"{"practiceSlot":"本周内","paperLocation":"varies"}"#)
-    LoopSyntheticProtocol.respond("PUT", "/v2/settings", body: #"{"practiceSlot":"周三晚自习","paperLocation":"school"}"#)
-    let store = try makeStore()
-    await store.loadSettings()
-    XCTAssertEqual(store.settings?.practiceSlot, "本周内")
-    await store.saveSettings(practiceSlot: "周三晚自习", paperLocation: .school)
-    XCTAssertEqual(store.settings?.paperLocation, .school)
-    XCTAssertNil(store.lastError)
-  }
-
-  // MARK: - 推荐与勾选
-
-  func testLoadRecommendationSeedsSelectionFromRecommended() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/recommend", body: Self.recommendTwoJSON)
-    let store = try makeStore()
-    await store.loadRecommendation()
-    XCTAssertEqual(store.recommended.count, 2)
-    XCTAssertEqual(store.selectedItemIDs, [Self.itemID, Self.itemID2], "初始勾选为推荐的那几道")
-    XCTAssertEqual(store.notes.count, 1)
-    XCTAssertEqual(store.limits?.max, 8)
-  }
-
-  func testSelectionRespectsOneToEightBounds() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/recommend", body: Self.recommendJSON(recommended: 2, others: 7))
-    let store = try makeStore()
-    await store.loadRecommendation()
-    XCTAssertEqual(store.selectedItemIDs.count, 2)
-    for index in 2..<8 { store.selectItem(String(format: "itm_%016x", index + 1)) }
-    XCTAssertEqual(store.selectedItemIDs.count, 8)
-    store.selectItem(String(format: "itm_%016x", 9))
-    XCTAssertEqual(store.selectedItemIDs.count, 8, "至多 8 道")
-    for _ in 0..<10 { store.deselectItem(store.selectedItemIDs[0]) }
-    XCTAssertEqual(store.selectedItemIDs.count, 1, "至少保留 1 道")
-    store.selectItem("itm_ffffffffffffffff")
-    XCTAssertEqual(store.selectedItemIDs.count, 1, "候选之外的题不能勾选")
-  }
-
-  // MARK: - 建练习
-
-  func testCreatePracticeSuccessClearsRecommendationState() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/recommend", body: Self.recommendTwoJSON)
-    LoopSyntheticProtocol.respond("POST", "/v2/practice", body: V2ClientTests.detailJSON)
-    let store = try makeStore()
-    await store.loadRecommendation()
-    await store.createPractice(practiceSlot: "周三晚自习")
-    XCTAssertEqual(store.currentPractice?.id, Self.packetID)
-    XCTAssertTrue(store.recommended.isEmpty)
-    XCTAssertTrue(store.others.isEmpty)
-    XCTAssertTrue(store.notes.isEmpty)
-    XCTAssertNil(store.limits)
-    XCTAssertTrue(store.selectedItemIDs.isEmpty, "成功后清空推荐状态")
-    XCTAssertNil(store.lastError)
-  }
-
-  func testCreatePracticeConflictShowsMessageAndRefetchesRecommendation() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/recommend", body: Self.recommendTwoJSON)
-    LoopSyntheticProtocol.respond("POST", "/v2/practice", status: 409,
-      body: #"{"error":{"code":"conflict","message":"以下题目当前不可安排：itm_0a1b2c3d4e5f6071"}}"#)
-    let store = try makeStore()
-    await store.loadRecommendation()
-    await store.createPractice(practiceSlot: nil)
-    XCTAssertEqual(store.lastError, "以下题目当前不可安排：itm_0a1b2c3d4e5f6071")
-    XCTAssertNil(store.currentPractice)
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "GET", path: "/v2/practice/recommend").count, 2,
-      "409 时重新取推荐")
-    XCTAssertEqual(store.selectedItemIDs, [Self.itemID, Self.itemID2])
-  }
-
-  // MARK: - 练习列表与详情
-
-  func testLoadPracticesDefaultsCurrentPracticeToLatest() async throws {
-    LoopSyntheticProtocol.respond("GET", "/v2/practice",
-      body: #"{"packets":[{"id":"pkt_1a2b3c4d5e6f7081","week":"2026-W40","status":"scheduled","practiceSlot":"周三晚自习","createdAt":"2026-09-30T08:20:00.000Z","generatedAt":null,"itemCount":3}]}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)", body: V2ClientTests.detailJSON)
-    let store = try makeStore()
-    await store.loadPractices()
-    XCTAssertEqual(store.practices.count, 1)
-    XCTAssertEqual(store.currentPractice?.id, Self.packetID, "currentPractice 默认取最新一份")
-    XCTAssertEqual(store.currentPractice?.items.count, 1)
-  }
-
   // MARK: - 复盘状态机
 
   private func primeAsk(question: String = "你原来写 x=1，这一步当时是怎么想的？") {
@@ -305,9 +219,8 @@ import Foundation
     XCTAssertEqual(store.lastError, "服务暂时无法保存，请稍后再试。")
   }
 
-  func testReflectionSubmitUpdatesPracticeItemAndWeekCard() async throws {
+  func testReflectionSubmitUpdatesWeekCardStatus() async throws {
     LoopSyntheticProtocol.respond("GET", "/v2/week", body: V2ModelTests.weekJSON)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)", body: V2ClientTests.detailJSON)
     primeAsk()
     LoopSyntheticProtocol.respond("POST", "/v2/items/\(Self.itemID)/reflection/answer",
       body: #"{"turn":1,"summary":"把移项当成了照抄，漏了变号","suggestedCause":"推理步骤","suggestedAttemptState":"方法基本正确但步骤出错","secondQuestion":null}"#)
@@ -315,13 +228,12 @@ import Foundation
       body: #"{"id":"dia_9f8e7d6c5b4a3210","attemptState":"方法基本正确但步骤出错","cause":"推理步骤","masteryFeeling":3,"summary":"把移项当成了照抄，漏了变号","adoptedAi":true,"source":"v2","createdAt":"2026-09-30T08:25:00.000Z","status":"eligible_for_review"}"#)
     let store = try makeStore()
     await store.refreshWeek()
-    await store.openPractice(id: Self.packetID)
     await store.startReflection(itemID: Self.itemID)
     await store.answerFollowup("我以为移项不用变号")
     await store.submitReflection(attemptState: "方法基本正确但步骤出错", cause: "推理步骤", masteryFeeling: 3, summary: nil)
-    XCTAssertEqual(store.currentPractice?.items[0].reflected, true, "提交成功后更新题卡 reflected")
-    XCTAssertEqual(store.currentPractice?.items[0].status, .eligibleForReview)
     XCTAssertEqual(store.week?.items[0].status, .eligibleForReview)
+    XCTAssertEqual(LoopSyntheticProtocol.requests().filter { $0.url?.path.hasPrefix("/v2/practice") == true }.count, 0,
+      "复盘提交不再触碰已下线的练习接口")
   }
 
   // MARK: - 修改识别结果
@@ -415,116 +327,39 @@ import Foundation
     XCTAssertNil(store.lastError)
   }
 
-  // MARK: - 打印
-
-  func testPrintPollsToReadyAndDownloadsAllMedia() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueue("GET", "/v2/practice/\(Self.packetID)/print",
-      body: #"{"status":"preparing","progress":{"done":1,"total":2}}"#)
-    LoopSyntheticProtocol.enqueue("GET", "/v2/practice/\(Self.packetID)/print",
-      body: #"{"status":"ready","snapshot":\#(Self.snapshotWithMediaJSON)}"#)
-    LoopSyntheticProtocol.enqueue("GET", "/v2/practice/\(Self.packetID)/print",
-      body: #"{"status":"ready","snapshot":\#(Self.snapshotWithMediaJSON)}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/print/media/p0-crop.jpg", body: Self.jpeg, contentType: "image/jpeg")
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/print/media/p0-diagram.jpg", body: Self.jpeg, contentType: "image/jpeg")
-    let store = try makeStore()
-    await store.requestPrint(practiceID: Self.packetID)
-    await waitUntil { if case .ready = store.printPhase { return true }; return false }
-    guard case .ready(let snapshot) = store.printPhase else { return XCTFail("应进入 ready") }
-    XCTAssertTrue(snapshot.items[0].needsGlance)
-    for name in ["p0-crop.jpg", "p0-diagram.jpg"] {
-      let url = store.printMediaURL(packetID: Self.packetID, name: name)
-      XCTAssertEqual(try Data(contentsOf: url), Self.jpeg, "快照登记的图片全部下载到缓存目录")
-    }
-    XCTAssertFalse(store.isBusyPrint)
-    // 已存在的图片不重下：再次轮询到 ready 不发新的取图请求。
-    await store.pollPrint(practiceID: Self.packetID)
-    await waitUntil { if case .ready = store.printPhase { return true }; return false }
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "GET", path: "/v2/practice/\(Self.packetID)/print/media/p0-crop.jpg").count, 1)
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "GET", path: "/v2/practice/\(Self.packetID)/print/media/p0-diagram.jpg").count, 1)
-  }
-
-  func testPrintFailedShowsServerMessage() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueue("GET", "/v2/practice/\(Self.packetID)/print",
-      body: #"{"status":"failed","error":"原图读不到"}"#)
-    let store = try makeStore()
-    await store.requestPrint(practiceID: Self.packetID)
-    await waitUntil { if case .failed = store.printPhase { return true }; return false }
-    XCTAssertEqual(store.printPhase, .failed("原图读不到"))
-    XCTAssertFalse(store.isBusyPrint)
-  }
-
-  func testPrintCancelStopsPolling() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueueHold("GET", "/v2/practice/\(Self.packetID)/print",
-      thenBody: #"{"status":"preparing","progress":{"done":1,"total":3}}"#)
-    let store = try makeStore()
-    await store.requestPrint(practiceID: Self.packetID)
-    await waitUntil { LoopSyntheticProtocol.pendingCount > 0 }
-    XCTAssertEqual(store.printPhase, .preparing(nil))
-    store.cancelPrint()
-    XCTAssertEqual(store.printPhase, .none)
-    XCTAssertFalse(store.isBusyPrint)
-    try await Task.sleep(for: .milliseconds(30))
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "GET", path: "/v2/practice/\(Self.packetID)/print").count, 1,
-      "取消后不再发轮询请求")
-  }
-
-  // T6c：轮询超时不再停在 preparing——统一进入 failed，唯一重试路径是再调 requestPrint（服务器幂等）。
-  func testPrintTimeoutMarksFailedAndRetriesThroughRequestPrint() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/print", status: 202, body: #"{"status":"preparing"}"#)
-    for _ in 0..<30 {
-      LoopSyntheticProtocol.enqueue("GET", "/v2/practice/\(Self.packetID)/print",
-        body: #"{"status":"preparing","progress":{"done":1,"total":3}}"#)
-    }
-    let store = try makeStore(pollInterval: .milliseconds(5), pollTimeout: .milliseconds(30))
-    await store.requestPrint(practiceID: Self.packetID)
-    await waitUntil { if case .failed = store.printPhase { return true }; return false }
-    XCTAssertEqual(store.printPhase, .failed("打印准备时间太久，请再试一次。"))
-    XCTAssertFalse(store.isBusyPrint)
-    await store.requestPrint(practiceID: Self.packetID)
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "POST", path: "/v2/practice/\(Self.packetID)/print").count, 2,
-      "失败后唯一的重试路径是再调 requestPrint")
-    store.cancelPrint()
-  }
-
-  // MARK: - 回传与回报
-
-  func testSubmitReturnKeepsRejectedEntriesWithReasonsAndLoadsSummary() async throws {
-    LoopSyntheticProtocol.respond("POST", "/v2/practice/\(Self.packetID)/return",
-      body: #"{"results":[{"itemId":"itm_0a1b2c3d4e5f6071","ok":true,"toStatus":"temporarily_mastered","reason":"延迟 3–7 天独立做对，进入暂时掌握"},{"itemId":"itm_1111111111111111","ok":false,"error":"实际作答日期不能是未来日期"}]}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/summary", body: V2ModelTests.summaryJSON)
-    let store = try makeStore()
-    let accepted = V2ReturnEntry(itemId: Self.itemID, completion: .independent, correct: true, performedOn: "2026-10-02", stuckStep: nil)
-    let rejected = V2ReturnEntry(itemId: Self.itemID2, completion: .hint1, correct: false, performedOn: "2027-01-01", stuckStep: nil)
-    await store.submitReturn(practiceID: Self.packetID, entries: [accepted, rejected])
-    XCTAssertEqual(store.pendingReturns, [rejected], "ok:true 的从待提交移除，ok:false 的保留")
-    XCTAssertEqual(store.returnIssues[Self.itemID2], "实际作答日期不能是未来日期")
-    XCTAssertNil(store.returnIssues[Self.itemID])
-    XCTAssertEqual(store.summary?.answered, 3, "回传后调用 loadSummary")
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "GET", path: "/v2/practice/\(Self.packetID)/summary").count, 1)
-  }
-
   // MARK: - 离线缓存
 
   func testCacheRoundTripShowsCacheOnLaunch() async throws {
     LoopSyntheticProtocol.respond("GET", "/v2/week", body: V2ModelTests.weekJSON)
-    LoopSyntheticProtocol.respond("GET", "/v2/settings", body: #"{"practiceSlot":"本周内","paperLocation":"varies"}"#)
-    LoopSyntheticProtocol.respond("GET", "/v2/practice/\(Self.packetID)/summary", body: V2ModelTests.summaryJSON)
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LoopStore-" + UUID().uuidString)
     let online = try makeStore(directory: directory)
     await online.refreshWeek()
-    await online.loadSettings()
-    await online.loadSummary(practiceID: Self.packetID)
     let relaunched = try makeStore(directory: directory)
     XCTAssertTrue(relaunched.isShowingCache)
     XCTAssertNotNil(relaunched.cacheSavedAt)
     XCTAssertEqual(relaunched.week, online.week)
-    XCTAssertEqual(relaunched.settings, online.settings)
-    XCTAssertEqual(relaunched.summary?.answered, 3)
     await relaunched.refreshWeek()
     XCTAssertFalse(relaunched.isShowingCache, "联网刷新成功后不再是缓存显示")
+    XCTAssertEqual(LoopSyntheticProtocol.requests().filter {
+      $0.url?.path.hasPrefix("/v2/practice") == true || $0.url?.path == "/v2/settings"
+    }.count, 0, "启动与刷新不再请求已下线的练习 / 设置接口")
+  }
+
+  /// 旧版本留下的缓存带练习 / 设置 / 回报键：不迁移、不删数据，周视图照常读出。
+  func testOldCacheWithRetiredPracticeKeysStillLoadsWeek() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("LoopStore-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let oldCache = """
+    {"week":\(V2ModelTests.weekJSON),"currentPractice":{"id":"pkt_1a2b3c4d5e6f7081"},
+     "settings":{"practiceSlot":"本周内","paperLocation":"varies"},
+     "summary":{"answered":3},"summaryPracticeID":"pkt_1a2b3c4d5e6f7081",
+     "savedAt":"2026-09-30T08:20:00.000Z"}
+    """
+    try Data(oldCache.utf8).write(to: directory.appendingPathComponent("loop-cache.json"))
+    let store = try makeStore(client: false, directory: directory)
+    XCTAssertEqual(store.week?.week, "2026-W40", "旧缓存里的周视图原样保留")
+    XCTAssertTrue(store.isShowingCache)
+    XCTAssertNotNil(store.cacheSavedAt)
   }
 
   func testCorruptCacheIsDeletedAndIgnored() async throws {
@@ -608,21 +443,6 @@ import Foundation
     XCTAssertFalse(store.isBusyReflection)
   }
 
-  func testBusyPrintIgnoresSecondCall() async throws {
-    LoopSyntheticProtocol.enqueueHold("POST", "/v2/practice/\(Self.packetID)/print", thenStatus: 202, thenBody: #"{"status":"preparing"}"#)
-    LoopSyntheticProtocol.enqueueHold("GET", "/v2/practice/\(Self.packetID)/print",
-      thenBody: #"{"status":"preparing","progress":{"done":1,"total":3}}"#)
-    let store = try makeStore()
-    let first = Task { await store.requestPrint(practiceID: Self.packetID) }
-    await waitUntil { LoopSyntheticProtocol.pendingCount > 0 }
-    XCTAssertTrue(store.isBusyPrint)
-    await store.requestPrint(practiceID: Self.packetID)
-    XCTAssertEqual(LoopSyntheticProtocol.requests(method: "POST", path: "/v2/practice/\(Self.packetID)/print").count, 1)
-    LoopSyntheticProtocol.releaseHeld()
-    await first.value
-    store.cancelPrint()
-  }
-
   // MARK: - 夹具
 
   /// 已发出的"生成修改建议"请求里的 clientRequestId 列表（按发出顺序）。
@@ -634,19 +454,6 @@ import Foundation
     }
   }
 
-  static let recommendTwoJSON = #"{"recommended":[{"id":"itm_0a1b2c3d4e5f6071","shortId":"M-12","subject":"数学","knowledgeTags":["一元一次方程"],"questionExcerpt":"已知 x+y=1，求 x 的值。","badge":"ok","status":"ready_for_reflection","cropUrl":"/v2/items/itm_0a1b2c3d4e5f6071/crop","jobId":"3f7b69dc-9d37-4aaa-b965-bb61243445a0","reason":"本周新错题","tier":4,"reflected":false},{"id":"itm_1111111111111111","shortId":"M-13","subject":"数学","knowledgeTags":["分式"],"questionExcerpt":"化简分式。","badge":"ok","status":"eligible_for_review","cropUrl":"/v2/items/itm_1111111111111111/crop","jobId":"3f7b69dc-9d37-4aaa-b965-bb61243445a0","reason":"本周新错题","tier":4,"reflected":false}],"others":[],"notes":["本周可安排题目仅 2 道，不足 5 道，已全部纳入"],"limits":{"min":5,"max":8}}"#
-
-  static func recommendJSON(recommended: Int, others: Int) -> String {
-    func card(_ index: Int) -> String {
-      let id = String(format: "itm_%016x", index + 1)
-      return #"{"id":"\#(id)","shortId":"M-\#(index)","subject":"数学","knowledgeTags":["方程"],"questionExcerpt":"第 \#(index) 题","badge":"ok","status":"ready_for_reflection","cropUrl":"/v2/items/\#(id)/crop","jobId":"3f7b69dc-9d37-4aaa-b965-bb61243445a0","reason":"本周新错题","tier":4,"reflected":false}"#
-    }
-    let recommendedCards = (0..<recommended).map(card).joined(separator: ",")
-    let otherCards = (recommended..<(recommended + others)).map(card).joined(separator: ",")
-    return #"{"recommended":[\#(recommendedCards)],"others":[\#(otherCards)],"notes":[],"limits":{"min":5,"max":8}}"#
-  }
-
-  static let snapshotWithMediaJSON = #"{"packetId":"pkt_1a2b3c4d5e6f7081","week":"2026-W40","preparedAt":"2026-09-30T08:21:00.000Z","cover":{"title":"本周练习","practiceSlot":"周三晚自习","rules":["不看答案，独立做"],"itemList":[{"shortId":"M-12","sourceLabel":"原题"}]},"items":[{"itemId":"itm_0a1b2c3d4e5f6071","shortId":"M-12","position":0,"subject":"数学","knowledgeTags":["一元一次方程"],"mode":"crop","stemText":null,"cropMedia":"p0-crop.jpg","diagramMedia":["p0-diagram.jpg"],"keyStepPrompt":"这题的关键一步是：","checkboxes":["独立做出"],"needsGlance":true,"glanceReason":"这题的手写内容可能没有遮全，打印前请看一眼原图"}],"answerSheet":[{"shortId":"M-12","hint1":null,"hint2":null,"answer":{"text":null,"source":"none","label":null},"fallbackNote":"对照原卷第 1 题"}]}"#
 }
 
 /// T6b 合成传输：永久路由（respond）+ 队列路由（enqueue，按序弹出）+ 传输错误 + hold/release。

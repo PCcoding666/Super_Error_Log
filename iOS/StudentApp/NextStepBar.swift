@@ -1,25 +1,20 @@
 import SwiftUI
 
-// 学生端重做第 1 期（设计稿 §3.1、§4.0、§7.3）：每屏底部固定的「下一步」按钮，以及练习流程的路由。
-// 第 1 期只做实色版；iOS 26 的 Liquid Glass 分支留到第 4 期（下面 #available 里两边现在是同一套实色）。
+// 每屏底部固定的「下一步」按钮，以及主页推入页的路由。
+// 只做实色版；iOS 26 的 Liquid Glass 分支留待以后（下面 #available 里两边现在是同一套实色）。
+// 练习流程已整体下线：路由只剩复盘（说说这道为什么错），从题目详情推入。
 
-/// 从主页推入的练习流程页（第 1 期从 LoopPracticeSection 提到主页：下一步按钮、清单行、练习卡都推同一套页面）。
-enum PracticeRoute: Hashable {
-  case pick
-  /// 说说为什么错（练习详情）。
-  case detail(String)
+/// 从主页推入的流程页。
+enum HomeRoute: Hashable {
   /// 说说这道为什么错。
-  case followup(practiceID: String, itemID: String)
-  case print(String)
-  case record(String)
-  case summary(String)
+  case followup(itemID: String)
 }
 
-/// 主页导航与「本次打开」的内存状态：路由栈、两处「跳过」、要主页自己做的动作（拍照、勾选面板、上传、扫码）。
-/// 什么都不落盘；关掉 App 再开就全回到初始状态（设计稿 §11.2）。
+/// 主页导航与「本次打开」的内存状态：路由栈、「跳过」、要主页自己做的动作（拍照、勾选面板、上传、扫码）。
+/// 什么都不落盘；关掉 App 再开就全回到初始状态。
 @MainActor @Observable
 final class HomeFlow {
-  var path: [PracticeRoute] = []
+  var path: [HomeRoute] = []
   private(set) var skipped: Set<WeekPlan.StepKind> = []
   /// 子页面要主页做的事：先回到今天，主页看到后执行一次。
   private(set) var homeRequest: HomeRequest?
@@ -29,17 +24,9 @@ final class HomeFlow {
     let action: NextStepAction
   }
 
-  func push(_ route: PracticeRoute) { path.append(route) }
-
-  /// 流程页做完后直接换成下一步：返回键始终回到今天，不层层回退（§3.1）。
-  func replace(with route: PracticeRoute) { path = [route] }
+  func push(_ route: HomeRoute) { path.append(route) }
 
   func goHome() { path = [] }
-
-  /// 换掉最上面一页（说完一道直接换成下一道，返回仍回到练习详情）。
-  func replaceTop(with route: PracticeRoute) {
-    if path.isEmpty { path = [route] } else { path[path.count - 1] = route }
-  }
 
   func skip(_ kind: WeekPlan.StepKind) { skipped.insert(kind) }
 
@@ -48,19 +35,10 @@ final class HomeFlow {
     return homeRequest?.action
   }
 
-  /// 下一步按钮 / 清单行的统一出口。导航类动作在这里完成；拍照、勾选、上传、扫码交给主页。
+  /// 下一步按钮 / 清单行的统一出口。拍照、勾选、上传、扫码交给主页。
   func perform(_ action: NextStepAction) {
     switch action {
-    case .choose: replace(with: .pick)
-    case .why(let id): replace(with: .detail(id))
-    case .skipWhy(let id):
-      skip(.why)
-      replace(with: .print(id))
-    case .print(let id): replace(with: .print(id))
-    case .record(let id): replace(with: .record(id))
-    case .summary(let id): replace(with: .summary(id))
     case .skipShoot: skip(.shoot)
-    case .skipRecord: skip(.record)
     case .goHome: goHome()
     case .scan, .rescan, .capture, .uploadPending, .openPick:
       goHome()

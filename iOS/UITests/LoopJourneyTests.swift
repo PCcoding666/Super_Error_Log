@@ -1,6 +1,7 @@
 import XCTest
 
-/// T6f：v2 学生闭环的界面回归（合成服务器，不连真实服务、不调用 AI）。
+/// v2 学生闭环的界面回归（合成服务器，不连真实服务、不调用 AI）。
+/// 练习已整体下线：选题 / 打印 / 录结果 / 看结果的旅程随之移除，复盘从题目详情进入。
 /// 每条用例独立的 `-test-session`，用 `-cloud-loopback` 把云模式指向进程内合成服务器。
 /// 服务器的合成内容（题号、文案、状态流转）见 SyntheticRecognitionServer。
 @MainActor
@@ -101,26 +102,20 @@ final class LoopJourneyTests: XCTestCase {
       "主页卡片应显示改后的学科")
   }
 
-  // MARK: - J3 选题与复盘
+  // MARK: - J3 复盘（从题目详情进入）
 
-  func testJ3PickPracticeAndReflect() throws {
+  func testJ3ReflectFromItemDetail() throws {
     let server = try SyntheticRecognitionServer()
     defer { server.stop() }
     let app = launch(server)
     try importAndConsent(app)
-    try createPracticeFromHome(app)
 
-    // 主页出现练习卡：3 道题、还没打印、可以说说为什么错。
-    let practiceCard = app.descendants(matching: .any)["practice-card"]
-    XCTAssertTrue(practiceCard.waitForExistence(timeout: 10), "建练习后主页出现练习卡")
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "还有 3 道没说为什么错")).firstMatch.exists)
-    let reflect = app.buttons["practice-reflect"]
-    reveal(reflect, in: app)
-    reflect.tap()
-
-    // 练习详情 → 说说这道为什么错 → AI 问你一句。
+    // 题目详情 → 说说这道为什么错 → AI 问你一句。
+    let card = app.buttons["item-card-\(Self.item1)"]
+    reveal(card, in: app)
+    card.tap()
     let reflectItem = app.buttons["reflect-\(Self.item1)"]
-    XCTAssertTrue(reflectItem.waitForExistence(timeout: 10))
+    XCTAssertTrue(reflectItem.waitForExistence(timeout: 10), "题目详情出现复盘入口")
     reflectItem.tap()
     let question = app.staticTexts["followup-question"]
     XCTAssertTrue(question.waitForExistence(timeout: 10), "追问问题应出现")
@@ -128,31 +123,11 @@ final class LoopJourneyTests: XCTestCase {
     // 回答 → 确认页：AI 建议已预选（标「AI 猜的」）、把握没有预选、没选把握时提交不可用 → 选把握 → 提交。
     answerAndSubmitReflection(app, answerText: "我当时直接把数搬过去了，没想到要变号", checkConfirmPage: true)
 
-    // 第 1 期：说完以后不再自动退回（不走到头），底部给下一步；还有 2 道没说 → 「下一道」。
-    let next = app.buttons["next-step-primary"]
-    XCTAssertTrue(next.waitForExistence(timeout: 15), "提交后底部出现下一步按钮")
-    XCTAssertEqual(next.label, "下一道")
-
-    // 评审修正：点「下一道」换成第 2 道；第 2 道说完之前底部不能出现「说完了」那条下一步按钮。
-    next.tap()
-    let secondQuestion = app.staticTexts["followup-question"]
-    XCTAssertTrue(secondQuestion.waitForExistence(timeout: 15), "第 2 道的问题应出现")
-    XCTAssertFalse(app.buttons["next-step-primary"].exists, "第 2 道还没说完，不显示下一步按钮")
-    XCTAssertFalse(app.otherElements["next-step-bar"].exists, "第 2 道还没说完，不显示下一步按钮")
-    answerAndSubmitReflection(app, answerText: "这道是把分母约错了", checkConfirmPage: false)
-    let nextAgain = app.buttons["next-step-primary"]
-    XCTAssertTrue(nextAgain.waitForExistence(timeout: 15), "第 2 道提交后才出现下一步按钮")
-    XCTAssertEqual(nextAgain.label, "下一道", "还剩第 3 道")
-    XCTAssertTrue(app.staticTexts["next-step-caption"].label.contains("说了 2/3 道"), app.staticTexts["next-step-caption"].label)
-
-    back(app)
+    // 说完显示「记下了 ✓」，随后自动返回题目详情；该题的入口变成再看一次。
+    XCTAssertTrue(app.staticTexts["记下了 ✓"].waitForExistence(timeout: 15), "提交后显示记下了")
     let reflectAgain = app.buttons["reflect-\(Self.item1)"]
-    XCTAssertTrue(reflectAgain.waitForExistence(timeout: 10), "返回练习详情（不层层回退）")
-    XCTAssertEqual(reflectAgain.label, "再看一下", "说完后该题显示「再看一下」")
-    XCTAssertEqual(app.buttons["reflect-\(Self.item2)"].label, "再看一下")
-    back(app)
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "还有 1 道没说为什么错")).firstMatch.waitForExistence(timeout: 10),
-      "说完两道后练习卡未说数减少")
+    XCTAssertTrue(reflectAgain.waitForExistence(timeout: 10), "说完自动返回题目详情")
+    XCTAssertEqual(reflectAgain.label, "再看一下为什么错", "说完后该题显示复盘回看入口")
   }
 
   /// 问答屏回答 → 确认页选把握 → 提交（AI 只建议，提交由他点）。
@@ -184,69 +159,6 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertTrue(submit.isEnabled, "选了把握后可以提交")
     reveal(submit, in: app)
     submit.tap()
-  }
-
-  // MARK: - J4 打印、录结果、看结果、下一份
-
-  func testJ4PrintReturnSummaryAndNext() throws {
-    let server = try SyntheticRecognitionServer()
-    defer { server.stop() }
-    let app = launch(server)
-    try importAndConsent(app)
-    try createPracticeFromHome(app)
-
-    // 打印练习纸 → 准备中 → PDF 预览与底部「打印」。
-    let printButton = app.buttons["practice-print"]
-    reveal(printButton, in: app)
-    printButton.tap()
-    XCTAssertTrue(app.descendants(matching: .any)["print-preparing"].waitForExistence(timeout: 10),
-      "进入打印页先显示准备中")
-    XCTAssertTrue(app.descendants(matching: .any)["print-preview"].waitForExistence(timeout: 60),
-      "轮询就绪后出现 PDF 预览")
-    XCTAssertTrue(app.buttons["print-share"].exists, "就绪后底部出现「打印」")
-    back(app)
-
-    // 返回后练习卡变为已打印并出现「录结果」。
-    let record = app.buttons["practice-record"]
-    XCTAssertTrue(record.waitForExistence(timeout: 10), "打印后练习卡出现「录结果」")
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "练习纸已生成 · 做完回来录结果")).firstMatch.exists)
-    record.tap()
-
-    // 录结果：一道「独立做出 + 对了」、一道「没做出来」→ 提交。
-    let firstCompletion = app.descendants(matching: .any)["return-completion-\(Self.item1)-independent"]
-    XCTAssertTrue(firstCompletion.waitForExistence(timeout: 10))
-    firstCompletion.tap()
-    let correctYes = app.descendants(matching: .any)["return-correct-\(Self.item1)-yes"]
-    XCTAssertTrue(correctYes.waitForExistence(timeout: 5))
-    correctYes.tap()
-    let secondCompletion = app.descendants(matching: .any)["return-completion-\(Self.item2)-not_solved"]
-    reveal(secondCompletion, in: app)
-    secondCompletion.tap()
-    let submit = app.buttons["return-submit"]
-    reveal(submit, in: app)
-    XCTAssertTrue(submit.isEnabled)
-    submit.tap()
-
-    // 已记录区显示服务器给的那句话。
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "记下：当天独立做对")).firstMatch.waitForExistence(timeout: 10),
-      "已记录区显示服务器给的那句话")
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "记下：没做出来")).firstMatch.exists)
-    let viewSummary = app.buttons["return-view-summary"]
-    reveal(viewSummary, in: app)
-    viewSummary.tap()
-
-    // 看结果：有「做对了，过几天再验证」与「还要再练的」两组；页面上不出现「掌握了」的说法。
-    XCTAssertTrue(app.staticTexts["做对了，过几天再验证"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.staticTexts["还要再练的"].exists)
-    XCTAssertEqual(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "掌握了")).count, 0,
-      "回报页不出现「掌握了」的说法")
-    back(app)
-    back(app)
-
-    // 回主页出现「选下一份要练的题」。
-    let pickNext = app.buttons["pick-next-practice"]
-    reveal(pickNext, in: app)
-    XCTAssertTrue(pickNext.waitForExistence(timeout: 10), "录完后主页出现「选下一份要练的题」")
   }
 
   // MARK: - J5 离线与重启
@@ -385,21 +297,6 @@ final class LoopJourneyTests: XCTestCase {
     consent.tap()
     XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "item-card-")).firstMatch.waitForExistence(timeout: 40),
       "识别完成后本周错题应出现题目卡片")
-  }
-
-  /// 主页 → 选题页：推荐默认全选、显示推荐理由 → 就练这些 → 回主页。
-  private func createPracticeFromHome(_ app: XCUIApplication) throws {
-    let pick = app.buttons["pick-practice"]
-    reveal(pick, in: app)
-    pick.tap()
-    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "为什么选它：本周新错题")).firstMatch.waitForExistence(timeout: 10),
-      "推荐页显示为什么选它")
-    XCTAssertTrue(app.staticTexts["已选 3 道"].exists, "推荐默认全选")
-    let create = app.buttons["create-practice"]
-    XCTAssertTrue(create.isEnabled)
-    create.tap()
-    XCTAssertTrue(app.descendants(matching: .any)["practice-card"].waitForExistence(timeout: 10),
-      "就练这些后回主页出现练习卡")
   }
 
   private func importPhoto(_ app: XCUIApplication) {

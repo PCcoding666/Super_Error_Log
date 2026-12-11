@@ -1,7 +1,8 @@
 import Foundation
 
-// /v2 周视图、登记、设置（docs/mobile-v2-api.md §3.1–3.7）。
+// /v2 周视图与登记（docs/mobile-v2-api.md §3.1–3.5）。
 // 字段名与可空性以 src/v2 各 service 的类型为准（如 shortId/subject/questionExcerpt 可为 null）。
+// 练习与 /v2/settings 已整体下线，相关模型随之移除。
 
 /// GET /v2/health → {"protocolVersion":2}
 struct V2Health: Codable, Equatable, Sendable {
@@ -49,10 +50,4 @@ struct V2WeekView: Codable, Equatable, Sendable {
 struct V2ItemStatusChange: Codable, Equatable, Sendable {
   let id: String
   let status: V2ItemStatus
-}
-
-/// GET/PUT /v2/settings。
-struct V2Settings: Codable, Equatable, Sendable {
-  let practiceSlot: String
-  let paperLocation: V2PaperLocation
 }

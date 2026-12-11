@@ -96,68 +96,7 @@ final class V2Client: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     return try await post("v2/items/\(itemId)/restore")
   }
 
-  // MARK: - 设置（§3.6–3.7）
-
-  func settings() async throws -> V2Settings {
-    try await get("v2/settings")
-  }
-
-  func updateSettings(_ settings: V2Settings) async throws -> V2Settings {
-    try await sendJSON("v2/settings", method: "PUT", body: settings)
-  }
-
-  // MARK: - 推荐与练习（§3.8–3.11）
-
-  func recommend() async throws -> V2Recommendation {
-    try await get("v2/practice/recommend")
-  }
-
-  func createPractice(itemIds: [String], practiceSlot: String? = nil) async throws -> V2PracticeDetail {
-    for id in itemIds { try validatePrefixedID(id, prefix: "itm_") }
-    return try await sendJSON("v2/practice", body: V2PracticeCreateRequest(itemIds: itemIds, practiceSlot: practiceSlot))
-  }
-
-  func practiceList() async throws -> [V2PracticeSummary] {
-    try await get("v2/practice", as: V2PracticeList.self).packets
-  }
-
-  func practiceDetail(id: String) async throws -> V2PracticeDetail {
-    try validatePrefixedID(id, prefix: "pkt_")
-    return try await get("v2/practice/\(id)")
-  }
-
-  // MARK: - 打印（§3.12–3.14）
-
-  /// 请求打印快照（异步）：202/200 均属成功，随后用 printStatus 轮询。
-  func requestPrint(packetId: String) async throws -> V2PrintState {
-    try validatePrefixedID(packetId, prefix: "pkt_")
-    return try await post("v2/practice/\(packetId)/print")
-  }
-
-  func printStatus(packetId: String) async throws -> V2PrintState {
-    try validatePrefixedID(packetId, prefix: "pkt_")
-    return try await get("v2/practice/\(packetId)/print")
-  }
-
-  /// 快照图片字节（带 Authorization；校验 JPEG）。
-  func printMedia(packetId: String, name: String) async throws -> Data {
-    try validatePrefixedID(packetId, prefix: "pkt_")
-    try validateMediaName(name)
-    return try await image("v2/practice/\(packetId)/print/media/\(name)")
-  }
-
-  // MARK: - 回传与回报（§3.15–3.16）
-
-  func returnResults(packetId: String, results: [V2ReturnEntry]) async throws -> V2ReturnResponse {
-    try validatePrefixedID(packetId, prefix: "pkt_")
-    for entry in results { try validatePrefixedID(entry.itemId, prefix: "itm_") }
-    return try await sendJSON("v2/practice/\(packetId)/return", body: V2ReturnRequest(results: results))
-  }
-
-  func practiceSummary(packetId: String) async throws -> V2ReturnSummary {
-    try validatePrefixedID(packetId, prefix: "pkt_")
-    return try await get("v2/practice/\(packetId)/summary")
-  }
+  // 练习（推荐/选题/打印/回传/回报）与 /v2/settings 已整体下线：客户端不再提供这些接口。
 
   // MARK: - 追问与复盘（§3.17–3.20）
 
@@ -296,7 +235,7 @@ final class V2Client: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
   // MARK: - ID 形态校验（不合法直接失败，不发请求）
 
-  /// itm_/pkt_/crp_ 前缀 + 16 位十六进制。
+  /// itm_/crp_ 前缀 + 16 位十六进制。
   private func validatePrefixedID(_ id: String, prefix: String) throws {
     guard id.hasPrefix(prefix) else { throw RecognitionClientError.invalidResponse }
     let hex = id.dropFirst(prefix.count)
@@ -308,19 +247,5 @@ final class V2Client: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   /// jobId 与 clientRequestId 是 UUID。
   private func validateUUID(_ value: String) throws {
     guard UUID(uuidString: value) != nil else { throw RecognitionClientError.invalidResponse }
-  }
-
-  /// 快照图片名：^[a-z0-9][a-z0-9.-]*\.jpg$
-  private func validateMediaName(_ name: String) throws {
-    guard name.count >= 5, name.hasSuffix(".jpg"),
-      let first = name.first, first.isLowercaseASCIIOrDigit,
-      name.allSatisfy({ $0.isLowercaseASCIIOrDigit || $0 == "." || $0 == "-" })
-    else { throw RecognitionClientError.invalidResponse }
-  }
-}
-
-private extension Character {
-  var isLowercaseASCIIOrDigit: Bool {
-    ("a"..."z").contains(self) || ("0"..."9").contains(self)
   }
 }

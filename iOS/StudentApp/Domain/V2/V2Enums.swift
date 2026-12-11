@@ -84,115 +84,6 @@ enum V2PhotoRecognition: Equatable, Sendable {
   }
 }
 
-/// 打印快照状态。
-enum V2PrintStatus: Equatable, Sendable {
-  case none, preparing, ready, failed, unknown(String)
-  init(rawValue: String) {
-    switch rawValue {
-    case "none": self = .none
-    case "preparing": self = .preparing
-    case "ready": self = .ready
-    case "failed": self = .failed
-    default: self = .unknown(rawValue)
-    }
-  }
-  var rawValue: String {
-    switch self {
-    case .none: "none"
-    case .preparing: "preparing"
-    case .ready: "ready"
-    case .failed: "failed"
-    case .unknown(let value): value
-    }
-  }
-}
-
-/// 快照题面模式：text 印转写文字；crop 印遮白裁图。
-enum V2PrintMode: Equatable, Sendable {
-  case text, crop, unknown(String)
-  init(rawValue: String) {
-    switch rawValue {
-    case "text": self = .text
-    case "crop": self = .crop
-    default: self = .unknown(rawValue)
-    }
-  }
-  var rawValue: String {
-    switch self {
-    case .text: "text"
-    case .crop: "crop"
-    case .unknown(let value): value
-    }
-  }
-}
-
-/// 答案页答案来源。
-enum V2AnswerSource: Equatable, Sendable {
-  case paper, ai, none, unknown(String)
-  init(rawValue: String) {
-    switch rawValue {
-    case "paper": self = .paper
-    case "ai": self = .ai
-    case "none": self = .none
-    default: self = .unknown(rawValue)
-    }
-  }
-  var rawValue: String {
-    switch self {
-    case .paper: "paper"
-    case .ai: "ai"
-    case .none: "none"
-    case .unknown(let value): value
-    }
-  }
-}
-
-/// 原卷通常在哪。
-enum V2PaperLocation: Equatable, Sendable {
-  case school, home, varies, unknown(String)
-  init(rawValue: String) {
-    switch rawValue {
-    case "school": self = .school
-    case "home": self = .home
-    case "varies": self = .varies
-    default: self = .unknown(rawValue)
-    }
-  }
-  var rawValue: String {
-    switch self {
-    case .school: "school"
-    case .home: "home"
-    case .varies: "varies"
-    case .unknown(let value): value
-    }
-  }
-}
-
-/// 回传 completion 五取值（§4 表）。
-enum V2Completion: Equatable, Sendable {
-  case independent, hint1, hint2, notSolved, notDone, unknown(String)
-  init(rawValue: String) {
-    switch rawValue {
-    case "independent": self = .independent
-    case "hint1": self = .hint1
-    case "hint2": self = .hint2
-    case "not_solved": self = .notSolved
-    case "not_done": self = .notDone
-    default: self = .unknown(rawValue)
-    }
-  }
-  var rawValue: String {
-    switch self {
-    case .independent: "independent"
-    case .hint1: "hint1"
-    case .hint2: "hint2"
-    case .notSolved: "not_solved"
-    case .notDone: "not_done"
-    case .unknown(let value): value
-    }
-  }
-}
-
 /// 修改方式：voice / keyboard（直改落库为 direct，仅请求用）。
 enum V2CorrectionMethod: Equatable, Sendable {
   case voice, keyboard, unknown(String)
@@ -273,36 +164,6 @@ extension V2PhotoRecognition: Codable {
     var container = encoder.singleValueContainer(); try container.encode(rawValue)
   }
 }
-extension V2PrintStatus: Codable {
-  init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
-  func encode(to encoder: Encoder) throws {
-    var container = encoder.singleValueContainer(); try container.encode(rawValue)
-  }
-}
-extension V2PrintMode: Codable {
-  init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
-  func encode(to encoder: Encoder) throws {
-    var container = encoder.singleValueContainer(); try container.encode(rawValue)
-  }
-}
-extension V2AnswerSource: Codable {
-  init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
-  func encode(to encoder: Encoder) throws {
-    var container = encoder.singleValueContainer(); try container.encode(rawValue)
-  }
-}
-extension V2PaperLocation: Codable {
-  init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
-  func encode(to encoder: Encoder) throws {
-    var container = encoder.singleValueContainer(); try container.encode(rawValue)
-  }
-}
-extension V2Completion: Codable {
-  init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
-  func encode(to encoder: Encoder) throws {
-    var container = encoder.singleValueContainer(); try container.encode(rawValue)
-  }
-}
 extension V2CorrectionMethod: Codable {
   init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
   func encode(to encoder: Encoder) throws {
@@ -330,18 +191,4 @@ enum V2ReflectionText {
   static let causes = ["知识概念", "方法选择", "推理步骤", "计算", "审题遗漏", "表达规范", "时间注意力状态"]
   /// 把握程度 0–3 的展示文案（下标即 masteryFeeling 值）。
   static let masteryFeelings = ["仍不会", "看提示可能会", "现在重做应该会", "隔几天也有把握"]
-}
-
-/// performedOn / nextConfirmOn 这类"只有日期"的字段保持 YYYY-MM-DD 文本；
-/// 需要按本地日历日从 Date 生成该文本时用这里。
-enum V2CalendarDay {
-  static func string(from date: Date, timeZone: TimeZone = .current) -> String {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
-    let components = calendar.dateComponents([.year, .month, .day], from: date)
-    guard let year = components.year, let month = components.month, let day = components.day else {
-      return ""
-    }
-    return String(format: "%04d-%02d-%02d", year, month, day)
-  }
 }

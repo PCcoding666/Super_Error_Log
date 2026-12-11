@@ -3,9 +3,10 @@ import Darwin
 import UIKit
 
 // Test-only HTTP server. Binds loopback on an OS-assigned port. Never forwards to a model.
-// T6f：云端语义（`-cloud-loopback` 注入路径）+ 完整 /v2 闭环（docs/mobile-v2-api.md 的形状）。
-// 内部维护一小份状态：上传任务（识别进度两段式）、登记照片、题目、练习、打印准备（轮询两次就绪）、
-// 追问轮次、识别结果版本号、回传与回报。裁图与打印图片返回一张合成 JPEG。
+// 云端语义（`-cloud-loopback` 注入路径）+ 保留功能的 /v2 闭环（docs/mobile-v2-api.md 的形状）。
+// 内部维护一小份状态：上传任务（识别进度两段式）、登记照片、题目、追问轮次、识别结果版本号。
+// 练习（推荐/选题/打印/回传/回报）与 /v2/settings 已整体下线，合成服务器不再提供这些接口。
+// 裁图返回一张合成 JPEG。
 final class SyntheticRecognitionServer: @unchecked Sendable {
   static let cloudServiceId = "3f7b69dc-9d37-4aaa-b965-bb61243445a0"
   static let cloudDeviceId = "8b411cca-f903-4d8c-a5d0-41435e2a66bb"
@@ -61,25 +62,6 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
     var reflection: [String: Any]?
   }
 
-  private struct ReturnRecord {
-    let completion: String
-    let correct: Bool?
-    let toStatus: String
-    let reason: String
-  }
-
-  private struct PacketState {
-    let id: String
-    /// 建包时的 ISO 周（与真实服务器一样，建包那一刻的周）。
-    let week: String
-    var itemIds: [String]
-    let practiceSlot: String
-    let createdAt: String
-    var generatedAt: String?
-    var printPolls = 0
-    var returned: [String: ReturnRecord] = [:]
-  }
-
   private struct ProposalState {
     let id: String
     let itemId: String
@@ -96,13 +78,8 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
   private var redeems = 0
   private var jobs: [JobState] = []
   private var items: [ItemState] = []
-  private var packets: [PacketState] = []
   private var proposals: [ProposalState] = []
   private var proposalCounter = 0
-  private var practiceSlotSetting = "本周内"
-  /// 学生端重做第 1 期：周视图的 ISO 周（默认与原合成数据一致）；测试可改成「下一周」来走周末 B。
-  private var currentWeek = "2026-W40"
-  private var paperLocationSetting = "varies"
   private let image: Data
   let cloudHealth: CloudHealth
   /// S2：为 true 时上传的照片走「无批改痕迹」情形（3 道全部 unselected）。
@@ -358,48 +335,10 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
     }
     // /v2/week
     if method == "GET", path == "/v2/week" { weekView(descriptor); return }
-    // /v2/settings
-    if path == "/v2/settings" {
-      if method == "GET" {
-        respondJSON(descriptor, ["practiceSlot": lock.withLock { practiceSlotSetting },
-          "paperLocation": lock.withLock { paperLocationSetting }])
-        return
-      }
-      if method == "PUT", let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-        let slot = json["practiceSlot"] as? String, let location = json["paperLocation"] as? String {
-        lock.withLock { practiceSlotSetting = slot; paperLocationSetting = location }
-        respondJSON(descriptor, ["practiceSlot": slot, "paperLocation": location])
-        return
-      }
-      respondError(descriptor, status: 400, code: "invalid_request", message: "请求正文不合法。")
-      return
-    }
-    // /v2/practice/recommend
-    if method == "GET", path == "/v2/practice/recommend" { recommend(descriptor); return }
-    // /v2/practice（建练习 / 列表）
-    if path == "/v2/practice" {
-      if method == "POST" { createPractice(descriptor, body: body); return }
-      if method == "GET" { practiceList(descriptor); return }
-    }
     // /v2/corrections/report（合成：固定空报告）
     if method == "GET", path == "/v2/corrections/report" {
       respondJSON(descriptor, ["weeks": [[String: Any]]()])
       return
-    }
-    // /v2/practice/:id[/...]
-    if segments.count >= 3, segments[1] == "practice" {
-      let id = segments[2]
-      if segments.count == 3, method == "GET" { practiceDetail(descriptor, id: id); return }
-      if segments.count == 4, segments[3] == "print" {
-        if method == "POST" { requestPrint(descriptor, id: id); return }
-        if method == "GET" { printStatus(descriptor, id: id); return }
-      }
-      if segments.count == 6, segments[3] == "print", segments[4] == "media", method == "GET" {
-        respond(descriptor, data: image, mime: "image/jpeg")
-        return
-      }
-      if segments.count == 4, segments[3] == "return", method == "POST" { returnResults(descriptor, id: id, body: body); return }
-      if segments.count == 4, segments[3] == "summary", method == "GET" { practiceSummary(descriptor, id: id); return }
     }
     // /v2/items/:id[/...]
     if segments.count >= 3, segments[1] == "items" {
@@ -424,55 +363,6 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
       if segments.count == 4, segments[3] == "reflection", method == "GET" { reflectionDetail(descriptor, id: id); return }
     }
     respondError(descriptor, status: 404, code: "not_found", message: "接口不存在。")
-  }
-
-  // MARK: - 学生端重做第 1 期：一周里不同日子的合成场景
-
-  private static func stamp(_ date: Date) -> String {
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.string(from: date)
-  }
-
-  /// 与真实服务器 review_packet.status 同一套：scheduled → generated → returned（每道都录了）。
-  private static func packetStatus(_ packet: PacketState) -> String {
-    if packet.generatedAt == nil { return "scheduled" }
-    return packet.returned.count >= packet.itemIds.count ? "returned" : "generated"
-  }
-
-  /// 周视图现在是哪一周（建包时也记这一周）。
-  func setCurrentWeek(_ week: String) { lock.withLock { currentWeek = week } }
-
-  /// 预置一份「daysAgo 天前已生成练习纸、还没录」的合成练习（题目内容全是编的），返回练习 ID。
-  /// 这些题不属于任何本周照片，所以不出现在本周错题里，只在练习里。
-  @discardableResult
-  func seedPrintedPractice(daysAgo: Int, week: String, itemCount: Int = 3, slot: String = "周三晚自习") -> String {
-    lock.withLock {
-      let seeds = [
-        ("M-91", "数学", ["一元二次方程"], "解方程：x² − 5x + 6 = 0。"),
-        ("M-92", "数学", ["二次函数"], "求 y = x² − 4x + 3 的顶点坐标。"),
-        ("P-93", "物理", ["欧姆定律"], "电阻 6 Ω 两端电压 3 V，求电流。"),
-        ("M-94", "数学", ["相似三角形"], "两个相似三角形的相似比是 2:3，求面积比。"),
-      ]
-      let packetIndex = packets.count + 1
-      var itemIds: [String] = []
-      for offset in 0..<min(itemCount, seeds.count) {
-        let seed = seeds[offset]
-        let id = String(format: "itm_9%011x%02x%02x", packetIndex, 0, offset)
-        var item = ItemState(id: id, shortId: seed.0, subject: seed.1, knowledgeTags: seed.2,
-          questionText: seed.3, jobId: "seed-job-\(packetIndex)")
-        item.status = "packet_generated"
-        item.reflected = true
-        items.append(item)
-        itemIds.append(id)
-      }
-      let generated = Date().addingTimeInterval(-Double(daysAgo) * 86_400)
-      var packet = PacketState(id: String(format: "pkt_%016x", packetIndex), week: week, itemIds: itemIds,
-        practiceSlot: slot, createdAt: Self.stamp(generated.addingTimeInterval(-600)))
-      packet.generatedAt = Self.stamp(generated)
-      packets.append(packet)
-      return packet.id
-    }
   }
 
   // MARK: - /v2 登记与周视图（§3.1–§3.5）
@@ -525,7 +415,7 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
         item.status != "archived_not_worth_review"
           && jobs.first(where: { $0.id == item.jobId })?.terminal == true
       }
-      return ["week": currentWeek, "photos": photos, "items": visible.map(cardJSON), "backlog": [[String: Any]]()]
+      return ["week": "2026-W40", "photos": photos, "items": visible.map(cardJSON), "backlog": [[String: Any]]()]
     }
     respondJSON(descriptor, json)
   }
@@ -555,302 +445,6 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
       return
     }
     respondJSON(descriptor, ["id": id, "status": result])
-  }
-
-  // MARK: - /v2 推荐与练习（§3.8–§3.11）
-
-  private func recommend(_ descriptor: Int32) {
-    let json: [String: Any] = lock.withLock {
-      let openPacketItemIds = Set(packets.filter { $0.returned.count < $0.itemIds.count }.flatMap(\.itemIds))
-      let candidates = items.filter {
-        ["ready_for_reflection", "eligible_for_review", "needs_recheck"].contains($0.status)
-          && !openPacketItemIds.contains($0.id)
-      }
-      let recommended: [[String: Any]] = candidates.map { item in
-        var card = cardJSON(item)
-        card["reason"] = "本周新错题"
-        card["tier"] = 4
-        card["reflected"] = item.reflected
-        return card
-      }
-      var notes: [String] = []
-      if recommended.count < 5, !recommended.isEmpty {
-        notes.append("本周可安排题目仅 \(recommended.count) 道，不足 5 道，已全部纳入")
-      }
-      return [
-        "recommended": recommended,
-        "others": [[String: Any]](),
-        "notes": notes,
-        "limits": ["min": 5, "max": 8],
-      ]
-    }
-    respondJSON(descriptor, json)
-  }
-
-  private func createPractice(_ descriptor: Int32, body: Data) {
-    guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-      let itemIds = json["itemIds"] as? [String], !itemIds.isEmpty else {
-      respondError(descriptor, status: 400, code: "invalid_request", message: "itemIds 必须是非空的题目 ID 数组。")
-      return
-    }
-    let slot = (json["practiceSlot"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-    let detail: [String: Any]? = lock.withLock {
-      let packet = PacketState(
-        id: String(format: "pkt_%016x", packets.count + 1),
-        week: currentWeek,
-        itemIds: itemIds,
-        practiceSlot: slot ?? practiceSlotSetting,
-        createdAt: "2026-09-30T08:20:00.000Z")
-      packets.append(packet)
-      for id in itemIds {
-        if let index = items.firstIndex(where: { $0.id == id }) { items[index].status = "scheduled" }
-      }
-      return packetDetailJSON(packet)
-    }
-    guard let detail else { return }
-    respondJSON(descriptor, detail)
-  }
-
-  private func practiceList(_ descriptor: Int32) {
-    let json: [String: Any] = lock.withLock {
-      ["packets": packets.reversed().map { packet in
-        [
-          "id": packet.id,
-          "week": packet.week,
-          "status": Self.packetStatus(packet),
-          "practiceSlot": packet.practiceSlot,
-          "createdAt": packet.createdAt,
-          "generatedAt": packet.generatedAt ?? NSNull(),
-          "itemCount": packet.itemIds.count,
-        ] as [String: Any]
-      }]
-    }
-    respondJSON(descriptor, json)
-  }
-
-  private func practiceDetail(_ descriptor: Int32, id: String) {
-    let json: [String: Any]? = lock.withLock {
-      guard let packet = packets.first(where: { $0.id == id }) else { return nil }
-      return packetDetailJSON(packet)
-    }
-    guard let json else {
-      respondError(descriptor, status: 404, code: "not_found", message: "练习不存在。")
-      return
-    }
-    respondJSON(descriptor, json)
-  }
-
-  /// 调用方须已持有锁。
-  private func packetDetailJSON(_ packet: PacketState) -> [String: Any] {
-    let practiceItems: [[String: Any]] = packet.itemIds.enumerated().compactMap { position, id in
-      guard let item = items.first(where: { $0.id == id }) else { return nil }
-      var card = cardJSON(item)
-      card["status"] = item.status
-      card["reason"] = "本周新错题"
-      card["tier"] = 4
-      card["reflected"] = item.reflected
-      card["position"] = position
-      return card
-    }
-    return [
-      "id": packet.id,
-      "week": packet.week,
-      "status": Self.packetStatus(packet),
-      "practiceSlot": packet.practiceSlot,
-      "createdAt": packet.createdAt,
-      "generatedAt": packet.generatedAt ?? NSNull(),
-      "items": practiceItems,
-    ]
-  }
-
-  // MARK: - /v2 打印（§3.12–§3.14）：轮询两次后就绪
-
-  private func requestPrint(_ descriptor: Int32, id: String) {
-    let found: Bool = lock.withLock {
-      guard let index = packets.firstIndex(where: { $0.id == id }) else { return false }
-      if packets[index].generatedAt != nil { return true }
-      packets[index].printPolls = 0
-      return true
-    }
-    guard found else {
-      respondError(descriptor, status: 404, code: "not_found", message: "练习不存在。")
-      return
-    }
-    let ready = lock.withLock { packets.first { $0.id == id }?.generatedAt != nil }
-    if ready { printStatus(descriptor, id: id) } else {
-      respond(descriptor, data: Data(#"{"status":"preparing"}"#.utf8), status: 202)
-    }
-  }
-
-  private func printStatus(_ descriptor: Int32, id: String) {
-    let json: [String: Any]? = lock.withLock {
-      guard let index = packets.firstIndex(where: { $0.id == id }) else { return nil }
-      if packets[index].generatedAt != nil {
-        return ["status": "ready", "snapshot": snapshotJSON(packets[index])]
-      }
-      packets[index].printPolls += 1
-      let polls = packets[index].printPolls
-      if polls >= 2 {
-        // 第 1 期：练习纸生成时间用「现在」，首页的「距生成几天」才对得上（原来写死 2026-09-30）。
-        packets[index].generatedAt = Self.stamp(Date())
-        return ["status": "ready", "snapshot": snapshotJSON(packets[index])]
-      }
-      return ["status": "preparing", "progress": ["done": polls, "total": packets[index].itemIds.count]]
-    }
-    guard let json else {
-      respondError(descriptor, status: 404, code: "not_found", message: "练习不存在。")
-      return
-    }
-    respondJSON(descriptor, json)
-  }
-
-  /// 调用方须已持有锁。
-  private func snapshotJSON(_ packet: PacketState) -> [String: Any] {
-    let packetItems = packet.itemIds.enumerated().compactMap { position, id -> [String: Any]? in
-      guard let item = items.first(where: { $0.id == id }) else { return nil }
-      return [
-        "itemId": item.id,
-        "shortId": item.shortId,
-        "position": position,
-        "subject": item.subject,
-        "knowledgeTags": item.knowledgeTags,
-        "mode": "text",
-        "stemText": item.questionText,
-        "cropMedia": NSNull(),
-        "diagramMedia": [String](),
-        "keyStepPrompt": "这题的关键一步是：",
-        "checkboxes": ["独立做出", "看了一级提示", "看了二级提示", "没做出来"],
-        "needsGlance": false,
-        "glanceReason": NSNull(),
-      ]
-    }
-    let coverItems = packet.itemIds.compactMap { id -> [String: Any]? in
-      guard let item = items.first(where: { $0.id == id }) else { return nil }
-      return ["shortId": item.shortId, "sourceLabel": "原题"]
-    }
-    let answers = packet.itemIds.compactMap { id -> [String: Any]? in
-      guard let item = items.first(where: { $0.id == id }) else { return nil }
-      return [
-        "shortId": item.shortId,
-        "hint1": "一级提示：先移项",
-        "hint2": "二级提示：两边同时减 y",
-        "answer": ["text": "x = 1 - y", "source": "ai", "label": "AI 参考，未经老师核验"],
-        "fallbackNote": "对照原卷第 \(item.shortId.dropFirst(2)) 题（原卷不在手边就回家再对）",
-      ]
-    }
-    return [
-      "packetId": packet.id,
-      "week": packet.week,
-      "preparedAt": packet.generatedAt ?? Self.stamp(Date()),
-      "cover": [
-        "title": "本周练习",
-        "practiceSlot": packet.practiceSlot,
-        "rules": ["不看答案，独立做", "卡住先看一级提示，再看二级", "做完打勾，写上做题日期"],
-        "itemList": coverItems,
-      ],
-      "items": packetItems,
-      "answerSheet": answers,
-    ]
-  }
-
-  // MARK: - /v2 回传与回报（§3.15–§3.16）
-
-  private func returnResults(_ descriptor: Int32, id: String, body: Data) {
-    guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-      let results = json["results"] as? [[String: Any]], !results.isEmpty else {
-      respondError(descriptor, status: 400, code: "invalid_request", message: "results 必须是 1–8 条的数组。")
-      return
-    }
-    let response: [[String: Any]]? = lock.withLock {
-      guard let packetIndex = packets.firstIndex(where: { $0.id == id }) else { return nil }
-      return results.map { entry in
-        let itemId = entry["itemId"] as? String ?? ""
-        let completion = entry["completion"] as? String ?? ""
-        let correct = entry["correct"] as? Bool
-        guard packets[packetIndex].itemIds.contains(itemId),
-          let itemIndex = items.firstIndex(where: { $0.id == itemId }) else {
-          return ["itemId": itemId, "ok": false, "error": "该题不在此复习包中"]
-        }
-        if packets[packetIndex].generatedAt == nil {
-          return ["itemId": itemId, "ok": false, "error": "复习包尚未生成 PDF，不能回传"]
-        }
-        if packets[packetIndex].returned[itemId] != nil {
-          return ["itemId": itemId, "ok": false, "error": "该题在此复习包中已回传，确认轮请等下个复习包"]
-        }
-        let record: ReturnRecord
-        switch (completion, correct) {
-        case ("independent", true):
-          record = ReturnRecord(completion: completion, correct: correct, toStatus: "attempted",
-            reason: "记下：当天独立做对，隔几天再独立做对才算掌握")
-        case ("independent", false):
-          record = ReturnRecord(completion: completion, correct: correct, toStatus: "needs_recheck",
-            reason: "记下：做错了，还要再练")
-        case ("hint1", _), ("hint2", _):
-          record = ReturnRecord(completion: completion, correct: correct, toStatus: "needs_recheck",
-            reason: "记下：看了提示，还要再练")
-        case ("not_solved", _):
-          record = ReturnRecord(completion: completion, correct: correct, toStatus: "needs_recheck",
-            reason: "记下：没做出来，还要再练")
-        default:
-          record = ReturnRecord(completion: completion, correct: correct, toStatus: "needs_recheck",
-            reason: "记下：没做，还要再练")
-        }
-        packets[packetIndex].returned[itemId] = record
-        items[itemIndex].status = record.toStatus
-        return ["itemId": itemId, "ok": true, "toStatus": record.toStatus, "reason": record.reason]
-      }
-    }
-    guard let response else {
-      respondError(descriptor, status: 404, code: "not_found", message: "练习不存在。")
-      return
-    }
-    respondJSON(descriptor, ["results": response])
-  }
-
-  private func practiceSummary(_ descriptor: Int32, id: String) {
-    let json: [String: Any]? = lock.withLock {
-      guard let packet = packets.first(where: { $0.id == id }) else { return nil }
-      let returned = packet.returned
-      let independentCorrect = returned.values.filter { $0.completion == "independent" && $0.correct == true }.count
-      let againItems: [[String: Any]] = packet.itemIds.compactMap { itemId in
-        guard let record = returned[itemId], record.toStatus == "needs_recheck",
-          let item = items.first(where: { $0.id == itemId }) else { return nil }
-        var card = cardJSON(item)
-        card["reason"] = againReason(record)
-        return card
-      }
-      let pendingItems: [[String: Any]] = packet.itemIds.compactMap { itemId in
-        guard let record = returned[itemId], record.toStatus == "attempted",
-          let item = items.first(where: { $0.id == itemId }) else { return nil }
-        var card = cardJSON(item)
-        card["reason"] = "当天做对，隔几天再独立做对才算掌握"
-        return card
-      }
-      return [
-        "answered": returned.count,
-        "total": packet.itemIds.count,
-        "independentCorrect": independentCorrect,
-        "masteredNow": [[String: Any]](),
-        "again": againItems,
-        "pending": pendingItems,
-        "calibration": ["confidentTotal": 0, "missedCount": 0, "text": NSNull(), "items": [[String: Any]]()],
-        "nextConfirmOn": NSNull(),
-      ]
-    }
-    guard let json else {
-      respondError(descriptor, status: 404, code: "not_found", message: "练习不存在。")
-      return
-    }
-    respondJSON(descriptor, json)
-  }
-
-  private func againReason(_ record: ReturnRecord) -> String {
-    switch record.completion {
-    case "not_solved": "没做出来"
-    case "not_done": "没做"
-    case "hint1", "hint2": "看了提示"
-    default: "做错"
-    }
   }
 
   // MARK: - /v2 追问与复盘（§3.17–§3.20）：固定合成内容

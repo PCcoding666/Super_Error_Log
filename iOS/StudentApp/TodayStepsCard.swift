@@ -1,23 +1,19 @@
 import SwiftUI
 
-// 学生端重做第 1 期（设计稿 §4.1、§4.9、§3.4）：主页顶部的「今天」卡。
-// 周末 A / 周末 B 是步骤清单（做完打勾、当前一步描边写「现在做这个」、每步大约几分钟）；
-// 「做完了」「周中」是两种首页状态（§4.9）；没连上时说清楚这一步要谁帮。
-// 主页其余部分（连接、拍照、照片进度、本周错题、本周练习）第 1 期原样留在这张卡下面。
+// 主页顶部的「今天」卡：本周清单（做完打勾、当前一步描边写「现在做这个」、每步大约几分钟）；
+// 没连上时说清楚这一步要谁帮。练习已整体下线，清单只剩拍卷子与勾错题。
+// 主页其余部分（连接、拍照、照片进度、本周错题）原样留在这张卡下面。
 
 /// 把今天已有的状态交给 WeekPlan（只读，不新增任何持久化字段）。
 @MainActor
 enum TodayPlan {
-  static func input(store: StudyStore, loopStore: LoopStore, skipped: Set<WeekPlan.StepKind>,
-    now: Date = Date()) -> WeekPlan.Input {
+  static func input(store: StudyStore, loopStore: LoopStore, skipped: Set<WeekPlan.StepKind>) -> WeekPlan.Input {
     WeekPlan.Input(connection: connection(store: store, loopStore: loopStore),
       weekKey: loopStore.week?.week,
       weekPhotoJobIDs: loopStore.week?.photos.map(\.jobId) ?? [],
       weekItemCount: loopStore.week?.items.count ?? 0,
       localPhotos: localPhotos(store: store, weekJobIDs: Set(loopStore.week?.photos.map(\.jobId) ?? [])),
-      practices: practices(loopStore),
-      preparingPrintID: preparingPrintID(loopStore),
-      skipped: skipped, today: now, calendar: .current)
+      skipped: skipped)
   }
 
   static func plan(store: StudyStore, loopStore: LoopStore, skipped: Set<WeekPlan.StepKind>) -> WeekPlan.Result {
@@ -60,27 +56,13 @@ enum TodayPlan {
     return photos
   }
 
-  /// 练习（新的在前）：列表 + 当前详情 + 按练习分开的回报（LoopStore.summaries，只在内存里）。
-  private static func practices(_ loopStore: LoopStore) -> [WeekPlan.Practice] {
-    WeekPlan.practices(list: loopStore.practices, current: loopStore.currentPractice, summaries: loopStore.summaries)
-  }
-
-  private static func preparingPrintID(_ loopStore: LoopStore) -> String? {
-    if case .preparing = loopStore.printPhase { return loopStore.currentPractice?.id }
-    return nil
-  }
 }
 
 struct TodayStepsCard: View {
   let result: WeekPlan.Result
-  /// 做题时间（练习纸上的 practiceSlot；没有时用设置里的）。
-  let practiceSlot: String?
   /// 没联网时那一行（「没联网，显示的是 14:20 保存的内容」）；nil = 联网正常。
   let offlineNote: String?
   let perform: (NextStepAction) -> Void
-
-  /// 与练习纸封面三条规则同一说法（printService.ts 55 行）。
-  private static let paperRules = "做的时候：不看答案，独立做；卡住先看一级提示，再看二级；做完打勾，写上做题日期。"
 
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
@@ -106,11 +88,7 @@ struct TodayStepsCard: View {
       Text(offlineNote == nil ? "正在读取…" : "连上以后再看今天要做什么")
         .font(.subheadline).foregroundStyle(Palette.muted)
         .accessibilityIdentifier("today-loading")
-    case .done:
-      doneContent
-    case .midweek:
-      midweekContent
-    case .weekendA, .weekendB:
+    case .checklist:
       checklist
     }
   }
@@ -135,45 +113,7 @@ struct TodayStepsCard: View {
     .accessibilityIdentifier("today-connect")
   }
 
-  // MARK: - 做完了 / 周中（§4.9）
-
-  private var doneContent: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Label {
-        Text("这周的事做完了").font(.headline).foregroundStyle(Palette.ink)
-      } icon: {
-        Image(systemName: "checkmark.circle.fill").foregroundStyle(CardTone.green.color)
-      }
-      .accessibilityIdentifier("today-done-title")
-      Text("把练习纸带回学校，\(practiceSlot ?? "过几天")在纸上做。")
-        .font(.subheadline).foregroundStyle(Palette.ink)
-      Text(Self.paperRules).font(.subheadline).foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
-      Text("下个周末打开 App，录一下做的结果。").font(.subheadline).foregroundStyle(Palette.muted)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("today-done")
-  }
-
-  private var midweekContent: some View {
-    VStack(alignment: .leading, spacing: 8) {
-      Text("现在是在纸上做练习的时候").font(.headline).foregroundStyle(Palette.ink)
-        .accessibilityIdentifier("today-midweek-title")
-      if let practice = result.practice {
-        Text(["练习纸：\(practice.itemCount) 道", practiceSlot].compactMap { $0 }.joined(separator: " · "))
-          .font(.subheadline).foregroundStyle(Palette.ink)
-      }
-      Text(Self.paperRules).font(.subheadline).foregroundStyle(Palette.ink)
-        .fixedSize(horizontal: false, vertical: true)
-      Text("没做完也没关系，周末回来再录。当天做对不算真会，隔几天再做对才算，所以别急着对答案。")
-        .font(.subheadline).foregroundStyle(Palette.muted)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-    .accessibilityElement(children: .contain)
-    .accessibilityIdentifier("today-midweek")
-  }
-
-  // MARK: - 步骤清单（§4.1）
+  // MARK: - 步骤清单
 
   private var checklist: some View {
     VStack(alignment: .leading, spacing: 8) {

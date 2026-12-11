@@ -27,17 +27,9 @@ struct StudentRootView: View {
       cacheDirectory: store.persistence.directory.appendingPathComponent("Loop", isDirectory: true)))
   }
 
-  /// 本周数据 + 练习列表与当前练习的回报。第 1 期：「今天」卡要靠练习判断是周末、周中还是做完了，
-  /// 不能只等主页底部的练习区出现时才取（第一次配对时那会儿还没有客户端，会一直取不到）。
+  /// 本周数据。练习已整体下线：启动与回前台只取周视图，不再取练习列表 / 回报。
   private func refreshLoop() async {
     await loopStore.refreshWeek()
-    guard store.pairing != nil else { return }
-    await loopStore.loadPractices()
-    if let id = loopStore.currentPractice?.id { await loopStore.loadSummary(practiceID: id) }
-    // 「今天」卡还要知道前几份已生成练习纸的录没录完（周末 B 建了新练习后，上一份就不是当前那份了）。
-    // 只放进内存里的回报表，不改当前显示的回报。
-    let printed = loopStore.practices.filter { $0.generatedAt != nil && $0.id != loopStore.currentPractice?.id }
-    for practice in printed.prefix(2) { await loopStore.refreshSummary(practiceID: practice.id) }
   }
 
   var body: some View {
