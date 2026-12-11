@@ -158,5 +158,29 @@
     showFab="{{!selecting}}"
     inlineButton="{{false}}"
   />
+
+  <!-- 可滚动筛选项弹层（支持任意数量学科 / 学段 / 章节 / 知识点） -->
+  <view wx:if="{{pickerOpen}}" class="picker-mask" bindtap="onClosePicker">
+    <view class="picker-sheet" catchtap="noop">
+      <view class="picker-head">
+        <text class="picker-title">{{pickerTitle}}</text>
+        <text class="picker-close" bindtap="onClosePicker">关闭</text>
+      </view>
+      <scroll-view scroll-y class="picker-list">
+        <view
+          wx:for="{{pickerOptions}}"
+          wx:key="label"
+          class="row-item picker-row"
+          hover-class="row-hover"
+          data-val="{{item.value}}"
+          bindtap="onSelectPickerOption"
+        >
+          <text class="{{item.active ? 'picker-active-text' : ''}}">{{item.label}}</text>
+          <text wx:if="{{item.active}}" class="picker-check">✓</text>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+
   <privacy-popup />
 </view>

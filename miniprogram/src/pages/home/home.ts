@@ -41,6 +41,10 @@ Page({
     undoIds: [] as string[],
     undoMessage: '',
     trayOpen: false,
+    pickerOpen: false,
+    pickerTitle: '',
+    pickerKind: '' as '' | 'subject' | 'grade' | 'chapter' | 'tag',
+    pickerOptions: [] as Array<{ value: string; label: string; active: boolean }>,
   },
 
   onLoad(options: Record<string, string | undefined>) {
@@ -177,19 +181,59 @@ Page({
     wx.navigateTo({ url: '/pages/intake/intake' });
   },
 
+  openOptionPicker(
+    kind: 'subject' | 'grade' | 'chapter' | 'tag',
+    title: string,
+    options: Array<{ value: string; label: string }>,
+    currentValue: string,
+  ) {
+    this.setData({
+      pickerOpen: true,
+      pickerKind: kind,
+      pickerTitle: title,
+      pickerOptions: options.map(opt => ({
+        ...opt,
+        active: opt.value === currentValue,
+      })),
+    });
+  },
+
+  onClosePicker() {
+    this.setData({ pickerOpen: false });
+  },
+
+  noop() {
+    /* stop tap propagation inside bottom sheet */
+  },
+
+  onSelectPickerOption(e: WechatMiniprogram.TouchEvent) {
+    const val = String(e.currentTarget.dataset.val ?? '');
+    const kind = this.data.pickerKind;
+    this.setData({ pickerOpen: false });
+    if (kind === 'subject') {
+      if (val) {
+        this.setData({ searchOpen: false, searchInput: '' });
+        this.patchQuery({ subject: val, grade: '', chapter: '', tag: '', q: '' });
+      }
+    } else if (kind === 'grade') {
+      this.patchQuery({ grade: val, chapter: '', tag: '' });
+    } else if (kind === 'chapter') {
+      this.patchQuery({ chapter: val });
+    } else if (kind === 'tag') {
+      this.patchQuery({ tag: val });
+    }
+  },
+
   onOpenSubjectSheet() {
     const subjects = this.data.data?.subjects ?? [];
     if (!subjects.length) return;
-    wx.showActionSheet({
-      itemList: subjects,
-      success: res => {
-        const subject = subjects[res.tapIndex];
-        if (subject) {
-          this.setData({ searchOpen: false, searchInput: '' });
-          this.patchQuery({ subject, grade: '', chapter: '', tag: '', q: '' });
-        }
-      },
-    });
+    const current = this.data.query.subject || this.data.data?.subject || '';
+    this.openOptionPicker(
+      'subject',
+      '切换学科',
+      subjects.map(s => ({ value: s, label: s })),
+      current,
+    );
   },
 
   onOpenFilterMenu() {
@@ -214,36 +258,36 @@ Page({
         } else if (res.tapIndex === 2) {
           const stages = d?.stages ?? [];
           if (!stages.length) return;
-          wx.showActionSheet({
-            itemList: stages,
-            success: r => {
-              const grade = stages[r.tapIndex];
-              if (grade) this.patchQuery({ grade, chapter: '', tag: '' });
-            },
-          });
+          this.openOptionPicker(
+            'grade',
+            '筛选学段',
+            [{ value: '', label: '全部学段' }, ...stages.map(s => ({ value: s, label: s }))],
+            this.data.query.grade,
+          );
         } else if (res.tapIndex === 3) {
-          const chapters = ['全部章节', ...(d?.chapters ?? [])];
-          wx.showActionSheet({
-            itemList: chapters.slice(0, 6),
-            success: r => {
-              const choice = chapters[r.tapIndex];
-              this.patchQuery({ chapter: choice === '全部章节' ? '' : (choice ?? '') });
-            },
-          });
+          const chapters = d?.chapters ?? [];
+          if (!chapters.length) {
+            wx.showToast({ title: '当前没有章节可筛选', icon: 'none' });
+            return;
+          }
+          this.openOptionPicker(
+            'chapter',
+            '筛选章节',
+            [{ value: '', label: '全部章节' }, ...chapters.map(c => ({ value: c, label: c }))],
+            this.data.query.chapter,
+          );
         } else if (res.tapIndex === 4) {
           const tags = d?.tags ?? [];
           if (!tags.length) {
             wx.showToast({ title: '当前没有知识点可筛选', icon: 'none' });
             return;
           }
-          const options = ['全部知识点', ...tags];
-          wx.showActionSheet({
-            itemList: options.slice(0, 6),
-            success: r => {
-              const choice = options[r.tapIndex];
-              this.patchQuery({ tag: choice === '全部知识点' ? '' : (choice ?? '') });
-            },
-          });
+          this.openOptionPicker(
+            'tag',
+            '筛选知识点',
+            [{ value: '', label: '全部知识点' }, ...tags.map(t => ({ value: t, label: t }))],
+            this.data.query.tag,
+          );
         }
       },
     });

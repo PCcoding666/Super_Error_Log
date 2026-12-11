@@ -253,7 +253,10 @@ export function latexToReadable(tex: string): string {
           const d = latexToReadable(den.value).trim();
           const wrapN = needsNumeratorGrouping(n) ? `(${n})` : n;
           const wrapD = isAtomicDenominator(d) ? d : `(${d})`;
-          out += `${wrapN}/${wrapD}`;
+          const flat = `${wrapN}/${wrapD}`;
+          const afterFrac = input.slice(den.next).trimStart();
+          const hasScript = afterFrac.startsWith('^') || afterFrac.startsWith('_');
+          out += hasScript ? `(${flat})` : flat;
           i = den.next;
           continue;
         }

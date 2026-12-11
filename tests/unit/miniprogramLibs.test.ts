@@ -42,6 +42,8 @@ describe('miniprogram 纯逻辑库', () => {
     expect(latexToReadable('\\frac{1}{(a+b)(c+d)}')).toBe('1/((a+b)(c+d))');
     expect(latexToReadable('\\frac{x}{a_1}')).toBe('x/a₁');
     expect(latexToReadable('\\frac{1}{\\sqrt{2}}')).toBe('1/√2');
+    expect(latexToReadable('\\frac{3}{2}^2')).toBe('(3/2)²');
+    expect(latexToReadable('\\left(\\frac{3}{2}\\right)^2')).toBe('(3/2)²');
     expect(latexToReadable('0.\\overline{3}')).toBe('0.3\u0305');
     expect(latexToReadable('\\vec{a} + \\overrightarrow{AB}')).toBe('a\u20d7 + \\overrightarrow{AB}');
     expect(latexToReadable('30^\\circ')).toBe('30°');

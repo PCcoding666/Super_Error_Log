@@ -150,14 +150,51 @@ Page({
   },
 
   async loadIntake(silent = false) {
+    const self = this as unknown as {
+      _lastData?: IntakeResponse;
+      _loadSeq?: number;
+    };
+    const seq = (self._loadSeq ?? 0) + 1;
+    self._loadSeq = seq;
+    const filterDate = this.data.filterDate;
+    const maxPage = filterDate ? Math.max(0, this.data.page) : 0;
     try {
-      const query: Record<string, string> = {};
-      if (this.data.filterDate) {
-        query.date = this.data.filterDate;
-        query.page = String(this.data.page);
+      let res: IntakeResponse;
+      if (!filterDate || maxPage === 0) {
+        const query: Record<string, string> = {};
+        if (filterDate) {
+          query.date = filterDate;
+          query.page = '0';
+        }
+        res = await api.intake(query);
+      } else {
+        const pages = await Promise.all(
+          Array.from({ length: maxPage + 1 }, (_, p) => api.intake({ date: filterDate, page: String(p) })),
+        );
+        const lastPage = pages[pages.length - 1]!;
+        const seenPhotoIds = new Set<string>();
+        const mergedPhotos = pages.flatMap(p => p.photos).filter(photo => {
+          if (seenPhotoIds.has(photo.id)) return false;
+          seenPhotoIds.add(photo.id);
+          return true;
+        });
+        const seenGroupIds = new Set<string>();
+        const mergedGroups = pages.flatMap(p => p.groups ?? []).filter(group => {
+          if (seenGroupIds.has(group.id)) return false;
+          seenGroupIds.add(group.id);
+          return true;
+        });
+        res = {
+          ...lastPage,
+          busy: pages.some(p => p.busy),
+          photos: mergedPhotos,
+          groups: mergedGroups,
+          page: maxPage,
+          hasMore: Boolean(lastPage.hasMore),
+        };
       }
-      const res = await api.intake(query);
-      (this as unknown as { _lastData?: IntakeResponse })._lastData = res;
+      if (self._loadSeq !== seq) return;
+      self._lastData = res;
       uploader.setMode(
         res.mode === 'materials' && res.draftNamespace
           ? { kind: 'materials', namespace: res.draftNamespace }
@@ -169,6 +206,7 @@ Page({
       const awaitingUpload = !this.data.filterDate && uploader.entries.some(e => e.state === 'succeeded' && !!e.photoId && !res.photos.some(p => p.id === e.photoId));
       this.syncPoll(res.busy || uploading || awaitingUpload);
     } catch (caught) {
+      if (self._loadSeq !== seq) return;
       if (caught instanceof RequestError && caught.code === 'stage_required') {
         this.stopPoll();
         this.setData({ stageRequired: true });
