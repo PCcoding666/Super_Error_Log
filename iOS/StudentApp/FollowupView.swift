@@ -40,8 +40,8 @@ struct FollowupView: View {
       // 状态机是 LoopStore 里共用的一份：只认这一道题的（评审修正：上一道留下的「说完了」不算这一道的）。
       guard isMine else { return }
       if case .waitingAnswer(let question, _) = new { lastQuestion = question }
-      if case .confirming(let summary, let cause, let attemptState) = new, !old.isSubmitting {
-        buildForm(summary: summary, cause: cause, attemptState: attemptState)
+      if case .confirming = new, !old.isSubmitting {
+        form = store.reflectionPreviousRecord.map(ReflectionForm.init(record:)) ?? ReflectionForm()
       }
       // 只有这一道在这一页上从「提交中」变成「说完了」才算说完。
       if case .done = new, old.isSubmitting { markDone() }
@@ -67,15 +67,6 @@ struct FollowupView: View {
       await store.startReflection(itemID: itemID)
     default:
       break
-    }
-  }
-
-  /// 进入确认页时建表单：有上次复盘记录用「上次的选择」，否则用 AI 建议；都没有则空表单。
-  private func buildForm(summary: String?, cause: String?, attemptState: String?) {
-    if let record = store.reflectionPreviousRecord {
-      form = ReflectionForm(record: record)
-    } else {
-      form = ReflectionForm(suggestionSummary: summary, suggestedCause: cause, suggestedAttemptState: attemptState)
     }
   }
 
@@ -189,11 +180,11 @@ struct FollowupView: View {
       Text("确认一下").font(.title3.weight(.semibold)).foregroundStyle(Palette.ink)
       summarySection
       choiceSection(title: "当时怎么了？", options: ReflectionForm.attemptStateOptions, labels: Self.attemptStateLabels,
-        selected: form.attemptState, mark: form.attemptStateMark, idPrefix: "reflect-state") {
+        selected: form.attemptState, previousChoice: form.usesPreviousAttemptState, idPrefix: "reflect-state") {
         form.selectAttemptState($0)
       }
       choiceSection(title: "主要错在哪？", options: ReflectionForm.causeOptions, labels: Self.causeLabels,
-        selected: form.cause, mark: form.causeMark, idPrefix: "reflect-cause") {
+        selected: form.cause, previousChoice: form.usesPreviousCause, idPrefix: "reflect-cause") {
         form.selectCause($0)
       }
       masterySection
@@ -217,9 +208,9 @@ struct FollowupView: View {
   private var summarySection: some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
-        Text(form.summaryMark == .aiSuggestion ? "一句话总结（AI 先写了，可以改）" : "一句话总结")
+        Text("一句话总结")
           .font(.headline).foregroundStyle(Palette.ink)
-        if let mark = form.summaryMark { markBadge(mark, isSummary: true) }
+        if form.usesPreviousSummary { previousChoiceBadge }
       }
       TextField("用一句话写下你错在哪", text: summaryBinding, axis: .vertical)
         .textFieldStyle(.roundedBorder)
@@ -236,11 +227,11 @@ struct FollowupView: View {
   }
 
   private func choiceSection(title: String, options: [String], labels: [String: String], selected: String?,
-    mark: ReflectionForm.Mark?, idPrefix: String, select: @escaping (String) -> Void) -> some View {
+    previousChoice: Bool, idPrefix: String, select: @escaping (String) -> Void) -> some View {
     VStack(alignment: .leading, spacing: 8) {
       HStack(spacing: 8) {
         Text(title).font(.headline).foregroundStyle(Palette.ink)
-        if let mark { markBadge(mark) }
+        if previousChoice { previousChoiceBadge }
       }
       ForEach(options, id: \.self) { option in
         // 显示大白话别名；选中与提交的仍是服务器原文（标识也按原文，不变）。
@@ -264,8 +255,8 @@ struct FollowupView: View {
     }
   }
 
-  private func markBadge(_ mark: ReflectionForm.Mark, isSummary: Bool = false) -> some View {
-    Text(mark == .aiSuggestion ? (isSummary ? "AI 写的" : "AI 猜的") : "你上次选的")
+  private var previousChoiceBadge: some View {
+    Text("上次提交的")
       .font(.caption2.weight(.medium)).foregroundStyle(Palette.teal)
       .padding(.horizontal, 6).padding(.vertical, 2)
       .background(Palette.teal.opacity(0.12), in: Capsule())

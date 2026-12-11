@@ -105,60 +105,105 @@ final class LoopJourneyTests: XCTestCase {
   // MARK: - J3 复盘（从题目详情进入）
 
   func testJ3ReflectFromItemDetail() throws {
+    continueAfterFailure = false
     let server = try SyntheticRecognitionServer()
     defer { server.stop() }
+    let stem = "合成题：解方程 x + 3 = 5。"
+    let itemID = server.seedRegisteredQuestion(stem)
     let app = launch(server)
-    try importAndConsent(app)
-
-    // 题目详情 → 说说这道为什么错 → AI 问你一句。
-    let card = app.buttons["item-card-\(Self.item1)"]
+    let card = app.buttons["item-card-\(itemID)"]
+    XCTAssertTrue(card.waitForExistence(timeout: 15),
+      "合成错题应显示在本周；本次服务已收到 \(server.requestCount) 个请求、\(server.redeemCount) 次配对")
     reveal(card, in: app)
     card.tap()
-    let reflectItem = app.buttons["reflect-\(Self.item1)"]
-    XCTAssertTrue(reflectItem.waitForExistence(timeout: 10), "题目详情出现复盘入口")
-    reflectItem.tap()
-    let question = app.staticTexts["followup-question"]
-    XCTAssertTrue(question.waitForExistence(timeout: 10), "追问问题应出现")
+    XCTAssertTrue(app.staticTexts[stem].waitForExistence(timeout: 10))
 
-    // 回答 → 确认页：AI 建议已预选（标「AI 猜的」）、把握没有预选、没选把握时提交不可用 → 选把握 → 提交。
-    answerAndSubmitReflection(app, answerText: "我当时直接把数搬过去了，没想到要变号", checkConfirmPage: true)
-
-    // 说完显示「记下了 ✓」，随后自动返回题目详情；该题的入口变成再看一次。
-    XCTAssertTrue(app.staticTexts["记下了 ✓"].waitForExistence(timeout: 15), "提交后显示记下了")
-    let reflectAgain = app.buttons["reflect-\(Self.item1)"]
-    XCTAssertTrue(reflectAgain.waitForExistence(timeout: 10), "说完自动返回题目详情")
-    XCTAssertEqual(reflectAgain.label, "再看一下为什么错", "说完后该题显示复盘回看入口")
-  }
-
-  /// 问答屏回答 → 确认页选把握 → 提交（AI 只建议，提交由他点）。
-  private func answerAndSubmitReflection(_ app: XCUIApplication, answerText: String, checkConfirmPage: Bool) {
+    let reflect = app.buttons["reflect-\(itemID)"]
+    reveal(reflect, in: app)
+    reflect.tap()
+    XCTAssertTrue(app.staticTexts["followup-question"].waitForExistence(timeout: 10))
     let answer = app.textViews["followup-answer"]
-    XCTAssertTrue(answer.waitForExistence(timeout: 10))
     answer.tap()
-    answer.typeText(answerText)
+    answer.typeText("I lost the sign.")
     dismissKeyboard(app)
     let send = app.buttons["followup-send"]
     reveal(send, in: app)
     send.tap()
 
+    let field = app.descendants(matching: .any).matching(identifier: "reflection-summary").firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout: 10))
+    let initialValue = field.value as? String ?? ""
+    XCTAssertTrue(initialValue.isEmpty || initialValue == field.placeholderValue, "新复盘的总结由学生填写")
+    let missing = app.staticTexts["reflection-missing"]
+    for label in ["当时怎么了", "错在哪", "有没有把握"] {
+      XCTAssertTrue(missing.label.contains(label), "新复盘应要求学生自己选择\(label)")
+    }
     let submit = app.buttons["reflection-submit"]
-    XCTAssertTrue(submit.waitForExistence(timeout: 10), "回答后进入确认页")
-    if checkConfirmPage {
-      XCTAssertTrue(app.staticTexts["AI 猜的"].firstMatch.waitForExistence(timeout: 5), "AI 建议预选并标注")
-      XCTAssertTrue(app.staticTexts["还差：有没有把握"].exists, "把握不预选，如实提示")
+    XCTAssertFalse(submit.isEnabled)
+    XCTAssertNil(server.savedReflection(for: itemID))
+
+    let note = "I will check the sign."
+    field.tap()
+    field.typeText(note)
+    dismissKeyboard(app)
+    let state = app.buttons["reflect-state-时间不足"]
+    let cause = app.buttons["reflect-cause-计算"]
+    let confidence = app.buttons["reflect-mastery-2"]
+    for choice in [state, cause, confidence] {
+      reveal(choice, in: app)
+      choice.tap()
     }
-    XCTAssertFalse(submit.isEnabled, "没选把握时提交按钮不可用")
-    let mastery = app.descendants(matching: .any)["reflect-mastery-2"]
-    reveal(mastery, in: app)
-    // 选择是幂等的（selectMasteryFeeling 直接赋值）；偶发点击落在布局过渡中未生效时重点。
-    for _ in 0..<3 {
-      mastery.tap()
-      if submit.isEnabled { break }
-      RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-    }
-    XCTAssertTrue(submit.isEnabled, "选了把握后可以提交")
     reveal(submit, in: app)
+    XCTAssertTrue(submit.isEnabled)
+    XCTAssertNil(server.savedReflection(for: itemID), "只有点击提交才能保存复盘")
     submit.tap()
+
+    waitUntil("学生填写的原话已保存") { server.savedReflection(for: itemID)?["summary"] as? String == note }
+    let saved = try XCTUnwrap(server.savedReflection(for: itemID))
+    XCTAssertEqual(saved["attemptState"] as? String, "时间不足")
+    XCTAssertEqual(saved["cause"] as? String, "计算")
+    XCTAssertEqual(saved["masteryFeeling"] as? Int, 2)
+    XCTAssertEqual(saved["adoptedAi"] as? Bool, false)
+    XCTAssertTrue(reflect.waitForExistence(timeout: 10), "提交后返回原题详情")
+    XCTAssertEqual(reflect.label, "再看一下为什么错")
+    reveal(reflect, in: app)
+    reflect.tap()
+    XCTAssertTrue(field.waitForExistence(timeout: 10))
+    XCTAssertEqual(field.value as? String, note, "再打开显示学生保存的总结")
+    XCTAssertTrue(state.isSelected)
+    XCTAssertTrue(cause.isSelected)
+    XCTAssertEqual(server.followupAskCount, 1, "重开已保存的复盘应直接显示上次记录")
+    XCTAssertFalse(server.requestedLegacyPractice)
+  }
+
+  func testHistoricalQuestionRemainsReadableFromNotebook() throws {
+    continueAfterFailure = false
+    let server = try SyntheticRecognitionServer()
+    defer { server.stop() }
+    let stem = "此前收录的合成题：求 x 的值。"
+    let note = "My original note about the sign."
+    let itemID = server.seedRegisteredQuestion(stem, previousWeek: true, status: "stably_mastered", savedSummary: note)
+    let app = launch(server)
+    let older = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "更早的错题")).firstMatch
+    XCTAssertTrue(older.waitForExistence(timeout: 15))
+    reveal(older, in: app)
+    older.tap()
+    let card = app.buttons["item-card-\(itemID)"]
+    XCTAssertTrue(card.waitForExistence(timeout: 10))
+    reveal(card, in: app)
+    card.tap()
+    XCTAssertTrue(app.staticTexts[stem].waitForExistence(timeout: 10), "旧练习里的错题仍可在错题本打开")
+    XCTAssertFalse(app.staticTexts["稳了"].exists)
+    let previous = app.buttons["reflect-\(itemID)"]
+    reveal(previous, in: app)
+    previous.tap()
+    let summary = app.descendants(matching: .any).matching(identifier: "reflection-summary").firstMatch
+    XCTAssertTrue(summary.waitForExistence(timeout: 10))
+    XCTAssertEqual(summary.value as? String, note)
+    XCTAssertTrue(app.buttons["reflect-state-时间不足"].isSelected)
+    XCTAssertTrue(app.buttons["reflect-cause-计算"].isSelected)
+    XCTAssertEqual(server.followupAskCount, 0, "看旧记录时无需发起新追问")
+    XCTAssertFalse(server.requestedLegacyPractice)
   }
 
   // MARK: - J5 离线与重启

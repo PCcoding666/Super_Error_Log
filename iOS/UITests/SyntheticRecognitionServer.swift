@@ -35,6 +35,7 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
     let id: String
     var polls = 0
     var registeredAt: String?
+    var previousWeek = false
     /// S2：无痕迹页（答题卡 + 网上阅卷情形）：找题后全部题 unselected，等学生勾。
     var unmarked = false
     /// 无痕迹页使用显式 revision（勾选后 polls 归零但版本只升不降）。
@@ -76,6 +77,8 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
   private var count = 0
   private var uploads = 0
   private var redeems = 0
+  private var requestedPractice = false
+  private var followupAsks = 0
   private var jobs: [JobState] = []
   private var items: [ItemState] = []
   private var proposals: [ProposalState] = []
@@ -87,6 +90,34 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
   var requestCount: Int { lock.withLock { count } }
   var uploadCount: Int { lock.withLock { uploads } }
   var redeemCount: Int { lock.withLock { redeems } }
+  var requestedLegacyPractice: Bool { lock.withLock { requestedPractice } }
+  var followupAskCount: Int { lock.withLock { followupAsks } }
+
+  /// A completed, registered photo and its original question, as found on an existing installation.
+  func seedRegisteredQuestion(_ text: String, previousWeek: Bool = false,
+    status: String = "ready_for_reflection", savedSummary: String? = nil) -> String {
+    lock.withLock {
+      let jobID = UUID().uuidString
+      let itemID = String(format: "itm_%016x", items.count + 1)
+      let stamp = previousWeek ? "2026-09-23T08:15:00.000Z" : "2026-09-30T08:15:00.000Z"
+      jobs.append(JobState(id: jobID, polls: 2, registeredAt: stamp, previousWeek: previousWeek))
+      var item = ItemState(id: itemID, shortId: "M-01", subject: "数学", knowledgeTags: ["方程"],
+        questionText: text, status: status, jobId: jobID)
+      if let savedSummary {
+        item.reflected = true
+        item.reflection = [
+          "id": "dia_0000000000000001", "attemptState": "时间不足", "cause": "计算", "masteryFeeling": 1,
+          "summary": savedSummary, "adoptedAi": false, "source": "v2", "createdAt": stamp, "status": status,
+        ]
+      }
+      items.append(item)
+      return itemID
+    }
+  }
+
+  func savedReflection(for itemID: String) -> [String: Any]? {
+    lock.withLock { items.first { $0.id == itemID }?.reflection }
+  }
 
   @MainActor init(cloudHealth: CloudHealth = .accepting, unmarkedPages: Bool = false) throws {
     self.cloudHealth = cloudHealth
@@ -163,6 +194,9 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
     let method = String(parts[0])
     let rawPath = String(parts[1])
     let path = String(rawPath.split(separator: "?", maxSplits: 1).first ?? "")
+    if path == "/v2/practice" || path.hasPrefix("/v2/practice/") {
+      lock.withLock { requestedPractice = true }
+    }
     let body = input.count > bodyStart ? Data(input[bodyStart...]) : Data()
 
     // 云端语义入口（DEBUG `-cloud-loopback` 注入路径）。
@@ -400,7 +434,7 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
   private func weekView(_ descriptor: Int32) {
     let json: [String: Any] = lock.withLock {
       let photos: [[String: Any]] = jobs.compactMap { job in
-        guard let registeredAt = job.registeredAt else { return nil }
+        guard !job.previousWeek, let registeredAt = job.registeredAt else { return nil }
         let itemCount = items.filter { $0.jobId == job.id }.count
         return [
           "jobId": job.id,
@@ -415,7 +449,10 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
         item.status != "archived_not_worth_review"
           && jobs.first(where: { $0.id == item.jobId })?.terminal == true
       }
-      return ["week": "2026-W40", "photos": photos, "items": visible.map(cardJSON), "backlog": [[String: Any]]()]
+      let olderJobs = Set(jobs.filter(\.previousWeek).map(\.id))
+      return ["week": "2026-W40", "photos": photos,
+        "items": visible.filter { !olderJobs.contains($0.jobId) }.map(cardJSON),
+        "backlog": visible.filter { olderJobs.contains($0.jobId) }.map(cardJSON)]
     }
     respondJSON(descriptor, json)
   }
@@ -451,13 +488,19 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
 
   private func askReflection(_ descriptor: Int32, id: String) {
     let json: [String: Any]? = lock.withLock {
+      followupAsks += 1
       guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+      if items[index].suggestion != nil { return ["__conflict__": true] }
       let question = items[index].pendingQuestion ?? "合成追问：这一步当时是怎么想的？"
       items[index].pendingQuestion = question
       return ["turn": 1, "question": question, "source": "ai"]
     }
     guard let json else {
       respondError(descriptor, status: 404, code: "not_found", message: "题目不存在或不属于手机上传。")
+      return
+    }
+    if json["__conflict__"] != nil {
+      respondError(descriptor, status: 409, code: "conflict", message: "追问已结束，请查看复盘。")
       return
     }
     respondJSON(descriptor, json)

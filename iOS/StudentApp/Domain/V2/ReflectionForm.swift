@@ -1,31 +1,16 @@
 import Foundation
 
-// 复盘确认表单（task-6p-brief §4，docs/mobile-v2-api.md §3.17–3.20、§4）。
-// AI 只建议不替学生提交：建议值预选并标"AI 建议"，学生改成别的值取消标记，改回恢复；
-// "现在的把握"永不预选；空归纳允许提交（服务器落最近一次 AI 归纳）。
+// 原题复盘只使用学生亲自输入或上次提交的内容。
 struct ReflectionForm: Equatable {
-
-  /// 预选值的来源标记。
-  enum Mark: Equatable {
-    case aiSuggestion
-    case previousChoice
-  }
-
   private(set) var summary: String = ""
   private(set) var attemptState: String?
   private(set) var cause: String?
-  /// 现在的把握（0–3），永不预选。
   private(set) var masteryFeeling: Int?
+  private var previous: V2ReflectionRecord?
 
-  private(set) var summaryMark: Mark?
-  private(set) var attemptStateMark: Mark?
-  private(set) var causeMark: Mark?
-
-  // 预选基准值：学生改走后取消标记、改回恢复标记都以此为准。
-  private let baseSummary: String?
-  private let baseAttemptState: String?
-  private let baseCause: String?
-  private let baseMark: Mark?
+  var usesPreviousSummary: Bool { previous?.summary == summary }
+  var usesPreviousAttemptState: Bool { attemptState != nil && attemptState == previous?.attemptState }
+  var usesPreviousCause: Bool { cause != nil && cause == previous?.cause }
 
   static let summaryLimit = 60
   static let answerLimit = 300
@@ -35,61 +20,24 @@ struct ReflectionForm: Equatable {
   static let causeOptions = V2ReflectionText.causes
   static let masteryOptions = V2ReflectionText.masteryFeelings
 
-  /// 空表单（归纳失败、无建议时用）。
-  init() {
-    baseSummary = nil
-    baseAttemptState = nil
-    baseCause = nil
-    baseMark = nil
-  }
+  init() {}
 
-  /// 由 AI 建议生成：非空建议预选并标"AI 建议"。
-  init(suggestionSummary: String?, suggestedCause: String?, suggestedAttemptState: String?) {
-    baseSummary = suggestionSummary
-    baseAttemptState = suggestedAttemptState
-    baseCause = suggestedCause
-    baseMark = .aiSuggestion
-    if let suggestionSummary { summary = suggestionSummary; summaryMark = .aiSuggestion }
-    if let suggestedAttemptState { attemptState = suggestedAttemptState; attemptStateMark = .aiSuggestion }
-    if let suggestedCause { cause = suggestedCause; causeMark = .aiSuggestion }
-  }
-
-  /// 由已有复盘记录（上次的选择）生成，标"上次的选择"。把握仍不预选。
   init(record: V2ReflectionRecord) {
-    baseSummary = record.summary
-    baseAttemptState = record.attemptState
-    baseCause = record.cause
-    baseMark = .previousChoice
-    if let summary0 = record.summary { summary = summary0; summaryMark = .previousChoice }
-    attemptState = record.attemptState; attemptStateMark = .previousChoice
-    cause = record.cause; causeMark = .previousChoice
+    previous = record
+    summary = record.summary ?? ""
+    attemptState = record.attemptState
+    cause = record.cause
   }
 
-  // MARK: - 编辑
+  mutating func editSummary(_ text: String) { summary = text }
 
-  mutating func editSummary(_ text: String) {
-    summary = text
-    summaryMark = ReflectionForm.mark(current: text, base: baseSummary, baseMark: baseMark)
-  }
+  mutating func selectAttemptState(_ value: String) { attemptState = value }
 
-  mutating func selectAttemptState(_ value: String) {
-    attemptState = value
-    attemptStateMark = ReflectionForm.mark(current: value, base: baseAttemptState, baseMark: baseMark)
-  }
-
-  mutating func selectCause(_ value: String) {
-    cause = value
-    causeMark = ReflectionForm.mark(current: value, base: baseCause, baseMark: baseMark)
-  }
+  mutating func selectCause(_ value: String) { cause = value }
 
   mutating func selectMasteryFeeling(_ value: Int) {
     guard (0...3).contains(value) else { return }
     masteryFeeling = value
-  }
-
-  private static func mark(current: String, base: String?, baseMark: Mark?) -> Mark? {
-    guard let base, let baseMark, current == base else { return nil }
-    return baseMark
   }
 
   // MARK: - 归纳字数（首尾空白不计）
@@ -122,15 +70,14 @@ struct ReflectionForm: Equatable {
     return hints
   }
 
-  /// 组装提交内容；不完整返回 nil。空归纳提交时缺省 summary。
+  /// 组装提交内容；不完整返回 nil。学生留空时也传空串，以免服务器采用旧建议。
   func submission() -> V2ReflectionSubmission? {
     guard canSubmit, let attemptState, let cause, let masteryFeeling else { return nil }
-    let trimmed = trimmedSummary
     return V2ReflectionSubmission(
       attemptState: attemptState,
       cause: cause,
       masteryFeeling: masteryFeeling,
-      summary: trimmed.isEmpty ? nil : trimmed)
+      summary: trimmedSummary)
   }
 
   // MARK: - 追问回答字数（1–300，首尾空白不计）

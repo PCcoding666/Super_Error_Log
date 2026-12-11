@@ -100,10 +100,19 @@ export function bridgeJob(jobId: string, mobileDataDir: string): void {
       { item_id: string; question_revision: number } | undefined;
     if (link) {
       if (question.revision <= link.question_revision || !bridgable(question)) continue;
-      const locked = db.prepare('SELECT 1 FROM error_diagnosis WHERE item_id = ? LIMIT 1').get(link.item_id)
-        ?? db.prepare('SELECT 1 FROM review_packet_item WHERE item_id = ? LIMIT 1').get(link.item_id);
-      if (locked) {
-        // 已有反思或已进练习包：不动证据，记一笔日志。
+      // 人工校对、已写的笔记及作答与这版原题关联。单纯入选过练习纸没有这个约束。
+      const studentWork = db.prepare(`SELECT 1 WHERE
+        EXISTS (SELECT 1 FROM evidence_record WHERE item_id = :item AND verified = 1)
+        OR EXISTS (SELECT 1 FROM correction WHERE item_id = :item)
+        OR EXISTS (SELECT 1 FROM error_diagnosis WHERE item_id = :item)
+        OR EXISTS (SELECT 1 FROM item_note WHERE item_id = :item AND trim(text) != '')
+        OR EXISTS (SELECT 1 FROM v2_reflection_turn WHERE item_id = :item AND answer IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM review_attempt WHERE item_id = :item)
+        OR EXISTS (SELECT 1 FROM practice_work WHERE item_id = :item)
+        OR EXISTS (SELECT 1 FROM item_answer_photo WHERE item_id = :item)
+        OR EXISTS (SELECT 1 FROM audit_event WHERE entity_type = 'item' AND entity_id = :item
+          AND name IN ('evidence_corrected', 'evidence_crop_human_resolution'))`).get({ item: link.item_id });
+      if (studentWork) {
         audit('bridge_item_update_skipped', 'item', link.item_id);
         continue;
       }
@@ -133,8 +142,13 @@ export function bridgeJob(jobId: string, mobileDataDir: string): void {
     }
 
     for (const { itemId, question } of updates) {
-      db.prepare('UPDATE evidence_record SET content_json = ?, auto_checks_json = ?, confidence_badge = ?, updated_at = ? WHERE item_id = ?')
-        .run(JSON.stringify(validateEvidence(question.evidence)), JSON.stringify(question.verification ?? null), badgeOf(question), now(), itemId);
+      const content = validateEvidence(question.evidence);
+      db.prepare(`UPDATE evidence_record SET content_json = ?, revision = revision + 1, auto_checks_json = ?,
+        confidence_badge = ?, crop_audit_json = NULL, diagnosis_json = NULL, coaching_json = NULL,
+        updated_at = ? WHERE item_id = ?`)
+        .run(JSON.stringify(content), JSON.stringify(question.verification ?? null), badgeOf(question), now(), itemId);
+      db.prepare('UPDATE error_item SET text_excerpt = ?, updated_at = ? WHERE id = ?')
+        .run(questionExcerpt(content.questionText), now(), itemId);
       db.prepare('UPDATE mobile_item_link SET question_revision = ? WHERE item_id = ?').run(question.revision, itemId);
     }
 

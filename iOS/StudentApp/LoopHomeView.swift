@@ -25,7 +25,6 @@ struct LoopHomeView: View {
   @State private var undo = DiscardUndo()
   @State private var undoTask: Task<Void, Never>?
   @State private var correctionTarget: ItemReference?
-  @State private var detailItemID: String?
   @State private var retryPhoto: PhotoRetry?
   @State private var recognizedPhotoCount = 0
   @State private var pickTask: PickReference?
@@ -98,15 +97,6 @@ struct LoopHomeView: View {
     .sheet(item: $correctionTarget) { CorrectionSheet(itemID: $0.itemID) }
     .sheet(item: $pickTask) { PhotoPickSheet(taskID: $0.taskID) }
     .sheet(isPresented: $showMissedList) { MissedPickListSheet() }
-    .navigationDestination(item: $detailItemID) { itemID in
-      LoopItemDetailView(itemID: itemID, onCorrect: { correctionTarget = ItemReference(itemID: $0) },
-        onDiscard: { id in
-          // 移出成功后返回主页（撤销条在主页照常出现）。
-          Task {
-            if await discard(id) { detailItemID = nil }
-          }
-        })
-    }
     .confirmationDialog("重新识别这张照片？", isPresented: Binding(
       get: { retryPhoto != nil }, set: { if !$0 { retryPhoto = nil } }), titleVisibility: .visible) {
       Button("重新识别") {
@@ -177,7 +167,7 @@ struct LoopHomeView: View {
   private var isPresentingSomething: Bool {
     showSettings || showScanner || showCamera || showLibrary || showMissedList
       || source != nil || consentBatch != nil || correctionTarget != nil || pickTask != nil
-      || retryPhoto != nil || detailItemID != nil || store.errorMessage != nil || !flow.path.isEmpty
+      || retryPhoto != nil || store.errorMessage != nil || !flow.path.isEmpty
   }
 
   /// 等导航或弹出页的动画结束（约 0.45 秒）再做；那时还盖着别的东西就继续等，等它关掉时再试。
@@ -218,6 +208,13 @@ struct LoopHomeView: View {
 
   @ViewBuilder private func homeDestination(_ route: HomeRoute) -> some View {
     switch route {
+    case .item(let itemID):
+      LoopItemDetailView(itemID: itemID, onCorrect: { correctionTarget = ItemReference(itemID: $0) },
+        onDiscard: { id in
+          Task {
+            if await discard(id) { flow.goHome() }
+          }
+        })
     case .followup(let itemID):
       FollowupView(itemID: itemID).id(itemID)
     }
@@ -511,7 +508,7 @@ struct LoopHomeView: View {
 
   private func itemCard(_ card: V2ItemCard) -> some View {
     VStack(alignment: .leading, spacing: 10) {
-      Button { detailItemID = card.id } label: {
+      Button { flow.push(.item(itemID: card.id)) } label: {
         VStack(alignment: .leading, spacing: 10) {
           // 整题裁图通常是很宽的一条：放卡片顶部、占满宽度、高不超过 96pt、等比缩放居左。
           CropThumbnail(itemID: card.id)
@@ -706,9 +703,13 @@ struct LoopItemDetailView: View {
           ProgressView("正在读取识别结果…")
         }
         if let card {
-          // 复盘入口（练习下线后从题目详情进入）：还没说 / 说过了的题都能进。
-          if card.status == .readyForReflection || card.status == .eligibleForReview {
-            Button(card.status == .eligibleForReview ? "再看一下为什么错" : "说说这道为什么错") {
+          if LoopText.canDiscard(card.status) {
+            let title = switch card.status {
+            case .readyForReflection: "说说这道为什么错"
+            case .eligibleForReview: "再看一下为什么错"
+            default: "我的复盘"
+            }
+            Button(title) {
               flow.push(.followup(itemID: card.id))
             }
             .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)

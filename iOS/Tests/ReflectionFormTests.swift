@@ -22,47 +22,16 @@ final class ReflectionFormTests: XCTestCase {
     XCTAssertEqual(ReflectionForm.masteryOptions.count, 4)
   }
 
-  // MARK: - 由 AI 建议生成
-
-  func testSuggestionPreselectsAndMarksAI() {
-    let form = ReflectionForm(suggestionSummary: "把移项当成了照抄", suggestedCause: "推理步骤", suggestedAttemptState: "方法基本正确但步骤出错")
-    XCTAssertEqual(form.summary, "把移项当成了照抄")
-    XCTAssertEqual(form.cause, "推理步骤")
-    XCTAssertEqual(form.attemptState, "方法基本正确但步骤出错")
-    XCTAssertEqual(form.summaryMark, .aiSuggestion)
-    XCTAssertEqual(form.causeMark, .aiSuggestion)
-    XCTAssertEqual(form.attemptStateMark, .aiSuggestion)
-  }
-
-  func testSuggestionWithNullsLeavesFieldsEmptyAndUnmarked() {
-    let form = ReflectionForm(suggestionSummary: nil, suggestedCause: nil, suggestedAttemptState: nil)
+  func testNewReflectionStartsWithNoPrefilledChoicesOrText() {
+    let form = ReflectionForm()
     XCTAssertEqual(form.summary, "")
-    XCTAssertNil(form.cause)
     XCTAssertNil(form.attemptState)
-    XCTAssertNil(form.summaryMark)
-    XCTAssertNil(form.causeMark)
-    XCTAssertNil(form.attemptStateMark)
-  }
-
-  func testMasteryFeelingIsNeverPreselected() {
-    let fromAI = ReflectionForm(suggestionSummary: "s", suggestedCause: "计算", suggestedAttemptState: "其他")
-    XCTAssertNil(fromAI.masteryFeeling)
-    let fromRecord = ReflectionForm(record: makeRecord(mastery: 3))
-    XCTAssertNil(fromRecord.masteryFeeling, "把握永远不建议、不预选，即使有上次记录")
-  }
-
-  func testEditingAwayClearsMarkAndEditingBackRestoresIt() {
-    var form = ReflectionForm(suggestionSummary: "把移项当成了照抄", suggestedCause: "推理步骤", suggestedAttemptState: nil)
-    form.selectCause("计算")
-    XCTAssertEqual(form.cause, "计算")
-    XCTAssertNil(form.causeMark, "改成别的值后不再是 AI 建议")
-    form.selectCause("推理步骤")
-    XCTAssertEqual(form.causeMark, .aiSuggestion, "改回建议值恢复标记")
-
-    form.editSummary("我自己的归纳")
-    XCTAssertNil(form.summaryMark)
-    form.editSummary("把移项当成了照抄")
-    XCTAssertEqual(form.summaryMark, .aiSuggestion)
+    XCTAssertNil(form.cause)
+    XCTAssertNil(form.masteryFeeling)
+    XCTAssertFalse(form.usesPreviousSummary)
+    XCTAssertFalse(form.usesPreviousAttemptState)
+    XCTAssertFalse(form.usesPreviousCause)
+    XCTAssertFalse(form.canSubmit)
   }
 
   // MARK: - 由已有复盘记录生成
@@ -72,17 +41,17 @@ final class ReflectionFormTests: XCTestCase {
     XCTAssertEqual(form.summary, "上次归纳")
     XCTAssertEqual(form.attemptState, "完全不会")
     XCTAssertEqual(form.cause, "计算")
-    XCTAssertEqual(form.summaryMark, .previousChoice)
-    XCTAssertEqual(form.attemptStateMark, .previousChoice)
-    XCTAssertEqual(form.causeMark, .previousChoice)
+    XCTAssertTrue(form.usesPreviousSummary)
+    XCTAssertTrue(form.usesPreviousAttemptState)
+    XCTAssertTrue(form.usesPreviousCause)
   }
 
   func testRecordInitEditAwayAndBackRestoresPreviousMark() {
     var form = ReflectionForm(record: makeRecord())
     form.selectAttemptState("时间不足")
-    XCTAssertNil(form.attemptStateMark)
+    XCTAssertFalse(form.usesPreviousAttemptState)
     form.selectAttemptState("完全不会")
-    XCTAssertEqual(form.attemptStateMark, .previousChoice)
+    XCTAssertTrue(form.usesPreviousAttemptState)
   }
 
   // MARK: - 归纳字数
@@ -96,18 +65,18 @@ final class ReflectionFormTests: XCTestCase {
     XCTAssertFalse(form.summaryIsValid)
   }
 
-  func testEmptySummaryIsSubmittableAndOmittedInSubmission() {
-    var form = ReflectionForm(suggestionSummary: nil, suggestedCause: nil, suggestedAttemptState: nil)
+  func testEmptySummaryIsSubmittedAsAnExplicitEmptyString() {
+    var form = ReflectionForm()
     form.editSummary("   ")
     form.selectAttemptState("完全不会")
     form.selectCause("计算")
     form.selectMasteryFeeling(1)
-    XCTAssertTrue(form.canSubmit, "空归纳允许提交（服务器会用最近一次 AI 归纳）")
-    XCTAssertNil(form.submission()?.summary)
+    XCTAssertTrue(form.canSubmit)
+    XCTAssertEqual(form.submission()?.summary, "")
   }
 
   func testTooLongSummaryBlocksSubmission() {
-    var form = ReflectionForm(suggestionSummary: nil, suggestedCause: nil, suggestedAttemptState: nil)
+    var form = ReflectionForm()
     form.selectAttemptState("完全不会")
     form.selectCause("计算")
     form.selectMasteryFeeling(0)
@@ -119,7 +88,9 @@ final class ReflectionFormTests: XCTestCase {
   // MARK: - 可提交判定与"还差什么"
 
   func testCanSubmitNeedsAllThreeSelections() {
-    var form = ReflectionForm(suggestionSummary: "s", suggestedCause: "计算", suggestedAttemptState: "其他")
+    var form = ReflectionForm()
+    form.selectCause("计算")
+    form.selectAttemptState("其他")
     XCTAssertFalse(form.canSubmit, "把握未选")
     form.selectMasteryFeeling(2)
     XCTAssertTrue(form.canSubmit)
@@ -144,7 +115,7 @@ final class ReflectionFormTests: XCTestCase {
   // MARK: - 提交内容
 
   func testSubmissionMatchesSpecShape() {
-    var form = ReflectionForm(suggestionSummary: nil, suggestedCause: nil, suggestedAttemptState: nil)
+    var form = ReflectionForm()
     form.selectAttemptState("本来会但审题计算书写失误")
     form.selectCause("审题遗漏")
     form.selectMasteryFeeling(3)
