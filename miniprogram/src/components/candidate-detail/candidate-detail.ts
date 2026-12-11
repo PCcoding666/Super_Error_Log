@@ -16,11 +16,8 @@ Component({
     visible: {
       type: Boolean,
       value: false,
-      observer(val: boolean) {
-        if (!val) {
-          bumpMediaSeq(this as unknown as CandidateMediaState);
-          this.setData({ cropPath: '', figurePaths: [], sourcePath: '' });
-        }
+      observer() {
+        this.syncMedia?.();
       },
     },
     title: { type: String, value: '' },
@@ -29,69 +26,15 @@ Component({
     detail: {
       type: Object,
       value: {} as Record<string, unknown>,
-      observer(rawVal: Record<string, unknown>) {
-        const self = this as unknown as CandidateMediaState;
-        const seq = bumpMediaSeq(self);
-        const val = rawVal as unknown as IntakeCandidateDetail | null;
-        if (!val || !val.id) {
-          const fallbackCrop = (this.data as unknown as { fallbackCrop: string }).fallbackCrop;
-          this.setData({ cropPath: '', figurePaths: [], sourcePath: '' });
-          if (fallbackCrop && this.data.visible) {
-            void fetchProtectedMedia(fallbackCrop)
-              .then(p => {
-                if (self._mediaSeq !== seq || !this.data.visible) return;
-                this.setData({ cropPath: p });
-              })
-              .catch(() => undefined);
-          }
-          return;
-        }
-        this.setData({ cropPath: '', figurePaths: [], sourcePath: '' });
-        const fallbackCrop = (this.data as unknown as { fallbackCrop: string }).fallbackCrop;
-        const cropUrl = val.crop || fallbackCrop;
-        if (cropUrl) {
-          void fetchProtectedMedia(cropUrl)
-            .then(p => {
-              if (self._mediaSeq !== seq || !this.data.visible) return;
-              this.setData({ cropPath: p });
-            })
-            .catch(() => undefined);
-        }
-        if (val.figures?.length) {
-          void Promise.all(val.figures.map(f => fetchProtectedMedia(f.crop).catch(() => '')))
-            .then(paths => {
-              if (self._mediaSeq !== seq || !this.data.visible) return;
-              this.setData({ figurePaths: paths.filter(Boolean) });
-            })
-            .catch(() => undefined);
-        }
-        if (val.source) {
-          void fetchProtectedMedia(val.source)
-            .then(p => {
-              if (self._mediaSeq !== seq || !this.data.visible) return;
-              this.setData({ sourcePath: p });
-            })
-            .catch(() => undefined);
-        }
+      observer() {
+        this.syncMedia?.();
       },
     },
     fallbackCrop: {
       type: String,
       value: '',
-      observer(val: string) {
-        const detail = this.data.detail as unknown as IntakeCandidateDetail | null;
-        if (detail && detail.id) return;
-        const self = this as unknown as CandidateMediaState;
-        const seq = bumpMediaSeq(self);
-        this.setData({ cropPath: '' });
-        if (val && this.data.visible) {
-          void fetchProtectedMedia(val)
-            .then(p => {
-              if (self._mediaSeq !== seq || !this.data.visible) return;
-              this.setData({ cropPath: p });
-            })
-            .catch(() => undefined);
-        }
+      observer() {
+        this.syncMedia?.();
       },
     },
     addable: { type: Boolean, value: false },
@@ -108,6 +51,43 @@ Component({
     sourcePath: '',
   },
   methods: {
+    syncMedia() {
+      const self = this as unknown as CandidateMediaState;
+      const seq = bumpMediaSeq(self);
+      if (!this.data.visible) {
+        this.setData({ cropPath: '', figurePaths: [], sourcePath: '' });
+        return;
+      }
+      const val = this.data.detail as unknown as IntakeCandidateDetail | null;
+      const hasDetail = Boolean(val && val.id);
+      const fallbackCrop = (this.data as unknown as { fallbackCrop: string }).fallbackCrop;
+      const cropUrl = (hasDetail ? val!.crop : '') || fallbackCrop;
+      this.setData({ cropPath: '', figurePaths: [], sourcePath: '' });
+      if (cropUrl) {
+        void fetchProtectedMedia(cropUrl)
+          .then(p => {
+            if (self._mediaSeq !== seq || !this.data.visible) return;
+            this.setData({ cropPath: p });
+          })
+          .catch(() => undefined);
+      }
+      if (hasDetail && val!.figures?.length) {
+        void Promise.all(val!.figures.map(f => fetchProtectedMedia(f.crop).catch(() => '')))
+          .then(paths => {
+            if (self._mediaSeq !== seq || !this.data.visible) return;
+            this.setData({ figurePaths: paths.filter(Boolean) });
+          })
+          .catch(() => undefined);
+      }
+      if (hasDetail && val!.source) {
+        void fetchProtectedMedia(val!.source)
+          .then(p => {
+            if (self._mediaSeq !== seq || !this.data.visible) return;
+            this.setData({ sourcePath: p });
+          })
+          .catch(() => undefined);
+      }
+    },
     onClose() {
       this.triggerEvent('close');
     },

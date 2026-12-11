@@ -8,47 +8,49 @@
     <scroll-view scroll-y class="cd-body">
       <view wx:if="{{loading}}" class="cd-status muted">正在加载详情…</view>
       <view wx:elif="{{error}}" class="cd-status tone-red">{{error}}</view>
-      <block wx:elif="{{detail}}">
+      <block wx:else>
         <image wx:if="{{cropPath}}" src="{{cropPath}}" mode="widthFix" class="cd-crop" bindtap="onPreviewCrop" />
-        <view wx:if="{{figurePaths.length}}" class="cd-figs">
-          <image wx:for="{{figurePaths}}" wx:key="index" src="{{item}}" mode="widthFix" class="cd-crop" data-src="{{item}}" bindtap="onPreviewSrc" />
-        </view>
-
-        <view wx:for="{{detail.stem}}" wx:key="index" class="cd-block">
-          <stem-text text="{{item.text}}" />
-        </view>
-
-        <view wx:if="{{detail.work.length}}" class="cd-sec">
-          <view class="cd-sec-title">识别出的作答</view>
-          <view wx:for="{{detail.work}}" wx:key="index" class="cd-row">
-            <text wx:if="{{item.label}}" class="badge-pill">{{item.label}}</text>
-            <text user-select>{{item.text}}</text>
+        <block wx:if="{{detail && detail.id}}">
+          <view wx:if="{{figurePaths.length}}" class="cd-figs">
+            <image wx:for="{{figurePaths}}" wx:key="index" src="{{item}}" mode="widthFix" class="cd-crop" data-src="{{item}}" bindtap="onPreviewSrc" />
           </view>
-        </view>
 
-        <view wx:if="{{detail.marks.length}}" class="cd-sec">
-          <view class="cd-sec-title">批改痕迹</view>
-          <view wx:for="{{detail.marks}}" wx:key="index" class="cd-row">
-            <text user-select>{{item.text}}</text>
+          <view wx:for="{{detail.stem}}" wx:key="index" class="cd-block">
+            <stem-text text="{{item.text}}" />
           </view>
-        </view>
 
-        <view wx:if="{{detail.answers.length}}" class="cd-sec">
-          <view class="cd-sec-title">参考答案</view>
-          <view wx:for="{{detail.answers}}" wx:key="index" class="cd-row">
-            <text user-select>{{item.text}}</text>
+          <view wx:if="{{detail.work.length}}" class="cd-sec">
+            <view class="cd-sec-title">识别出的作答</view>
+            <view wx:for="{{detail.work}}" wx:key="index" class="cd-row">
+              <text wx:if="{{item.label}}" class="badge-pill">{{item.label}}</text>
+              <text user-select>{{item.text}}</text>
+            </view>
           </view>
-        </view>
 
-        <view wx:if="{{detail.grades.length}}" class="cd-sec">
-          <view class="cd-sec-title">判分记录</view>
-          <view wx:for="{{detail.grades}}" wx:key="index" class="cd-row">
-            <text class="small muted">{{item.result}}</text>
-            <view wx:for="{{item.findings}}" wx:for-item="f" wx:key="index" class="small">{{f}}</view>
+          <view wx:if="{{detail.marks.length}}" class="cd-sec">
+            <view class="cd-sec-title">批改痕迹</view>
+            <view wx:for="{{detail.marks}}" wx:key="index" class="cd-row">
+              <text user-select>{{item.text}}</text>
+            </view>
           </view>
-        </view>
 
-        <button wx:if="{{sourcePath}}" class="ghost-btn cd-src-btn" bindtap="onPreviewSource">查看原卷整页</button>
+          <view wx:if="{{detail.answers.length}}" class="cd-sec">
+            <view class="cd-sec-title">参考答案</view>
+            <view wx:for="{{detail.answers}}" wx:key="index" class="cd-row">
+              <text user-select>{{item.text}}</text>
+            </view>
+          </view>
+
+          <view wx:if="{{detail.grades.length}}" class="cd-sec">
+            <view class="cd-sec-title">判分记录</view>
+            <view wx:for="{{detail.grades}}" wx:key="index" class="cd-row">
+              <text class="small muted">{{item.result}}</text>
+              <view wx:for="{{item.findings}}" wx:for-item="f" wx:key="index" class="small">{{f}}</view>
+            </view>
+          </view>
+
+          <button wx:if="{{sourcePath}}" class="ghost-btn cd-src-btn" bindtap="onPreviewSource">查看原卷整页</button>
+        </block>
       </block>
     </scroll-view>
 

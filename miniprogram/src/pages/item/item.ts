@@ -555,25 +555,39 @@ Page({
   async saveRemark(text: string) {
     const self = this as unknown as {
       _savedRemark?: string;
+      _desiredRemark?: string;
+      _savingRemark?: boolean;
       _pendingRemark?: string | null;
       _latestRemark?: string;
-      _remarkSaveSeq?: number;
     };
-    if (text === self._savedRemark) return;
-    const seq = (self._remarkSaveSeq ?? 0) + 1;
-    self._remarkSaveSeq = seq;
-    this.setData({ remarkStatusText: '保存中…' });
+    self._desiredRemark = text;
+    if (self._savingRemark) return;
+    if (self._desiredRemark === self._savedRemark) return;
+
+    self._savingRemark = true;
     try {
-      const res = await api.remark(this.data.itemId, text);
-      if (self._remarkSaveSeq !== seq) return;
-      self._savedRemark = res.remark.text;
-      this.setData({ remarkStatusText: '已保存' });
-    } catch {
-      if (self._remarkSaveSeq !== seq) return;
-      if ((self._latestRemark ?? text) === text && self._pendingRemark == null) {
-        self._pendingRemark = text;
+      while (self._desiredRemark !== undefined && self._desiredRemark !== self._savedRemark) {
+        const target: string = self._desiredRemark;
+        this.setData({ remarkStatusText: '保存中…' });
+        try {
+          const res = await api.remark(this.data.itemId, target);
+          self._savedRemark = res.remark.text;
+          if (self._desiredRemark === target) {
+            this.setData({ remarkStatusText: '已保存' });
+            break;
+          }
+        } catch {
+          if (self._desiredRemark === target) {
+            if ((self._latestRemark ?? target) === target && self._pendingRemark == null) {
+              self._pendingRemark = target;
+            }
+            this.setData({ remarkStatusText: '没保存上，检查网络后再改一下。' });
+            break;
+          }
+        }
       }
-      this.setData({ remarkStatusText: '没保存上，检查网络后再改一下。' });
+    } finally {
+      self._savingRemark = false;
     }
   },
 
