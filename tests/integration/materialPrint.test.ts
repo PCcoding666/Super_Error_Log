@@ -318,22 +318,17 @@ import { MaterialUploads } from '../../src/materials/uploads.js';
 import { PairingManager } from '../../src/mobile/pairing.js';
 import { RateLimiter } from '../../src/mobile/rateLimit.js';
 import { createWebClientRouter } from '../../src/web/router.js';
-import { createV2Router } from '../../src/v2/router.js';
-it('serves authenticated web page groups, exact crops, originals and mixed prints while preserving legacy gates', async () => {
+it('serves the filed material pages, exact crops and originals only to the authenticated student', async () => {
     const f = await fixture(), a = await f.asset('#f00'), b = await f.asset('#00f', true);
     const one = f.add(a, 'question', 'web first page', { check: 'low' }), two = f.add(b, 'question', 'web second page', { page: 2, check: 'low' });
     const item = f.include();
-    const old = await legacy(f, await f.asset('#fff'), 'legacy member');
-    const id = packet([old.item, item]);
     const scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(f.dir), { inventory: async () => ({ candidates: [], warnings: [] }), recognizeQuestion: async () => { throw Error('unused'); } });
     const jobs = new MaterialJobs(f.store, scheduler, null), uploads = new MaterialUploads(f.store, jobs, null);
     await uploads.initialize();
     const pairing = await PairingManager.open(f.dir, { pairingUrl: 'https://study.pccoding666.com' });
     const { token } = await pairing.redeem(pairing.createSession().payload, crypto.randomUUID(), 'synthetic');
-    let release!:()=>void; const gate=new Promise<void>(r=>release=r);
     const app = express();
-    app.use('/s', createWebClientRouter({ materials: { store: f.store, jobs, uploads }, mobileDataDir: f.dir, service: scheduler, pairing, limiter: new RateLimiter(), admission: null, ipOf: () => '127.0.0.1', coachProvider: {coachForPrint:async(...args)=>{await gate;return coach.coachForPrint(...args);}} }));
-    app.use('/v2', createV2Router({ mobileDataDir: f.dir }));
+    app.use('/s', createWebClientRouter({ materials: { store: f.store, jobs, uploads }, mobileDataDir: f.dir, service: scheduler, pairing, limiter: new RateLimiter(), admission: null, ipOf: () => '127.0.0.1' }));
     const server = app.listen(0, '127.0.0.1');
     await new Promise<void>(r => server.once('listening', r));
     const base = `http://127.0.0.1:${(server.address() as {
@@ -356,26 +351,8 @@ it('serves authenticated web page groups, exact crops, originals and mixed print
         expect(Buffer.from(await original.arrayBuffer())).toEqual(fs.readFileSync(a.file));
         expect((await fetch(`${base}/s/materials/fragments/${two.fragmentId}/crop?revision=99`, { headers })).status).toBe(404);
         expect((await fetch(`${base}/s/materials/fragments/${two.fragmentId}/crop`, { headers: { accept: 'application/json', cookie: 'sel_device=invalid-token' } })).status).toBe(401);
-        const response = await fetch(`${base}/s/skip`, { method: 'POST', headers: {...headers,'content-type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({step:'why',practice:id,namespace:f.store.getWorkspace().draftNamespace}), redirect: 'manual' });
-        expect(response.status).toBe(303);
-        expect(response.headers.get('location')).toBe(`/s/print/${id}`);
-        // While the coach gate is held the print stays preparing (the live status the SPA polls).
-        const preparing = getPrintStatus(id, 'all');
-        expect(preparing.httpStatus).toBe(200);
-        if (preparing.httpStatus !== 200) throw Error('print status unavailable');
-        expect(preparing.body.status).toBe('preparing');
-        release();
-        const s = snapshot(await settled(id));
-        // The frozen snapshot carries both web pages' stems (what the old sheet HTML rendered).
-        expect(s.items[1]!.stemText).toContain('web first page');
-        expect(s.items[1]!.stemText).toContain('web second page');
-        expect((await fetch(`${base}/s/img/print/${id}/${s.items[1]!.cropMedia}`, { headers })).status).toBe(200);
-        for (const suffix of ['', '/print', `/print/media/${s.items[1]!.cropMedia}`])
-            expect((await fetch(`${base}/v2/practice/${id}${suffix}`)).status).toBe(404);
     }
     finally {
-        release();
-        await settled(id);
         server.closeAllConnections();
         await new Promise<void>(r => server.close(() => r()));
         await scheduler.stop();

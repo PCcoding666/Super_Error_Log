@@ -62,13 +62,14 @@ describe('补充照片的反馈只以实际入库数量为准', () => {
     expect(html).not.toMatch(/已新增 \d+ 道错题|已保存到错题本/);
   });
 
-  it('只统计练习生成后实际入库的新题，并提供查看和回首页入口', () => {
+  it('只统计这次补充后实际入库的新题，并提供错题本入口', () => {
     const html = render([
       photo({ registeredAt: '2026-10-10T01:00:00Z', itemCount: 5 }),
       photo({ number: 2, jobId: 'photo-2', itemCount: 2 }),
     ]);
     expect(html).toContain('已新增 2 道错题');
-    expect(html).toContain('已保存到错题本，这次补充不会改变之前的练习纸。');
+    expect(html).toContain('已保存到错题本。');
+    expect(html).not.toContain('练习纸');
     expect(html).toContain('href="/s/items"');
     expect(html.replace(/<[^>]+>/g, '')).toContain('查看错题本');
     expect(html).toMatch(/href="\/s\/"[^>]*>返回错题本/);

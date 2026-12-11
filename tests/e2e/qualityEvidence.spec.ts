@@ -6,10 +6,10 @@
  *   用故障注入截到的等待 / 错误状态（找题中、准备中、准备失败、识别失败、上传中断、转写中、转写失败、连接过期 401、两种服务器忙）、
  *   动效期间的帧率与长任务、WebKit 下 200% 的两种放大、减少动态效果的录屏、性能里的 gzip 字节。
  *
- * 只在设了环境变量时跑（npm run verify 不依赖它）：
- *   SEL_EVIDENCE_DIR=<输出目录> SEL_EVIDENCE=capture|webkit|video|perf|sheet npx playwright test tests/e2e/qualityEvidence.spec.ts
- * 每个部分要一台刚启动的合成服务器（数据干净）：Playwright 每次运行都会重新启动 tests/e2e/webClientServer.ts（3196 / 3197）。
- * 要量别的服务器（例如基线版本）时设 SEL_EVIDENCE_WEB / SEL_EVIDENCE_CONTROL。axe-core 不在仓库依赖里：SEL_AXE_PATH 指向本机已有的 axe.min.js。
+ * 配对、练习纸和旧 SSR 的历史对比使用对应版本的合成服务及其控制端口。运行这个采集器时设置
+ * SEL_EVIDENCE_WEB、SEL_EVIDENCE_CONTROL、SEL_EVIDENCE_DIR，以及该版本需要的 SEL_EVIDENCE 阶段。
+ * 当前产品的浏览器验收见 legacyRedirects.spec.ts、app.spec.ts 和 npm run verify:sel。
+ * axe-core 由 SEL_AXE_PATH 指向本机已有的 axe.min.js。
  * 所有照片、题目、录音都是合成的。
  */
 import fs from 'node:fs';

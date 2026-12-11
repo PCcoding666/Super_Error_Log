@@ -407,7 +407,7 @@ footer p { margin: 0 0 6px; }
         <p class="kicker">产品是什么</p>
         <h1>超级错题本</h1>
         <p class="lede">学生自己注册，拍一张批改过的卷子，做错的题就收进错题本。</p>
-        <p class="quiet">家长只看到完成情况和掌握程度这些汇总，看不到题目，也看不到错因。目前支持数学、物理、化学。</p>
+        <p class="quiet">打开一道题，可以查看 AI 参考解答、生成讲解视频。目前录题支持数学、物理、化学。</p>
         <p class="hero-actions"><a class="cta" href="${STUDY_URL}register">去注册</a> <a href="${STUDY_URL}">已有邀请码，去登录</a></p>
       </div>
     </section>

@@ -230,7 +230,7 @@ test('same-student reauthentication resumes retained drafts and a stale settings
     await expect(page.getByTestId('photo-count')).toHaveText('已拍 1 张');
     const oldNamespace = await settings.locator('input[name=namespace]').first().inputValue();
     await page.request.post(gateway.base + '/s/login', { form: { code: gateway.codes[1]! } }); await page.request.post(gateway.base + '/s/stage', { form: { grade: '初中' } });
-    expect((await settings.request.post(gateway.base + '/s/settings', { form: { namespace: oldNamespace, practiceSlot: 'changed', paperHome: 'home' } })).status()).toBe(409);
+    expect((await settings.request.post(gateway.base + '/s/settings/grade', { form: { namespace: oldNamespace, grade: '高中' } })).status()).toBe(409);
     expect((await settings.request.post(gateway.base + '/s/logout', { form: { namespace: oldNamespace } })).status()).toBe(409);
 });
 test('cross-tab logout aborts an in-flight upload and clears that draft namespace', async ({ page, gateway, context }) => {

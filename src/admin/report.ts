@@ -52,7 +52,7 @@ export function summarize(records: AiUsageRecord[]): UsageSummary {
     p95Ms: duration.length ? duration[Math.ceil(duration.length * 0.95) - 1]! : null };
 }
 
-export interface AccountActivity { photos: number | null; items: number | null; packets: number | null; printed: number | null; reflections: number | null; returns: number | null }
+export interface AccountActivity { photos: number | null; items: number | null; reflections: number | null }
 export interface AdminAccount extends StudentRecord {
   label: string; grade: string | null; invitations: InvitationRecord[]; activity: AccountActivity; usage: UsageSummary;
   legacyCalls: number; firstCollectedAt: string | null; warnings: string[];
@@ -79,7 +79,7 @@ function readFallback(hostDir: string): AdminReport['fallback'] {
 }
 
 function readActivity(dataDir: string, warnings: string[]): { label: string | null; grade: string | null; lastActiveAt: string | null; activity: AccountActivity } {
-  const activity: AccountActivity = { photos: 0, items: 0, packets: 0, printed: 0, reflections: 0, returns: 0 };
+  const activity: AccountActivity = { photos: 0, items: 0, reflections: 0 };
   let label: string | null = null; let grade: string | null = null; let lastActiveAt: string | null = null;
   const filename = path.join(dataDir, 'app.db');
   if (!fs.existsSync(filename)) return { label, grade, lastActiveAt, activity };
@@ -95,8 +95,7 @@ function readActivity(dataDir: string, warnings: string[]): { label: string | nu
         ? 'SELECT (SELECT COUNT(*) FROM v2_photo) + (SELECT COUNT(*) FROM material_asset WHERE upload_request_id IS NOT NULL) AS n'
         : 'SELECT COUNT(*) AS n FROM v2_photo',
       items: 'SELECT COUNT(*) AS n FROM error_item',
-      packets: 'SELECT COUNT(*) AS n FROM review_packet', printed: "SELECT COUNT(*) AS n FROM v2_print_snapshot WHERE status = 'ready'",
-      reflections: 'SELECT COUNT(*) AS n FROM error_diagnosis', returns: 'SELECT COUNT(*) AS n FROM review_attempt',
+      reflections: 'SELECT COUNT(*) AS n FROM error_diagnosis',
     };
     for (const [key, query] of Object.entries(queries)) {
       try { activity[key as keyof AccountActivity] = (db.prepare(query).get() as { n: number }).n; }
@@ -178,7 +177,7 @@ export function accountLabel(student: Pick<StudentRecord, 'studentId' | 'registe
   return `${nickname ?? '账号'} ${student.studentId.slice(0, 8)}${suffix}`;
 }
 
-const EMPTY_ACTIVITY: AccountActivity = { photos: null, items: null, packets: null, printed: null, reflections: null, returns: null };
+const EMPTY_ACTIVITY: AccountActivity = { photos: null, items: null, reflections: null };
 
 export async function readAdminReport(registry: StudentRegistry, filters: AdminFilters): Promise<AdminReport> {
   const students = registry.listStudents();

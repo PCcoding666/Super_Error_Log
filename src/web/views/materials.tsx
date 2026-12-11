@@ -305,9 +305,8 @@ export function MaterialsPage(props: {
   const notice = props.notice;
   const pending = props.pending ?? [];
   const mark = (q: QuestionBundle) => props.marks?.[q.id] ?? (q.itemId ? 'included' : 'pending');
-  // The bottom button is the task on this page: include the ticked questions, else go practise what is in.
   const primary: BarButton | null = pendingInOneForm(pending) ? { title: '收录勾选的题', key: 'include', form: PENDING_FORM_ID }
-    : props.questions.some(q => mark(q) === 'included') && !processing ? { title: '去练习', key: 'practice', href: '/s/practices' } : null;
+    : props.questions.some(q => mark(q) === 'included') && !processing ? { title: '查看错题本', key: 'items', href: '/s/' } : null;
   return (
     <Page title="我的材料" back={{ href: '/s/items', label: '错题本' }} pollSeconds={processing ? 4 : undefined}
       bar={{ caption: '材料已保存，可以先结束；以后随时补拍。', primary, secondary: [{ title: '继续拍照', key: 'capture', href: '/s/capture' }] }}>
@@ -519,15 +518,14 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
   const inclusion = (title: string, value: boolean): BarButton => ({ title, key: 'include', form: 'inclusion-form', name: 'included', value: String(value) });
   const primary: BarButton | null = unplaced ? null
     : included === false ? inclusion('恢复收录', true)
-    // #217：练习模块「即将推出」，不再链去旧练习页；已收录的题回单页应用的详情页。
     : q.itemId ? { title: '查看这道题', key: 'view-item', href: `/s/q/${q.itemId}` }
     : !offerInclusion ? null
     // #217：补拍入口会被重定向到录入页并丢掉题目上下文，已移除。
     : included === true ? null
     : inclusion('收录到错题本', true);
   const caption = unplaced ? '没认出题号。对照原图，在下面把它归到对应的题。'
-    : included === false ? '已取消后续推荐，原材料和练习历史仍保留。'
-    : q.itemId ? '已收录，可以先结束，也可以安排练习。'
+    : included === false ? '已移出错题本，原材料已保留。'
+    : q.itemId ? '已收录到错题本。'
     : included === true ? '收录意愿已保存，题干补齐后会进入错题本。'
     : other ? `这道是${other}题。${UNSUPPORTED_SUBJECT_MESSAGE}`
     : '做错、扣了分或没把握的题，收进错题本。';
@@ -635,9 +633,9 @@ export function MaterialQuestionPage({ namespace, question: q, questions, revisi
               <NavRow href={`/s/q/${q.itemId}`}>查看错题与修改转写</NavRow>
               <form method="post" action={`/s/materials/questions/${q.id}/inclusion`}>
                 <Hidden namespace={namespace} revision={q.revision} />
-                <button className="btn" name="included" value="false" type="submit">取消后续推荐</button>
+                <button className="btn" name="included" value="false" type="submit">移出错题本</button>
               </form>
-              <p className="hint">取消后不再推荐练习，原材料和练习历史仍保留，随时可以恢复。</p>
+              <p className="hint">原材料会保留，随时可以重新收录。</p>
             </ToolGroup>
           ) : null}
         </>}
@@ -816,7 +814,7 @@ const gradeStates: Record<string, string> = { queued: '等待批改', running: '
 function GradePanel({ namespace, question: q, jobs }: { namespace: string; question: QuestionBundle; jobs: { id: string; state: string; error: string | null }[] }): ReactNode {
   return (
     <>
-      <p className="hint">只在你点击后批改。没有参考答案时，本次会先生成并单独保存 AI 参考答案。不会修改原作、反思或掌握状态。</p>
+      <p className="hint">只在你点击后批改。没有参考答案时，本次会先生成并单独保存 AI 参考答案。原作和反思会保留。</p>
       <p className="hint">只有题干中明确的评分条件与分值才支持计分；老师批改痕迹单独保留。</p>
       {!q.grades.length ? <p>未批改</p> : null}
       {q.grades.map(g => (

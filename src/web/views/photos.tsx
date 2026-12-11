@@ -129,8 +129,8 @@ export function PhotosPage(props: { photos: PhotoView[]; bar: BarModel; refresh:
           <h2 className="card-title">补充错题</h2>
           {newCount > 0 ? <p role="status" data-testid="photos-added-status">{finding ? '照片已收到，正在找题。' : newItemCount > 0 ? `已新增 ${newItemCount} 道错题` : newPhotos.some(photo => photo.state === 'needsPick') ? '照片已收到，请勾出做错的题。' : '暂未新增错题，请查看下方照片状态。'}</p> : null}
           {newItemCount > 0 && !finding
-            ? <p>已保存到错题本，这次补充不会改变之前的练习纸。</p>
-            : <p data-testid="photos-new-note">这次补充不会改变之前的练习纸，找到的错题会在保存后出现在错题本。</p>}
+            ? <p>已保存到错题本。</p>
+            : <p data-testid="photos-new-note">找到的错题会在保存后出现在错题本。</p>}
         </section>
       ) : null}
       </div>

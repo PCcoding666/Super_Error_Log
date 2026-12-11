@@ -275,7 +275,7 @@ export function PairPage(props: { code: string; clientId: string; inAppBrowser: 
     <Page title="连接这台手机" back={null} showSettings={false} bar={bar}>
       <h1>连接这台手机</h1>
       <section className="card">
-        <p>{quoted('点下面的「连接这台手机」，这台手机就能用错题本了。照片、错题和练习都存在服务器上，换手机也不会丢。')}</p>
+        <p>{quoted('点下面的「连接这台手机」，这台手机就能用错题本了。照片和错题都存在服务器上，换手机也不会丢。')}</p>
         {props.inAppBrowser
           ? <p className="tone-orange" data-testid="in-app-warning"><b>现在是在聊天软件里打开的。</b>{quoted('请点右上角「…」，选「在 Safari 中打开」，再点连接——连在这里，以后从 Safari 和主屏幕都打不开。')}</p>
           : <p className="muted small">连好以后，按提示把错题本放到主屏幕上。这个链接只能用一次。</p>}

@@ -1,24 +1,9 @@
-import type { PracticeReviewer } from '../ai/practiceReview.js';
-import { submissionState } from '../v2/practiceSubmission.js';
-import { matchesNotebook, notebookStatusFilter, notebookUrl, safeNotebookReturn, validNotebookSelection, type NotebookFilters } from './notebook.js';
-import type { NotebookPageProps } from './views/items.js';
-import type { HandwritingRecognizer } from '../ai/handwriting.js';
-import { practiceRouter } from './practiceRouter.js';
-import { activePractice, setTaskLifecycle, startSuggestedPractice, suggestedPractice, taskLifecycle } from '../v2/practiceTasks.js';
-import { practiceProgress } from '../v2/practiceProgress.js';
-import { PracticeDashboardPage } from './views/practiceDashboard.js';
 /**
- * 学生网页版（/s/）：云端移动服务同源挂载，SSR、表单驱动、不做 hydration。
+ * 学生网页版（/s/）：同源挂载学生端单页应用、接口与上传表单。
  * - 鉴权：配对兑换得到的设备令牌放在 httpOnly cookie（Path=/s），每个请求按 /v1 /v2 同一规则鉴权与限流。
- * - 业务全部调用现有服务（识别 service、/v2 的 week/practice/print/return/reflection/correction/settings），
- *   不在视图里另写一份规则；页面只做「取数 → WeekPlan → 渲染」与表单提交。
- * - 只有拍照上传与录音用到脚本；关掉脚本时每屏照样能用（语音除外）。
  */
 import { categoryForItem, chooseStudentStage, editItemCategory, stageChoiceNeeded, STAGE_REQUIRED_MESSAGE } from '../classification/itemCategories.js';
 import { StageChoicePage } from './views/stage.js';
-import { readCatalog } from '../classification/catalog.js';
-import { ALL_STAGES } from '../classification/stages.js';
-import { resolveNotebookStage, stagesInScope } from './notebook.js';
 import { requireProfile } from '../services/studentService.js';
 import crypto from 'node:crypto';
 import express, { Router, type ErrorRequestHandler, type Request, type Response } from 'express';
@@ -31,7 +16,6 @@ import { getDb } from '../db/connection.js';
 import { audit } from '../services/eventLog.js';
 import { isHeif } from '../media/images.js';
 import { getItemPage, getQuestionCrop } from '../services/evidenceService.js';
-import { ATTEMPT_STATES, CAUSES } from '../domain/types.js';
 import { registerV2Photo } from '../bridge/recognitionToItems.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { PairingError, decodeWebPairingCode, type PairingManager } from '../mobile/pairing.js';
@@ -39,23 +23,16 @@ import type { RateLimiter } from '../mobile/rateLimit.js';
 import type { AdmissionController } from '../mobile/admission.js';
 import { acquireUploadAdmission, releaseUploadAdmission, trackUploadAdmission } from '../mobile/router.js';
 import { getTranscriber, type SpeechTranscriber } from '../ai/asr.js';
-import type { CoachProvider, CorrectionProvider, FollowupProvider } from '../ai/provider.js';
+import type { CorrectionProvider } from '../ai/provider.js';
 import { isAccountRole, type AccountRole } from '../studentHost/accountRole.js';
 import { isInAppBrowserAgent } from './inAppBrowser.js';
 import { discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
-import { getLearningSource, learningCard, materialStoreForItem, learningImageFragments } from '../learning/sources.js';
+import { getLearningSource, learningCard, materialStoreForItem } from '../learning/sources.js';
 import { runWithRequestRid } from '../observability/aiTrace.js';
-import { materialIntakeSummary, setQuestionIncluded } from '../materials/learning.js';
-import { getLearningWeek, learningRedoOverview } from '../learning/queries.js';
-import { attemptDay, intakeDay } from '../learning/redoSchedule.js';
+import { setQuestionIncluded } from '../materials/learning.js';
+import { getLearningWeek } from '../learning/queries.js';
 import type { LearningCard as V2WeekItem } from '../learning/contracts.js';
 import { getItemFullCrop } from '../v2/fullCrop.js';
-import { getV2Settings, updateV2Settings } from '../v2/settingsService.js';
-import { createLearningPractice as createPractice, getLearningPractice as getPractice, listLearningPractices, recommendLearningPractice as recommendPractice } from '../learning/queries.js';
-import type { LearningPracticeCard as PracticeCard, LearningPracticeDetail as PracticeDetail } from '../learning/contracts.js';
-import { getPrintStatus, readPrintMedia, requestPrint, type PrintSnapshot } from '../v2/printService.js';
-import { getLearningReturnSummary as getReturnSummary, submitLearningReturns as submitReturns } from '../v2/returnService.js';
-import { answerFollowup, askFollowup, getV2Reflection, submitV2Reflection } from '../v2/reflectionService.js';
 import { acceptCorrection, directCorrection, getEvidenceView, proposeCorrection } from '../v2/correctionService.js';
 import { TRANSCRIBE_MAX_BYTES, transcribeClip } from '../v2/transcribe.js';
 import { registerStaticAssets } from './staticAssets.js';
@@ -63,23 +40,20 @@ import { CLIENT_SHELL_ROUTES, sendClientShell, withVoiceContext } from './client
 import { createStudentApi } from './api.js';
 import { fragmentCropUrl } from '../materials/displayDerivatives.js';
 import { displayImage, displaySize } from './images.js';
-import { COOKIE, clearCookie, markInstallHint, readCookies, readPhotoMarks, readSkips, sawInstallHint, setCookie, writePhotoMarks, writeSkips } from './session.js';
-import { actionHref, loadPhotos, loadToday, printStartedAt, type TodayState, type WebContext } from './state.js';
+import { COOKIE, clearCookie, markInstallHint, readCookies, readPhotoMarks, setCookie, writePhotoMarks } from './session.js';
+import { loadPhotos, type WebContext } from './state.js';
 import { routeTemplate, trailRecorder, trailTaps } from './trail.js';
 import { errorSummary, logEvent, newRequestId, requestIdOf } from '../observability/log.js';
-import { DEFAULT_TIME_ZONE, localDayOrdinal, localDayText, stepCaption, type StepKind } from './weekPlan.js';
-import { barButton, barFromPlan, BusyPage, ConnectPage, ErrorPage, InstallPage, PairPage, TodayPage, type BusyReason, type TodayWait } from './views/today.js';
-import { CapturePage, PhotosPage, PickPage, findingSince } from './views/photos.js';
-import { CategoryEditPage, EditPage, FixPage, ItemDetailPage, ItemsPage } from './views/items.js';
-import {
-  ChoosePage, PracticesPage, PrintPage, RecordDatePage, RecordItemPage, ResultsPage, SettingsPage, SheetPage, printExpect,
-  WhyAskPage, WhyConfirmPage, WhyDonePage, WhyIntroPage, COMPLETIONS, type DayOption, type PrintState, type RecordAnswer,
-} from './views/practice.js';
+import { DEFAULT_TIME_ZONE } from './weekPlan.js';
+import { BusyPage, ConnectPage, ErrorPage, InstallPage, PairPage, type BusyReason } from './views/today.js';
+import { CapturePage, PhotosPage, PickPage } from './views/photos.js';
+import { CategoryEditPage, EditPage, FixPage } from './views/items.js';
+import { SettingsPage } from './views/practice.js';
 import { createMaterialsRouter } from './materialsRouter.js';
 import { legacyPageRedirect } from './legacyRedirects.js';
 import type { WebClientDeps } from '../mobile/router.js';
-import type { BarButton, BarModel } from './views/layout.js';
-import { itemNotebookReturn, itemContextUrl, removedNotebookUrl, withHistoryAnchors, type ItemPracticeRecord } from './itemLearning.js';
+import type { BarModel } from './views/layout.js';
+import { itemNotebookReturn, itemContextUrl, removedNotebookUrl } from './itemLearning.js';
 
 export interface WebClientOptions {
   materials?: WebClientDeps['materials'];
@@ -90,23 +64,17 @@ export interface WebClientOptions {
   admission: AdmissionController | null;
   ipOf: (request: Request) => string;
   transcriber?: SpeechTranscriber;
-  followupProvider?: FollowupProvider;
   correctionProvider?: CorrectionProvider;
-  coachProvider?: CoachProvider;
-  handwriting?: HandwritingRecognizer;
-  practiceReviewer?: PracticeReviewer;
   /** 学生邀请码网关的 worker 模式：设置页显示「退出登录」（POST /s/logout 由网关处理）。 */
   studentHostWorker?: boolean;
-  /** 「距生成几天」、录结果的日期按哪个时区的日历算；缺省用进程时区（与回传校验、ISO 周一致）。 */
+  /** 错题按这个时区的本地日期分组。 */
   timeZone?: string;
   now?: () => Date;
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ITEM_ID = /^itm_[0-9a-f]{16}$/;
-const PACKET_ID = /^pkt_[0-9a-f]{16}$/;
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
-const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 const SECURITY_HEADERS: Record<string, string> = {
   'content-security-policy': "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
@@ -177,43 +145,6 @@ function inAppBrowser(request: Request): boolean {
 function requireMatch(value: string, pattern: RegExp): string {
   if (!pattern.test(value)) throw new NotFound();
   return value;
-}
-
-/** 当前步骤之外的流程页底部：「下一步：<今天清单里的当前一步>」。 */
-function nextStepBar(state: TodayState, ownKind: StepKind | null): BarModel {
-  const { plan } = state;
-  const index = plan.currentIndex;
-  const step = index === null ? null : plan.steps[index] ?? null;
-  if (step && step.kind === ownKind) return barFromPlan(plan.next) ?? homeBar();
-  if (!step || !plan.next?.primary) {
-    return plan.next ? barFromPlan(plan.next)! : homeBar();
-  }
-  if (!plan.next.isEnabled || plan.next.isWaiting) return barFromPlan(plan.next) ?? homeBar();
-  const button = barButton(plan.next.primary);
-  return { caption: plan.next.caption, primary: { ...button, title: `下一步：${step.title}` }, secondary: [] };
-}
-
-function homeBar(): BarModel {
-  return { caption: '', primary: { title: '返回错题本', key: 'goHome', href: '/s/' }, secondary: [] };
-}
-
-function captionFor(state: TodayState, kind: StepKind): string {
-  const index = state.plan.steps.findIndex(step => step.kind === kind);
-  return index >= 0 ? stepCaption(state.plan.steps, index) : '';
-}
-
-/** 录结果可选的日期：练习纸生成那天到今天（最多最近 7 天），旧的在前，今天写「今天」。 */
-export function dayOptions(generatedAt: Date, now: Date, timeZone: string): DayOption[] {
-  const today = localDayOrdinal(now, timeZone);
-  const first = Math.max(localDayOrdinal(generatedAt, timeZone), today - 6);
-  const days: DayOption[] = [];
-  for (let ordinal = first; ordinal <= today; ordinal += 1) {
-    const date = new Date(ordinal * 86_400_000 + 12 * 3_600_000);
-    const value = localDayText(date, 'UTC');
-    const [, month, day] = value.split('-').map(Number);
-    days.push({ value, label: ordinal === today ? '今天' : `${WEEKDAYS[date.getUTCDay()]} ${month}/${day}` });
-  }
-  return days;
 }
 
 /**
@@ -417,42 +348,13 @@ export function createWebClientRouter(options: WebClientOptions): Router {
   r.post('/install/seen', page((request, response) => { markInstallHint(request, response); response.redirect(303, '/s/'); }));
   r.get('/install', page((_request, response) => render(response, InstallPage({ invitation: options.studentHostWorker === true }))));
 
-  /** 「今天」在等 AI 吗：找题中的照片（从最早那张算）或正在准备的练习纸（从开始准备算）。都不在等时 null。 */
-  const todayWait = (state: TodayState): TodayWait | null => {
-    if (state.photos.some(photo => photo.state === 'finding')) return { since: findingSince(state.photos), expect: 'AI 找好以后，这一步会自己打勾' };
-    if (state.preparingPrintID) {
-      const since = printStartedAt(state.preparingPrintID);
-      const status = getPrintStatus(state.preparingPrintID, 'all');
-      const progress = status.httpStatus === 200 ? (status.body as { progress?: { done: number; total: number } }).progress : undefined;
-      const elapsed = since ? Math.max(0, Math.floor((ctx.now().getTime() - Date.parse(since)) / 1000)) : null;
-      return { since, expect: printExpect(progress?.done ?? 0, progress?.total ?? 0, elapsed) };
-    }
-    return null;
-  };
-
-  // 「跳过」只记在本次打开里（会话 cookie）；「跳过，直接打印」顺手开始准备练习纸。
-  r.post('/skip', form, page((request, response) => {
-    const step = str(request.body?.step);
-    if (step !== 'shoot' && step !== 'why' && step !== 'record') { response.redirect(303, '/s/'); return; }
-    const skips = readSkips(request);
-    skips.steps.add(step);
-    writeSkips(request, response, skips);
-    response.locals.trailSkip = step;
-    const practiceId = str(request.body?.practice);
-    if (step === 'why' && PACKET_ID.test(practiceId) && getPractice(practiceId)) {
-      requestPrint(practiceId, options.coachProvider, 'all');
-      response.redirect(303, `/s/print/${practiceId}`);
-      return;
-    }
-    response.redirect(303, '/s/');
-  }));
-
   // ---------- 拍这周的卷子 ----------
   r.get('/capture', page(async (request, response) => {
-    const state = await loadToday(ctx, request);
+    const week = getLearningWeek(ctx.mobileDataDir);
+    const photos = await loadPhotos(ctx, week, readPhotoMarks(request));
     const next = { title: '查看错题', href: '/s/items' };
     const err = UPLOAD_ERRORS[str(request.query.err)] ?? null;
-    render(response, CapturePage({ photos: state.photos, next, caption: '', flash: { err } }));
+    render(response, CapturePage({ photos, next, caption: '', flash: { err } }));
   }));
 
   r.post('/capture', async (request, response, next) => {
@@ -519,8 +421,8 @@ export function createWebClientRouter(options: WebClientOptions): Router {
 
   // ---------- 勾出做错的题 ----------
   r.get('/photos', page(async (request, response) => {
-    const state = await loadToday(ctx, request);
-    const history = await loadPhotos(ctx, { ...state.week, photos: getRegisteredPhotos(ctx.mobileDataDir, true) }, state.marks);
+    const week = getLearningWeek(ctx.mobileDataDir);
+    const history = await loadPhotos(ctx, { ...week, photos: getRegisteredPhotos(ctx.mobileDataDir, true) }, readPhotoMarks(request));
     const refresh = history.some(photo => photo.state === 'finding');
     const err = request.query.err === 'retry' ? '这次没重试成功，过一会儿再试。' : null;
     // 刚从勾选面板加了题回来：说一声加了几道，那一张的那一行浮上来（只是两个小数字，不带任何 ID）。
@@ -534,7 +436,7 @@ export function createWebClientRouter(options: WebClientOptions): Router {
         : {title:'查看错题', key:'items', href:'/s/items'},
       secondary: [{title:'继续录入',key:'capture',href:'/s/capture'}],
     };
-    render(response, PhotosPage({ photos, bar, refresh, itemCount: state.week.items.length, newSince: state.latestDetail?.generatedAt ?? null, added, now: ctx.now(), timeZone: ctx.timeZone, flash: { err } }));
+    render(response, PhotosPage({ photos, bar, refresh, itemCount: week.items.length, newSince: null, added, now: ctx.now(), timeZone: ctx.timeZone, flash: { err } }));
   }));
 
   const weekPhoto = async (request: Request, jobId: string) => {
@@ -591,161 +493,15 @@ export function createWebClientRouter(options: WebClientOptions): Router {
   // ---------- 这周的错题 / 题目详情 / 改一下 ----------
   const findItem = (itemId: string): V2WeekItem => {
     requireMatch(itemId, ITEM_ID);
-    if (!getLearningSource(itemId)) throw new NotFound();
-    const week = getLearningWeek(ctx.mobileDataDir, 'all', true);
-    const item = [...week.items, ...week.backlog].find(entry => entry.id === itemId);
-    if (item) return item;
-    for (const summary of listLearningPractices('all', -1)) {
-      const card = getPractice(summary.id)?.items.find(entry => entry.id === itemId);
-      if (card) return card;
-    }
-    const stored=learningCard(itemId);if(stored)return stored;
-    throw new NotFound();
+    const item = learningCard(itemId);
+    if (!item) throw new NotFound();
+    return item;
   };
 
-  /** 首页「这次练习还有 N 道没记录」：最早一份没做完的练习。 */
-  const activeLeft = (): {id:string;left:number}|null => {
-    const active=activePractice();
-    return active?{id:active.id,left:active.items.length-Object.keys(practiceProgress(active.id).answers).length}:null;
-  };
-  const notebookData = async (request: Request, response: Response): Promise<NotebookPageProps> => {
-    const state = await loadToday(ctx, request);
-    const library = getLearningWeek(ctx.mobileDataDir, 'all', true);
-    const all = [...library.items, ...library.backlog];
-    const input = request.method === 'POST' ? request.body : request.query;
-    const cookies = readCookies(request);
-    const profile = requireProfile();
-    const subjects = [...new Set([...readCatalog(getDb(), profile.id).subjects.map(subject => subject.name), ...all.map(item => item.subject || '未分类')])];
-    const requested = str(input?.subject).trim().slice(0,100);
-    // An edit/removal can empty a former subject; keep the explicit scope rather than broadening it.
-    if (requested && !subjects.includes(requested)) subjects.push(requested);
-    const subject = [requested, cookies[COOKIE.itemsSubject], ...all.filter(item => item.grade === profile.grade).map(item => item.subject), ...all.map(item => item.subject), ...subjects].find(value => value && subjects.includes(value)) ?? '数学';
-    const resolvedStage = resolveNotebookStage(str(input?.grade), [cookies[COOKIE.itemsGrade], profile.grade, ALL_STAGES], stagesInScope(all, subject));
-    const stageOptions = resolvedStage.stages;
-    const grade = resolvedStage.grade;
-    setCookie(request, response, COOKIE.itemsSubject, subject, null);
-    setCookie(request, response, COOKIE.itemsGrade, grade, null);
-    const scope = all.filter(item => (item.subject || '未分类') === subject && (grade === ALL_STAGES || item.grade === grade));
-    const chapters = [...new Set(scope.map(item=>item.chapter || '未分类'))];
-    const chapter = str(input?.chapter).trim().slice(0,100);
-    // Keep unavailable chapter filters visible so a changed category never silently broadens search.
-    if (chapter && !chapters.includes(chapter)) chapters.push(chapter);
-    const status = str(input?.status);
-    const filters: NotebookFilters = {grade,subject,chapter,status:notebookStatusFilter(status),q:str(input?.q).trim().slice(0,200)};
-    const matches = (item: V2WeekItem): boolean => matchesNotebook(item,filters,filters.q ? getEvidenceView(item.id)?.questionText : '');
-    const items = library.items.filter(matches), backlog = library.backlog.filter(matches);
-    const requestedSelection = request.method === 'POST' || request.query.mode === 'select' ? list(input?.itemIds) : [];
-    const validReturnSelection = validNotebookSelection(requestedSelection) && !!safeNotebookReturn(notebookUrl(filters,undefined,requestedSelection),'');
-    const selectedIds = request.method === 'POST' || validReturnSelection ? requestedSelection : [];
-    const visibleIds = new Set([...items,...backlog].map(item=>item.id));
-    const recommend = recommendPractice(ctx.mobileDataDir);
-    const removed = ITEM_ID.test(str(request.query.removed)) ? str(request.query.removed) : null;
-    const returnItem = ITEM_ID.test(str(request.query.returnItem)) ? str(request.query.returnItem) : removed;
-    const selecting = request.method === 'POST' || request.query.mode === 'select';
-    return {items,backlog,filters,chapters,total:scope.length,selectedIds,
-      undoReturnTo: removed ? notebookUrl(filters,returnItem ?? undefined,selecting ? selectedIds : undefined) : undefined,
-      eligibleIds:[...recommend.recommended,...recommend.others].map(item=>item.id),
-      recoveryItems:all.filter(item=>selectedIds.includes(item.id) && !visibleIds.has(item.id)),
-      selection:selecting,
-      category:{grade,subject,subjects,stages:stageOptions},anyPhoto:state.week.photos.length > 0,
-      finding:state.photos.some(photo=>photo.state === 'finding'),
-      bar:{caption:'',primary:null,secondary:[]},removed,materials:!!ctx.materials,redo:learningRedoOverview('all'),activePractice:activeLeft(),materialIntake:ctx.materials?materialIntakeSummary(ctx.materials):undefined,
-      flash:{ok:request.query.paired === '1' ? '连上了 ✓' : null,err:!validReturnSelection && request.method !== 'POST' ? '返回的选题信息不可用，请重新选择。' : null}};
-  };
-  const itemsPage = async (request: Request, response: Response): Promise<ReactNode> => ItemsPage(await notebookData(request,response));
-  r.get('/items', page(async (request, response) => render(response, await itemsPage(request,response))));
-
-  r.post('/items/select', form, page(async (request,response) => {
-    const data = await notebookData(request,response);
-    const ids = data.selectedIds ?? [];
-    const openItem = str(request.body?.openItem);
-    if (openItem) {
-      const item = findItem(openItem);
-      const returnTo = notebookUrl(data.filters ?? data.category,item.id,ids);
-      if (!validNotebookSelection(ids) || !safeNotebookReturn(returnTo,'')) {
-        render(response,ItemsPage({...data,flash:{err:'选题信息过多或含不可用编号。已保留选择，请减少待选题或取消不可用编号后再查看。'}}),400); return;
-      }
-      response.redirect(303,`/s/items/${item.id}?${new URLSearchParams({returnTo})}`); return;
-    }
-    const chapter = str(request.body?.addChapter);
-    if (chapter) {
-      const eligible = new Set(data.eligibleIds);
-      data.selectedIds = [...new Set([...ids,...[...data.items,...data.backlog]
-        .filter(item=>(item.chapter || '未分类') === chapter && eligible.has(item.id)).map(item=>item.id)])];
-      render(response,ItemsPage(data)); return;
-    }
-    const reject = (message:string,status:number): void => {
-      failed(response,'notebook_selection');
-      render(response,ItemsPage({...data,flash:{err:message}}),status);
-    };
-    if (!ids.length) { reject('至少选 1 道题，再加入练习。',400); return; }
-    if (ids.length > 8) { reject('最多 8 道。已保留全部选择，请取消几道后继续。',400); return; }
-    if (ids.some(id=>!ITEM_ID.test(id)) || new Set(ids).size !== ids.length) {
-      reject('选择中有不可用或重复的题目。已保留选择，请取消不可用的题目后重试。',400); return;
-    }
-    const result = createPractice({itemIds:ids});
-    if (!result.ok) {
-      reject(result.httpStatus === 409 ? '有题目已在练习中或尚未到复习时间。已保留全部选择，请取消当前不可加入的题目后重试。' : result.message,result.httpStatus); return;
-    }
-    requestPrint(result.detail.id,options.coachProvider,'all');
-    response.redirect(303,`/s/practice/${result.detail.id}`);
-  }));
-
-  const unfinishedPractice = (itemId: string): string | null => {
-    const row = getDb().prepare(`SELECT rpi.packet_id AS id FROM review_packet_item rpi
-      JOIN review_packet rp ON rp.id = rpi.packet_id
-      WHERE rpi.item_id = ?
-      AND NOT EXISTS (SELECT 1 FROM practice_task pt WHERE pt.packet_id = rpi.packet_id AND pt.lifecycle = 'cancelled')
-      AND NOT EXISTS (
-        SELECT 1 FROM review_attempt ra WHERE ra.packet_id = rpi.packet_id AND ra.item_id = rpi.item_id
-      ) ORDER BY rp.created_at DESC, rp.rowid DESC LIMIT 1`).get(itemId) as {id:string} | undefined;
-    return row?.id ?? null;
-  };
-  const detail = (itemId: string, error?: string | null, returnTo?: string): ReactNode => {
-    const item = findItem(itemId);
-    const recommend = recommendPractice(ctx.mobileDataDir);
-    const history = getDb().prepare(`SELECT rp.id, rp.created_at, rp.generated_at, ra.correct, ra.completion, ra.hint_level, ra.performed_at, ra.created_at AS attempt_created_at
-      FROM review_packet_item rpi JOIN review_packet rp ON rp.id = rpi.packet_id
-      LEFT JOIN review_attempt ra ON ra.packet_id = rpi.packet_id AND ra.item_id = rpi.item_id
-      WHERE rpi.item_id = ? ORDER BY COALESCE(ra.performed_at, rp.created_at) DESC, rp.created_at DESC, rp.rowid DESC`).all(itemId) as unknown as Array<ItemPracticeRecord & {generated_at:string|null;attempt_created_at:string|null}>;
-    const reflection = getV2Reflection(itemId)?.reflection ?? null;
-    const intake = intakeDay(itemId);
-    return ItemDetailPage({
-      item, images: learningImageFragments(itemId), evidence: getEvidenceView(itemId),
-      canDiscard: item.source.kind === 'material' || item.status === 'ready_for_reflection' || item.status === 'eligible_for_review',
-      reflected: reflection != null, reflection, error, returnTo, timeZone: ctx.timeZone,
-      eligible: [...recommend.recommended, ...recommend.others].some(candidate => candidate.id === itemId),
-      resumePracticeId: unfinishedPractice(itemId), reflectionPracticeId: history[0]?.id,
-      // 「隔几天」与掌握判定同一锚点（attemptDay 同一回退）：更早一次作答日，没有就是录入日（P0-3）。
-      practiceHistory: withHistoryAnchors(history, intake, attemptDay).map(record => ({
-        ...record,
-        generated_day: record.generated_at ? localDayText(new Date(record.generated_at), Intl.DateTimeFormat().resolvedOptions().timeZone) : null,
-      })),
-    });
-  };
-
-  r.get('/items/:id', page((request, response) => render(response, detail(String(request.params.id),null,str(request.query.returnTo)))));
-  r.post('/items/:id/practice', form, page((request,response) => {
-    const item = findItem(String(request.params.id)); // Same ownership / v2 checks as the reading route.
-    const returnTo = itemNotebookReturn(request.body?.returnTo,item);
-    const existing = unfinishedPractice(item.id);
-    if (existing) {
-      // A retried POST resumes the existing packet; GET detail never creates or prepares one.
-      requestPrint(existing, options.coachProvider, 'all');
-      response.redirect(303,`/s/practice/${existing}?item=${item.id}`);
-      return;
-    }
-    const result = createPractice({itemIds:[item.id]});
-    if (!result.ok) {
-      failed(response,'item_practice_ineligible');
-      const reason = item.status === 'temporarily_mastered'
-        ? '尚未到复习时间，先看看这题的订正和练习记录，或返回错题本选择其他题。'
-        : '这道题的练习资格已变化。请查看练习记录，或返回错题本选择其他题。';
-      render(response,detail(item.id,reason,returnTo),result.httpStatus);
-      return;
-    }
-    requestPrint(result.detail.id, options.coachProvider, 'all');
-    response.redirect(303,`/s/practice/${result.detail.id}?item=${item.id}`);
+  r.head('/items', (_request, response) => response.sendStatus(200));
+  r.head('/items/:id', page((request, response) => {
+    findItem(String(request.params.id));
+    response.sendStatus(200);
   }));
 
   r.get('/items/:id/category', page((request, response) => {
@@ -775,7 +531,7 @@ export function createWebClientRouter(options: WebClientOptions): Router {
       return;
     }
     const result = discardV2Item(itemId);
-    if (!result.ok) { failed(response, 'discard_refused'); render(response, detail(itemId, result.message,returnTo), result.httpStatus); return; }
+    if (!result.ok) { failed(response, 'discard_refused'); render(response, ErrorPage({ title: '题目没有移出错题本', detail: result.message }), result.httpStatus); return; }
     response.redirect(303, removedNotebookUrl(returnTo,itemId));
   }));
 
@@ -843,296 +599,6 @@ export function createWebClientRouter(options: WebClientOptions): Router {
     response.redirect(303, itemContextUrl(item,returnTo));
   }));
 
-  r.use(practiceRouter({ coachProvider: options.coachProvider, practiceReviewer:options.practiceReviewer, limiter: options.limiter, admission: options.admission, handwriting: options.handwriting, timeZone: ctx.timeZone, now: ctx.now }));
-
-  // ---------- 选这周要练的题 ----------
-  const choosePage = (request: Request, error?: string | null, reason?: string | null): ReactNode => {
-    // 默认勾选与练习页「今天该做」同一组；没到期的题在「其他可以选的」里。
-    return ChoosePage({ recommend: suggestedPractice(ctx.mobileDataDir), practiceSlot: getV2Settings().practiceSlot, caption: '', error, reason, ...(request.method === 'POST' ? { selectedIds: list(request.body?.itemIds) } : {}) });
-  };
-  r.get('/choose', page(async (request, response) => render(response, choosePage(request))));
-
-  r.post('/choose', form, page(async (request, response) => {
-    const itemIds = [...new Set(list(request.body?.itemIds).filter(id => ITEM_ID.test(id)))];
-    if (itemIds.length === 0) { failed(response, 'none_chosen'); render(response, choosePage(request, '至少选 1 道'), 400); return; }
-    if (itemIds.length > 8) { failed(response, 'too_many'); render(response, choosePage(request, '最多 8 道。想加这道，先去掉一道。'), 400); return; }
-    const slotChoice = str(request.body?.practiceSlot);
-    const practiceSlot = (slotChoice === '__other' ? str(request.body?.practiceSlotOther) : slotChoice).trim();
-    const result = createPractice({ itemIds, ...(practiceSlot ? { practiceSlot } : {}) });
-    if (!result.ok) {
-      failed(response, result.httpStatus === 409 ? 'conflict' : 'create_failed');
-      const message = result.httpStatus === 409 ? '有几道题刚刚变了，已经重新推荐。再看一眼。' : result.message;
-      render(response, choosePage(request, message, result.httpStatus === 409 ? result.message : null), result.httpStatus);
-      return;
-    }
-    requestPrint(result.detail.id, options.coachProvider, 'all');
-    response.redirect(303, `/s/practice/${result.detail.id}`);
-  }));
-
-  // ---------- 说说为什么错 ----------
-  const practiceOf = (practiceId: string): PracticeDetail => {
-    requireMatch(practiceId, PACKET_ID);
-    const found = getPractice(practiceId);
-    if (!found) throw new NotFound();
-    return found;
-  };
-  const remaining = (request: Request, practice: PracticeDetail, except?: string): PracticeDetail['items'] => {
-    const passed = readSkips(request).passedItems;
-    return practice.items.filter(item => !item.reflected && !passed.has(item.id) && item.id !== except);
-  };
-  const cardOf = (practice: PracticeDetail, itemId: string): { card: PracticeCard; index: number } => {
-    const index = practice.items.findIndex(item => item.id === itemId);
-    if (index < 0) throw new NotFound();
-    return { card: practice.items[index]!, index };
-  };
-  /** 去下一道：先让 AI 问一句（幂等），再跳到问答屏；没有了就去「说完了」。 */
-  const goNextWhy = async (response: Response, practiceId: string, queue: PracticeCard[]): Promise<void> => {
-    const next = queue[0];
-    if (!next) { response.redirect(303, `/s/why/${practiceId}`); return; }
-    await askFollowup(next.id, options.followupProvider);
-    response.redirect(303, `/s/why/${practiceId}/${next.id}`);
-  };
-
-  r.get('/why/:pid', page((request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const queue = remaining(request, practice);
-    if (queue.length === 0) { render(response, WhyDonePage({ practice })); return; }
-    render(response, WhyIntroPage({ practice, index: practice.items.indexOf(queue[0]!), total: practice.items.length, pending: queue.map(item => item.id) }));
-  }));
-
-  r.post('/why/:pid/start', page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    await goNextWhy(response, practice.id, remaining(request, practice));
-  }));
-
-  r.get('/why/:pid/:itemId', page((request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const { card, index } = cardOf(practice, String(request.params.itemId));
-    const turns = getV2Reflection(card.id)?.turns ?? [];
-    if (turns.length > 0 && turns.every(turn => turn.answer !== null)) { response.redirect(303, `/s/why/${practice.id}/${card.id}/confirm`); return; }
-    render(response, WhyAskPage({ practiceId: practice.id, card, index, total: practice.items.length, turns }));
-  }));
-
-  r.post('/why/:pid/:itemId/ask', page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const { card } = cardOf(practice, String(request.params.itemId));
-    const result = await askFollowup(card.id, options.followupProvider);
-    response.redirect(303, result.ok ? `/s/why/${practice.id}/${card.id}` : `/s/why/${practice.id}/${card.id}/confirm`);
-  }));
-
-  r.post('/why/:pid/:itemId/answer', form, page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const { card, index } = cardOf(practice, String(request.params.itemId));
-    const answer = str(request.body?.answer).trim();
-    const result = await answerFollowup(card.id, { answer }, options.followupProvider);
-    if (!result.ok && result.httpStatus === 400) {
-      failed(response, 'answer_invalid');
-      render(response, WhyAskPage({ practiceId: practice.id, card, index, total: practice.items.length, turns: getV2Reflection(card.id)?.turns ?? [], error: result.message, answer }), 400);
-      return;
-    }
-    if (result.ok && result.secondQuestion) { response.redirect(303, `/s/why/${practice.id}/${card.id}`); return; }
-    response.redirect(303, `/s/why/${practice.id}/${card.id}/confirm`);
-  }));
-
-  const confirmPage = (request: Request, practice: PracticeDetail, itemId: string, error?: string | null): ReactNode => {
-    const { card, index } = cardOf(practice, itemId);
-    const view = getV2Reflection(card.id);
-    return WhyConfirmPage({
-      practiceId: practice.id, card, index, total: practice.items.length, last: remaining(request, practice, card.id).length === 0,
-      suggestion: view?.suggestion ?? null, previous: view?.reflection ?? null, error,
-    });
-  };
-
-  r.get('/why/:pid/:itemId/confirm', page((request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    render(response, confirmPage(request, practice, String(request.params.itemId)));
-  }));
-
-  r.post('/why/:pid/:itemId/submit', form, page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const { card } = cardOf(practice, String(request.params.itemId));
-    const attemptState = str(request.body?.attemptState);
-    const cause = str(request.body?.cause);
-    const mastery = str(request.body?.masteryFeeling);
-    const missing = [
-      (ATTEMPT_STATES as readonly string[]).includes(attemptState) ? null : '当时怎么了',
-      (CAUSES as readonly string[]).includes(cause) ? null : '错在哪',
-      /^[0-3]$/.test(mastery) ? null : '有没有把握',
-    ].filter(Boolean);
-    if (missing.length > 0) { failed(response, 'missing'); render(response, confirmPage(request, practice, card.id, `还差：${missing.join('、')}`), 400); return; }
-    // 由学生自己点「提交」才写入；AI 只给过建议（领域规则）。
-    const result = submitV2Reflection(card.id, { attemptState, cause, masteryFeeling: Number(mastery), summary: str(request.body?.summary).replace(/\s+/g, ' ').trim().slice(0, 60) });
-    if (!result.ok) { failed(response, 'submit_failed'); render(response, confirmPage(request, practice, card.id, result.message), result.httpStatus); return; }
-    await goNextWhy(response, practice.id, remaining(request, practiceOf(practice.id), card.id));
-  }));
-
-  r.post('/why/:pid/:itemId/pass', page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const { card } = cardOf(practice, String(request.params.itemId));
-    const skips = readSkips(request);
-    skips.passedItems.add(card.id);
-    writeSkips(request, response, skips);
-    response.locals.trailSkip = 'item';
-    await goNextWhy(response, practice.id, practice.items.filter(item => !item.reflected && !skips.passedItems.has(item.id)));
-  }));
-
-  // ---------- 打印练习纸 ----------
-  const printState = (practiceId: string): PrintState => {
-    const status = getPrintStatus(practiceId,'all');
-    if (status.httpStatus !== 200) throw new NotFound();
-    const body = status.body as { status: string; progress?: { done: number; total: number }; snapshot?: PrintSnapshot; error?: string | null };
-    if (body.status === 'ready' && body.snapshot) return { status: 'ready', snapshot: body.snapshot };
-    if (body.status === 'preparing') return { status: 'preparing', done: body.progress?.done ?? 0, total: body.progress?.total ?? 0 };
-    if (body.status === 'failed') return { status: 'failed', error: body.error ?? null };
-    return { status: 'none' };
-  };
-
-  r.post('/print/:pid', page((request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    requestPrint(practice.id, options.coachProvider, 'all');
-    response.redirect(303, `/s/print/${practice.id}`);
-  }));
-
-  r.get('/print/:pid', page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const state = await loadToday(ctx, request);
-    const print = printState(practice.id);
-    render(response, PrintPage({ practiceId: practice.id, state: print, includeAnswers: request.query.answers === '1', caption: captionFor(state, 'print'), since: print.status === 'preparing' ? printStartedAt(practice.id) : null, now: ctx.now() }));
-  }));
-
-  r.get('/print/:pid/sheet', page((request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const state = printState(practice.id);
-    if (state.status !== 'ready') { response.redirect(303, `/s/print/${practice.id}`); return; }
-    render(response, SheetPage({ snapshot: state.snapshot, includeAnswers: request.query.answers === '1' }));
-  }));
-
-  // ---------- 录练习纸的结果（一题一屏，答案放在隐藏字段里一路带着，最后一次提交） ----------
-  const recordInfo = (practiceId: string) => {
-    const practice = practiceOf(practiceId);
-    if (!practice.generatedAt) return null;
-    const pending = practice.items.filter(item => item.status === 'packet_generated');
-    return { practice, pending, recorded: practice.items.length - pending.length, days: dayOptions(new Date(practice.generatedAt), ctx.now(), ctx.timeZone) };
-  };
-  const answerOf = (state: Record<string, string>, itemId: string): RecordAnswer => ({
-    completion: state[`c_${itemId}`] ?? '', correct: state[`k_${itemId}`] ?? '', stuck: state[`s_${itemId}`] ?? '', date: state[`d_${itemId}`] ?? state.date ?? '',
-  });
-  const NEEDS_CORRECT = new Set(['independent', 'hint1', 'hint2']);
-  const COMPLETION_VALUES = new Set(COMPLETIONS.map(([value]) => value));
-
-  r.get('/record/:pid', page((request, response) => {
-    const info = recordInfo(String(request.params.pid));
-    if (!info) { response.redirect(303, `/s/print/${String(request.params.pid)}`); return; }
-    if (info.pending.length === 0) { response.redirect(303, `/s/results/${info.practice.id}`); return; }
-    const rejected = str(request.query.rejected) ? `这道没提交上：${str(request.query.rejected).slice(0, 200)}` : null;
-    render(response, RecordDatePage({ practiceId: info.practice.id, days: info.days, state: {}, recorded: info.recorded, remaining: info.pending.length, rejected }));
-  }));
-
-  r.post('/record/:pid', form, page((request, response) => {
-    const info = recordInfo(String(request.params.pid));
-    if (!info) { response.redirect(303, `/s/print/${String(request.params.pid)}`); return; }
-    if (info.pending.length === 0) { response.redirect(303, `/s/results/${info.practice.id}`); return; }
-    const { practice, pending, days } = info;
-    const dayValues = new Set(days.map(day => day.value));
-    const ids = new Set(pending.map(item => item.id));
-    // 带过来的状态：共用日期 + 每题的答案。
-    const state: Record<string, string> = {};
-    const body = (request.body ?? {}) as Record<string, unknown>;
-    for (const [name, value] of Object.entries(body)) {
-      const match = /^([ckds])_(itm_[0-9a-f]{16})$/.exec(name);
-      if (match && ids.has(match[2]!) && typeof value === 'string' && value.length <= 100) state[name] = value;
-    }
-    const date = str(body.date);
-    if (dayValues.has(date)) state.date = date;
-    const at = Number(str(body.at));
-    const go = str(body.go);
-    const total = pending.length;
-    response.locals.trailAction = at === 0 ? 'submit:date' : go === 'prev' ? 'submit:prev' : at >= total ? 'submit:final' : 'submit:next';
-    const showItem = (index: number, error?: string | null): void => {
-      const card = pending[index]!;
-      render(response, RecordItemPage({ practiceId: practice.id, card, index, total, days, state, answer: answerOf(state, card.id), error }), error ? 400 : 200);
-    };
-    const showDate = (error?: string | null): void => {
-      render(response, RecordDatePage({ practiceId: practice.id, days, state, recorded: info.recorded, remaining: total, error }), error ? 400 : 200);
-    };
-    if (!Number.isInteger(at) || at < 0 || at > total) { showDate(); return; }
-    if (at === 0) {
-      if (!state.date) { failed(response, 'date_missing'); showDate('先选一下是哪天做的'); return; }
-      showItem(0);
-      return;
-    }
-    // 当前这道的答案并进状态。
-    const card = pending[at - 1]!;
-    const completion = str(body.completion);
-    if (COMPLETION_VALUES.has(completion)) state[`c_${card.id}`] = completion; else delete state[`c_${card.id}`];
-    const correct = str(body.correct);
-    if (NEEDS_CORRECT.has(completion) && (correct === 'yes' || correct === 'no')) state[`k_${card.id}`] = correct; else delete state[`k_${card.id}`];
-    const stuck = str(body.stuck).trim().slice(0, 100);
-    if (completion === 'not_solved' && stuck) state[`s_${card.id}`] = stuck; else delete state[`s_${card.id}`];
-    const itemDate = str(body.itemDate);
-    if (dayValues.has(itemDate) && itemDate !== state.date) state[`d_${card.id}`] = itemDate; else delete state[`d_${card.id}`];
-    if (go === 'prev') { if (at === 1) showDate(); else showItem(at - 2); return; }
-    if (!state[`c_${card.id}`]) { failed(response, 'completion_missing'); showItem(at - 1, '先选这道是怎么做的'); return; }
-    if (NEEDS_CORRECT.has(completion) && !state[`k_${card.id}`]) { failed(response, 'correct_missing'); showItem(at - 1, '对照练习纸最后一页的答案，选一下做对了没有'); return; }
-    if (at < total) { showItem(at); return; }
-    // 最后一道：一次提交全部（服务器逐条判定）。
-    if (!state.date) { failed(response, 'date_missing'); showDate('先选一下是哪天做的'); return; }
-    for (let index = 0; index < total; index += 1) {
-      if (!state[`c_${pending[index]!.id}`]) { failed(response, 'item_missing'); showItem(index, '这道还没录'); return; }
-    }
-    const results = pending.map(item => {
-      const c = state[`c_${item.id}`]!;
-      return {
-        itemId: item.id, completion: c, performedOn: state[`d_${item.id}`] ?? state.date!,
-        ...(NEEDS_CORRECT.has(c) ? { correct: state[`k_${item.id}`] === 'yes' } : {}),
-        ...(state[`s_${item.id}`] ? { stuckStep: state[`s_${item.id}`] } : {}),
-      };
-    });
-    const outcome = submitReturns(practice.id, { results });
-    if (!outcome.ok) { failed(response, 'return_failed'); showDate(outcome.message); return; }
-    const rejected = outcome.results.find(entry => !entry.ok);
-    if (rejected) {
-      failed(response, 'return_rejected');
-      const label = pending.find(item => item.id === rejected.itemId)?.shortId ?? '';
-      response.redirect(303, `/s/record/${practice.id}?rejected=${encodeURIComponent(`${label} ${rejected.error ?? ''}`.trim())}`);
-      return;
-    }
-    response.redirect(303, `/s/results/${practice.id}`);
-  }));
-
-  // ---------- 这次的结果 / 以前的练习 ----------
-  r.get('/results/:pid', page(async (request, response) => {
-    const practice = practiceOf(String(request.params.pid));
-    const summary = getReturnSummary(practice.id);
-    if (!summary) throw new NotFound();
-    const state = await loadToday(ctx, request);
-    const bar = nextStepBar(state, null);
-    const next: BarButton = bar.primary && !('disabled' in bar.primary && bar.primary.disabled) ? bar.primary : { title: '返回错题本', key: 'goHome', href: '/s/' };
-    render(response, ResultsPage({ practice, summary, next }));
-  }));
-
-  const dashboard = (response:Response, error?:string, status=200): void => {
-    const recommendation=suggestedPractice(ctx.mobileDataDir);
-    const tasks=listLearningPractices('all', -1).map(p=>({
-      practice:getPractice(p.id)!,lifecycle:taskLifecycle(p.id),recorded:Object.keys(practiceProgress(p.id).answers).length,received:submissionState(p.id).photos.length,reviewStatus:submissionState(p.id).status,
-    }));
-    render(response,PracticeDashboardPage({tasks,activeId:activePractice()?.id??null,recommendation,requestKey:crypto.randomUUID(),error}),status);
-  };
-  r.get('/practices',page((_request,response)=>dashboard(response)));
-  r.post('/practices/start',form,page((request,response)=>{
-    const result=startSuggestedPractice(ctx.mobileDataDir,str(request.body?.key));
-    if(!result.ok){dashboard(response,result.message,result.httpStatus);return;}
-    if (taskLifecycle(result.detail.id) !== 'cancelled') requestPrint(result.detail.id, options.coachProvider, 'all');
-    response.redirect(303,`/s/practice/${result.detail.id}`);
-  }));
-  for(const [action,lifecycle] of [['pause','paused'],['resume','active'],['cancel','cancelled']] as const){
-    r.post(`/practice/:pid/${action}`,form,page((request,response)=>{
-      const p=practiceOf(String(request.params.pid));
-      try{setTaskLifecycle(p.id,lifecycle);}catch(error){dashboard(response,error instanceof Error?error.message:'任务没有更新',409);return;}
-      response.redirect(303,action==='cancel'&&request.body?.next==='choose'?'/s/choose':'/s/practices');
-    }));
-  }
-
   // ---------- 设置 ----------
   /** 设置页的账号身份标签：只有邀请码网关 worker 模式才有（locals 由上面的内部头中间件写入）；旧独立版一律不显示。 */
   const accountRoleOf = (response: Response): AccountRole | null =>
@@ -1151,15 +617,6 @@ export function createWebClientRouter(options: WebClientOptions): Router {
     // A notebook filter remembered from the old stage would hide new questions.
     clearCookie(request, response, COOKIE.itemsGrade);
     audit('student_grade_updated', 'student', requireProfile().id);
-    response.redirect(303, '/s/settings');
-  }));
-
-  // 兼容已打开的旧网页；新设置页不再提供做题时段与原卷位置表单。
-  r.post('/settings', form, page((request, response) => {
-    const slotChoice = str(request.body?.practiceSlot);
-    const practiceSlot = (slotChoice === '__other' ? str(request.body?.practiceSlotOther) : slotChoice).trim();
-    const result = updateV2Settings({ practiceSlot, paperLocation: str(request.body?.paperLocation) });
-    if (!result.ok) { failed(response, 'settings_invalid'); render(response, ErrorPage({ title: '设置没有保存', detail: '请重新打开设置页。', reason: result.message }), 400); return; }
     response.redirect(303, '/s/settings');
   }));
 
@@ -1214,13 +671,6 @@ export function createWebClientRouter(options: WebClientOptions): Router {
     }
     response.type('image/jpeg').send(await displayImage(request.query.scope === 'full' ? await getItemFullCrop(itemId) : await getQuestionCrop(itemId), displaySize(request.query.s)));
   }));
-  r.get('/img/print/:pid/:name', page(async (request, response) => {
-    const media = readPrintMedia(requireMatch(String(request.params.pid), PACKET_ID), String(request.params.name), 'all');
-    if (!media) throw new NotFound();
-    // 练习纸上（打印）用原图；手机上看的那一道、打印前看一眼的截图用缩小的。
-    response.type('image/jpeg').send(await displayImage(media, displaySize(request.query.s)));
-  }));
-
   r.use((_request, response) => render(response, ErrorPage({ title: '这一页不存在', detail: '可能链接不完整。回到错题本接着做。' }), 404));
 
   const errors: ErrorRequestHandler = (error, request, response, _next) => {

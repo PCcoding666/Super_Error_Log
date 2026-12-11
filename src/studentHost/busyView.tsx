@@ -15,7 +15,7 @@ function CapacityPage(props: CapacityFacts & { retryHref: string }): ReactNode {
       </section>
       <section className="card">
         <p data-testid="capacity-retry">这一页每 {CAPACITY_RETRY_SECONDS} 秒会自己重试，进得去就直接打开，不用一直点刷新。可以先把手机放一边。</p>
-        <p className="muted small">已经传上去的照片、错题和练习都存在服务器上，不会丢；还没传完的照片先存在这台手机上，进去后回到拍照页会接着传。</p>
+        <p className="muted small">已经传上去的照片和错题都存在服务器上，不会丢；还没传完的照片先存在这台手机上，进去后回到拍照页会接着传。</p>
       </section>
     </Page>
   );

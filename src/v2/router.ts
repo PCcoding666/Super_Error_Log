@@ -8,13 +8,9 @@ import { getQuestionCrop } from '../services/evidenceService.js';
 import { getItemFullCrop } from './fullCrop.js';
 import { audit } from '../services/eventLog.js';
 import { discardV2Item, getWeek, isV2Item, restoreV2Item } from './weekService.js';
-import { getV2Settings, updateV2Settings } from './settingsService.js';
-import { createPractice, getPractice, listPractices, recommendPractice } from './practiceService.js';
-import { getReturnSummary, submitReturns } from './returnService.js';
 import { answerFollowup, askFollowup, getV2Reflection, submitV2Reflection } from './reflectionService.js';
 import { acceptCorrection, directCorrection, getCorrectionsReport, getEvidenceView, proposeCorrection } from './correctionService.js';
-import { getPrintStatus, readPrintMedia, requestPrint } from './printService.js';
-import type { FollowupProvider, CorrectionProvider, CoachProvider } from '../ai/provider.js';
+import type { FollowupProvider, CorrectionProvider } from '../ai/provider.js';
 import { getTranscriber, type SpeechTranscriber } from '../ai/asr.js';
 import type { RateLimiter } from '../mobile/rateLimit.js';
 import { TRANSCRIBE_MAX_BYTES, transcribeClip } from './transcribe.js';
@@ -30,8 +26,6 @@ export interface V2RouterOptions {
   followupProvider?: FollowupProvider;
   /** T4e 修订建议模型能力；缺省走全局 getCorrectionProvider()（mock 模式为确定性实现）。 */
   correctionProvider?: CorrectionProvider;
-  /** T5 打印快照提示/答案模型能力；缺省走全局 getCoachProvider()（mock 模式为确定性实现）。 */
-  coachProvider?: CoachProvider;
   /** 语音转写（POST /reflections/transcribe）；缺省走全局 getTranscriber()（mock 模式为固定转写）。 */
   transcriber?: SpeechTranscriber;
   /** 云端模式的限流器：转写每设备另有一档（回环模式不限流，传 null）。设备 ID 由挂载方的鉴权中间件放在 response.locals.deviceId。 */
@@ -39,7 +33,7 @@ export interface V2RouterOptions {
 }
 
 /**
- * /v2 手机接口路由（v2.0 T2 起装配；T4a 增加本周错题卡片、删/恢复、学生设置）。
+ * /v2 手机接口路由（v2.0 T2 起装配；T4a 增加本周错题卡片、删/恢复）。
  * 鉴权由挂载方统一施加（与 /v1 同一中间件：云端设备令牌 / 回环共享令牌），本路由器不再鉴权。
  */
 export function createV2Router(options: V2RouterOptions = {}): Router {
@@ -52,15 +46,10 @@ export function createV2Router(options: V2RouterOptions = {}): Router {
     return options.mobileDataDir;
   };
 
-  // Every legacy entrypoint gates the entire packet/item before service or media access.
+  // Every legacy entrypoint gates the item before service or media access.
   r.use('/items/:id', (request,response,next)=>{
     if(!isV2Item(String(request.params.id))){notFound(response,'题目不存在或不属于手机上传。');return;}next();
   });
-  r.use('/practice/:id', (request,response,next)=>{
-    const id=String(request.params.id);if(id==='recommend'){next();return;}
-    if(!getPractice(id)){notFound(response,'练习不存在。');return;}next();
-  });
-
   r.get('/health', (_request, response) => {
     response.json({ protocolVersion: V2_PROTOCOL_VERSION });
   });
@@ -80,7 +69,7 @@ export function createV2Router(options: V2RouterOptions = {}): Router {
   });
 
   r.get('/week', (_request, response) => {
-    response.json(getWeek(mobileDataDir()));
+    response.json(getWeek(mobileDataDir(), true));
   });
 
   // 整题裁图：仅限 v2 来源的题。T4f：scope=full 返回整题大图（题干 + 全部手写区域，不遮白）。
@@ -112,76 +101,6 @@ export function createV2Router(options: V2RouterOptions = {}): Router {
     const result = restoreV2Item(String(request.params.id));
     if (!result.ok) { response.status(result.httpStatus).json({ error: { code: result.httpStatus === 404 ? 'not_found' : 'conflict', message: result.message } }); return; }
     response.json({ id: String(request.params.id), status: result.status });
-  });
-
-  r.get('/settings', (_request, response) => {
-    response.json(getV2Settings());
-  });
-
-  r.put('/settings', express.json({ limit: '16kb', strict: true }), (request, response) => {
-    const result = updateV2Settings(request.body);
-    if (!result.ok) { response.status(400).json({ error: { code: 'invalid_request', message: result.message } }); return; }
-    response.json(result.settings);
-  });
-
-  // T4b：本周推荐与建练习。/practice/recommend 必须先于 /practice/:id 注册。
-  r.get('/practice/recommend', (_request, response) => {
-    response.json(recommendPractice(mobileDataDir()));
-  });
-
-  r.post('/practice', express.json({ limit: '16kb', strict: true }), (request, response) => {
-    const result = createPractice(request.body);
-    if (!result.ok) {
-      response.status(result.httpStatus).json({ error: { code: result.httpStatus === 400 ? 'invalid_request' : 'conflict', message: result.message } });
-      return;
-    }
-    response.json(result.detail);
-  });
-
-  r.get('/practice', (_request, response) => {
-    response.json({ packets: listPractices() });
-  });
-
-  r.get('/practice/:id', (request, response) => {
-    const detail = getPractice(String(request.params.id));
-    if (!detail) { notFound(response, '练习不存在。'); return; }
-    response.json(detail);
-  });
-
-  // T5：打印快照（D17：服务器冻结内容，PDF 由手机生成）。仅限 v2 练习包。幂等。
-  r.post('/practice/:id/print', (request, response) => {
-    const result = requestPrint(String(request.params.id), options.coachProvider);
-    if (result.httpStatus === 404) { notFound(response, '练习不存在。'); return; }
-    response.status(result.httpStatus).json(result.body);
-  });
-
-  r.get('/practice/:id/print', (request, response) => {
-    const result = getPrintStatus(String(request.params.id));
-    if (result.httpStatus === 404) { notFound(response, '练习不存在。'); return; }
-    response.json(result.body);
-  });
-
-  r.get('/practice/:id/print/media/:name', (request, response) => {
-    const media = readPrintMedia(String(request.params.id), String(request.params.name));
-    if (!media) { notFound(response, '快照图片不存在。'); return; }
-    response.type('image/jpeg').set('Cache-Control', 'private, no-store').send(media);
-  });
-
-  // T4d：回传（形状错 400、规则错逐条 ok:false）与回报。仅限 v2 练习包。
-  r.post('/practice/:id/return', express.json({ limit: '16kb', strict: true }), (request, response) => {
-    const result = submitReturns(String(request.params.id), request.body);
-    if (!result.ok) {
-      const code = result.httpStatus === 404 ? 'not_found' : 'invalid_request';
-      response.status(result.httpStatus).json({ error: { code, message: result.message } });
-      return;
-    }
-    response.json({ results: result.results });
-  });
-
-  r.get('/practice/:id/summary', (request, response) => {
-    const summary = getReturnSummary(String(request.params.id));
-    if (!summary) { notFound(response, '练习不存在。'); return; }
-    response.json(summary);
   });
 
   // T4c：AI 追问与复盘。仅限 v2 来源的题；Web 的 submitReflection 路径不变。

@@ -8,8 +8,6 @@ export interface HomeData {
   aiDegraded: boolean;
   pendingCorrection: number;
   pendingReflection: number;
-  eligibleCount: number;
-  activePacket: { id: string; status: string; plannedDate: string | null; total: number; attempted: number } | null;
   recentBatch: { id: string; status: string; total: number; done: number; failed: number } | null;
 }
 
@@ -17,7 +15,7 @@ export function HomePage(props: { role: Role; data: HomeData; flash?: { ok?: str
   const d = props.data;
   return (
     <Layout title="首页" role={props.role} flash={props.flash} refreshSeconds={d.recentBatch?.status === 'processing' ? 3 : undefined}>
-      <h1>周末好，{d.nickname}</h1>
+      <h1>你好，{d.nickname}</h1>
       <p className="muted">
         当前为{d.aiMode === 'mock' ? '演示模式（未连接真实 AI 服务，所有识别为本地模拟）' : '真实 AI 模式'}
         {d.aiMode !== 'mock' ? '（真实调用需有效本机配置）' : ''}。
@@ -54,22 +52,6 @@ export function HomePage(props: { role: Role; data: HomeData; flash?: { ok?: str
               <span className="muted">③ 没有待反思的题</span>
             )}
           </li>
-          <li>
-            {d.eligibleCount > 0 ? (
-              <span>
-                ④ 有 <strong>{d.eligibleCount}</strong> 道题可安排 —— <a href="/plan">生成本周复习包</a>
-              </span>
-            ) : (
-              <span className="muted">④ 暂无足够题目生成复习包</span>
-            )}
-          </li>
-          {d.activePacket ? (
-            <li>
-              ⑤ 当前复习包（{d.activePacket.attempted}/{d.activePacket.total} 已回传）——
-              <a href={`/packets/${d.activePacket.id}`}>查看/打印</a> ·{' '}
-              <a href={`/packets/${d.activePacket.id}/return`}>回传结果</a>
-            </li>
-          ) : null}
         </ul>
       </section>
 

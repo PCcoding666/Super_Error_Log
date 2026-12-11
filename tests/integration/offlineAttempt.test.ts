@@ -1,9 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chromium } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createApp } from '../../src/app.js';
 import { dbPath } from '../../src/config.js';
 import { getDb, resetDbForTest } from '../../src/db/connection.js';
 import { attemptsForPacket, recordAttempt } from '../../src/services/attemptService.js';
@@ -18,9 +16,6 @@ const realItems = [
   'itm_real_before_print',
   'itm_real_same_day',
   'itm_real_delay',
-  'itm_real_route',
-  'itm_real_unrecorded',
-  'itm_real_browser',
   'itm_runtime_completion',
   'itm_runtime_correct',
   'itm_runtime_stuck_type',
@@ -39,12 +34,6 @@ function tomorrow(): string {
   const date = new Date();
   date.setDate(date.getDate() + 1);
   return localDay(date);
-}
-
-function inputTag(html: string, name: string): string {
-  const tag = html.match(new RegExp(`<input[^>]*name="${name}"[^>]*>`))?.[0];
-  if (!tag) throw new Error(`missing input ${name}`);
-  return tag;
 }
 
 function insertFixtureData(): void {
@@ -254,83 +243,4 @@ describe.sequential('离线真实作答日期', () => {
     }
   });
 
-  it('passes each submitted date through HTTP and renders recorded dates disabled without defaulting fresh rows', async () => {
-    const server = createApp().listen(0, '127.0.0.1');
-    await new Promise<void>((resolve) => server.once('listening', resolve));
-    try {
-      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-      const body = new URLSearchParams({
-        [`completion_itm_real_route`]: 'independent',
-        [`correct_itm_real_route`]: '1',
-        [`performed_itm_real_route`]: '2026-09-04',
-      });
-      const invalidBody = new URLSearchParams({
-        [`completion_itm_real_bad_calendar`]: 'independent',
-        [`correct_itm_real_bad_calendar`]: '1',
-        [`performed_itm_real_bad_calendar`]: '2026-02-30',
-      });
-      const invalidResponse = await fetch(`${base}/packets/${REAL_PACKET}/return`, {
-        method: 'POST',
-        body: invalidBody,
-        redirect: 'manual',
-      });
-      expect(invalidResponse.status).toBe(302);
-      expect(invalidResponse.headers.get('location')).toContain('err=');
-      expect(attemptsForPacket(REAL_PACKET).some((row) => row.item_id === 'itm_real_bad_calendar')).toBe(false);
-
-      const response = await fetch(`${base}/packets/${REAL_PACKET}/return`, {
-        method: 'POST',
-        body,
-        redirect: 'manual',
-      });
-      expect(response.status).toBe(302);
-      expect(response.headers.get('location')).toContain('ok=');
-      expect(attemptsForPacket(REAL_PACKET).find((row) => row.item_id === 'itm_real_route')?.performed_at)
-        .toBe('2026-09-04');
-
-      const page = await fetch(`${base}/packets/${REAL_PACKET}/return`);
-      const html = await page.text();
-      expect(html).toContain('请填写纸上真实作答日期');
-      const recordedDate = inputTag(html, 'performed_itm_real_route');
-      expect(recordedDate).toContain('type="date"');
-      expect(recordedDate).toContain('value="2026-09-04"');
-      expect(recordedDate).toContain('disabled=""');
-      expect(inputTag(html, 'completion_itm_real_route')).toContain('disabled=""');
-      expect(inputTag(html, 'correct_itm_real_route')).toContain('disabled=""');
-      expect(inputTag(html, 'stuck_itm_real_route')).toContain('disabled=""');
-      const freshDate = inputTag(html, 'performed_itm_real_unrecorded');
-      expect(freshDate).toContain('type="date"');
-      expect(freshDate).not.toContain('value=');
-    } finally {
-      server.close();
-    }
-  });
-
-  it('lets the browser submit one selected item without dates on untouched items', async () => {
-    const server = createApp().listen(0, '127.0.0.1');
-    await new Promise<void>((resolve) => server.once('listening', resolve));
-    const browser = await chromium.launch();
-    try {
-      const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-      const page = await browser.newPage();
-      await page.goto(`${base}/packets/${REAL_PACKET}/return`);
-      await page.locator('input[name="completion_itm_real_browser"][value="independent"]').check();
-      await page.locator('input[name="correct_itm_real_browser"][value="1"]').check();
-      await page.locator('input[name="performed_itm_real_browser"]').fill('2026-09-04');
-
-      const form = page.locator(`form[action="/packets/${REAL_PACKET}/return"]`);
-      expect(await form.evaluate((element) => (element as HTMLFormElement).checkValidity())).toBe(true);
-      await Promise.all([
-        page.waitForURL(/\?ok=/),
-        form.locator('button[type="submit"]').click(),
-      ]);
-
-      expect(attemptsForPacket(REAL_PACKET).find((row) => row.item_id === 'itm_real_browser')?.performed_at)
-        .toBe('2026-09-04');
-      expect(attemptsForPacket(REAL_PACKET).some((row) => row.item_id === 'itm_real_unrecorded')).toBe(false);
-    } finally {
-      await browser.close();
-      server.close();
-    }
-  }, 30_000);
 });

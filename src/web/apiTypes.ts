@@ -17,9 +17,6 @@ export interface DebugTraceBadge {
   lastFailureRule?: string | null;
 }
 
-/** 错题本的四档状态（见 notebook.ts）。 */
-export type NotebookStatusGroup = 'todo' | 'practicing' | 'mastered' | 'stable';
-
 export interface NotebookItem {
   id: string;
   shortId: string | null;
@@ -29,8 +26,6 @@ export interface NotebookItem {
   knowledgeTags: string[];
   /** 题干摘录；没有可读文字时为空串。 */
   excerpt: string;
-  status: NotebookStatusGroup;
-  statusLabel: string;
   /** 缩略图（题干裁图）。 */
   thumb: string;
   /** 录入日 YYYY-MM-DD；旧数据可能为 null。 */
@@ -46,17 +41,15 @@ export interface NotebookResponse {
   stages: string[];
   chapter: string;
   chapters: string[];
-  status: NotebookStatusGroup | '';
   /** 二级标题（知识点）筛选；空串为全部。 */
   tag: string;
   /** 这个学科和学段下出现过的知识点。 */
   tags: string[];
   q: string;
-  /** 这个学科和学段下的总数（不受章节 / 状态 / 搜索影响）。 */
+  /** 这个学科和学段下的总数（不受章节 / 知识点 / 搜索影响）。 */
   total: number;
   /** 当前筛选结果数。 */
   shown: number;
-  todo: number;
   groups: NotebookGroup[];
   /** 还在找题的数量：旧照片仍在识别，加上材料里最新一条提取为排队或进行中的份数。失败的不算。空状态时提示「AI 还在找题」。 */
   finding: number;

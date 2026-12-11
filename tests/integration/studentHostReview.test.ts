@@ -237,7 +237,7 @@ it('blocks repeated failed login attempts from the same actual IP', async () => 
   }
 });
 
-it.each(['/s/login', '/s/logout', '/s/settings', '/s/voice'])('rejects null Origin on %s', async route => {
+it.each(['/s/login', '/s/logout', '/s/settings/grade', '/s/voice'])('rejects null Origin on %s', async route => {
   const env = await setup();
   const response = await env.post(route, { origin: 'null' });
   expect(response.status).toBe(403);
@@ -247,7 +247,7 @@ it.each(['/s/login', '/s/logout', '/s/settings', '/s/voice'])('rejects null Orig
 it('rejects cross-site and wrong-scheme business submissions before proxying', async () => {
   const env = await setup();
   for (const headers of ([{ origin: 'https://attacker.invalid' }, { origin: env.base.replace('http:', 'https:') }, { 'sec-fetch-site': 'cross-site' }] as Array<Record<string, string>>)) {
-    const response = await env.post('/s/settings', headers);
+    const response = await env.post('/s/settings/grade', headers);
     expect(response.status).toBe(403);
     expect(env.calls()).toBe(0);
   }
@@ -255,9 +255,9 @@ it('rejects cross-site and wrong-scheme business submissions before proxying', a
 
 it('normal delayed POST and GET responses survive completion of the request body', async () => {
   const env = await setup();
-  const result = await env.post('/s/settings', {}, 'practiceSlot=weekend');
+  const result = await env.post('/s/settings/grade', {}, 'grade=exam');
   expect(result.status).toBe(200);
-  expect(await result.json()).toMatchObject({ body: 'practiceSlot=weekend', path: '/s/settings' });
+  expect(await result.json()).toMatchObject({ body: 'grade=exam', path: '/s/settings/grade' });
   const get = await fetch(env.base + '/s/', { headers: { cookie: env.cookie }, signal: AbortSignal.timeout(3000) });
   expect(get.status).toBe(200);
   expect((await get.json()).path).toBe('/s/');

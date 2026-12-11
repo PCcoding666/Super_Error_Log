@@ -165,12 +165,6 @@ describe('legacy GET pages redirect to the SPA (#217)', () => {
     expect(grade.status).toBe(303);
     expect(grade.headers.get('location')).toBe('/s/settings');
     await browser.form('/s/settings/grade', { grade: '初中' });
-    // 旧选题表单：空提交由处理器渲染 400，而不是被重定向。
-    const choose = await browser.form('/s/choose', {});
-    expect(choose.status).toBe(400);
-    expect(await choose.text()).toContain('至少选 1 道');
-    const select = await browser.form('/s/items/select', {});
-    expect(select.status).toBe(400);
     // 材料路由的 POST /s/capture 拒绝处理器仍在。
     const capture = await browser.json('/s/capture', {});
     expect(capture.status).toBe(400);
@@ -211,20 +205,6 @@ describe('legacy GET pages redirect to the SPA (#217)', () => {
     }
   });
 
-  it('practice image routes below the redirected pages still work', async () => {
-    const { browser, itemId } = await setup();
-    const created = await browser.form('/s/choose', { itemIds: itemId });
-    expect(created.status).toBe(303);
-    const pid = created.headers.get('location')!.split('/').pop()!;
-    expect(pid).toMatch(/^pkt_/);
-    // 练习页本身已重定向，但它的作答照片 / 提交照片接口不在表里。
-    const work = await browser.get(`/s/practice/${pid}/${itemId}/work/${crypto.randomUUID()}/image`);
-    expect(work.status).toBe(404);
-    expect(work.headers.get('location')).toBeNull();
-    const submission = await browser.get(`/s/practice/${pid}/submission/${crypto.randomUUID()}/image`);
-    expect(submission.status).toBe(404);
-    expect(submission.headers.get('location')).toBeNull();
-  });
 });
 
 /** 旧外壳的痕迹：底部标签栏、设置齿轮、指向旧页面的链接。 */

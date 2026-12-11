@@ -110,6 +110,52 @@ test('直接访问旧错题本 /s/items 落在单页应用错题本', async ({ p
   } finally { await g.close(); }
 });
 
+test('旧练习书签回到错题本，仍能打开以前收录的题和 AI 解答', async ({ page }) => {
+  const g = await materialGateway({ pages: [{ parts: [
+    { role: 'question', number: '1', text: '1. Solve x + 1 = 3' },
+    { role: 'student_work', number: '1', text: 'x = 3' },
+    { role: 'teacher_mark', number: '1', text: '×' },
+  ] }] });
+  try {
+    await enterWithFiledItem(page, g);
+    await g.age();
+    const stored = (await g.snapshot()).error_item!;
+    expect(stored).toHaveLength(1);
+    const itemId = stored[0]!.id as string;
+    const { draftNamespace } = await (await page.request.get(g.base + '/s/materials/session')).json();
+    for (const path of ['/s/choose', '/s/items/' + itemId + '/practice', '/s/practices/start']) {
+      const response = await page.request.post(g.base + path, {
+        headers: { origin: g.base },
+        form: { namespace: draftNamespace, itemIds: itemId, key: crypto.randomUUID() },
+        maxRedirects: 0,
+      });
+      expect(response.status(), path).toBe(404);
+    }
+    for (const path of [
+      '/s/practices', '/s/choose', '/s/practice/pkt_old', '/s/practice/pkt_old/submit',
+      '/s/practice/pkt_old/feedback', '/s/why/pkt_old', '/s/print/pkt_old',
+      '/s/print/pkt_old/sheet', '/s/record/pkt_old', '/s/results/pkt_old',
+    ]) {
+      const response = await page.request.get(g.base + path, { maxRedirects: 0 });
+      expect(response.status(), path).toBe(303);
+      expect(response.headers().location, path).toBe('/s/');
+    }
+
+    await page.goto(g.base + '/s/print/pkt_old/sheet');
+    await expect(page).toHaveURL(g.base + '/s/');
+    await expect(page.getByTestId('item-card')).toHaveCount(1);
+    await expect(page.getByRole('link', { name: /选题练习|打印练习|继续练习/ })).toHaveCount(0);
+    await page.getByTestId('item-card').click();
+    await expect(page.getByTestId('question-text')).toContainText('Solve x + 1 = 3');
+    await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20000 });
+    await page.getByTestId('item-answer').click();
+    await expect(page.getByTestId('solution-answer')).toContainText('【mock】');
+    const after = await g.snapshot();
+    expect(after.review_packet).toHaveLength(0);
+    expect(after.review_attempt).toHaveLength(0);
+  } finally { await g.close(); }
+});
+
 test('未选学段的新账号访问旧入口 /s/capture 与 /s/items/:id 时先选学段，不卡在错误页', async ({ page }) => {
   const g = await materialGateway();
   try {

@@ -1,5 +1,5 @@
 /**
- * E2E 核心旅程 J1–J8（串行，共享同一浏览器上下文与数据）。
+ * 本地演示版的串行验收。各用例共享这次运行的合成数据库。
  * 启动：playwright.config.ts webServer 以 mock AI + data-e2e 独立数据目录启动。
  */
 import fs from 'node:fs';
@@ -92,69 +92,32 @@ test('J3 最小反思：一键采纳或逐项四选，AI 不预选、掌握感�
   await expect(page.locator('form')).toHaveCount(0);
 });
 
-let packetUrl = '';
-
-test('J4 复习包：可解释推荐 → 8 题 → A4 PDF', async ({ page }) => {
-  await page.goto('/plan');
-  await expect(page.locator('input[name="item_ids"]:checked')).toHaveCount(8);
-  await expect(page.locator('body')).toContainText('值得延迟重做'); // 可解释性可见
-  await page.getByRole('button', { name: '确认计划并生成复习包' }).click();
-  await expect(page).toHaveURL(/\/packets\/.+/);
-  packetUrl = page.url();
-
-  await page.getByRole('button', { name: '生成 A4 打印 PDF' }).click();
-  await expect(page).toHaveURL(/ok=/);
-
-  const [req] = await Promise.all([page.waitForEvent('download').catch(() => null), page.locator(`a[href$="/pdf"]`).first().click()]);
-  void req;
-  // 直接请求校验 PDF 可下载
-  const res = await page.request.get(`${packetUrl}/pdf`);
-  expect(res.status()).toBe(200);
-  expect(res.headers()['content-type']).toContain('application/pdf');
-  const body = await res.body();
-  expect(body.length).toBeGreaterThan(10000);
-  expect(body.subarray(0, 5).toString()).toBe('%PDF-');
-
-  // 打印预览：含演算区与勾选框
-  await page.goto(`${packetUrl}/print-preview`);
-  await expect(page.locator('body')).toContainText('演算区');
-  await expect(page.locator('body')).toContainText('独立完成');
-});
-
-test('J5 回传：混合结果各自正确流转', async ({ page }) => {
-  await page.goto(`${packetUrl}/return`);
-  const names: string[] = await page.$$eval(
-    'input[type="radio"][name^="completion_"]',
-    (els) => [...new Set(els.map((e) => e.getAttribute('name')!))],
-  );
-  const ids = names.map((n) => n.replace('completion_', ''));
-  expect(ids).toHaveLength(8);
-  const plan = [
-    { c: 'independent', ok: '1' }, { c: 'independent', ok: '1' }, { c: 'independent', ok: '1' },
-    { c: 'independent', ok: '1' }, { c: 'independent', ok: '1' },
-    { c: 'hint_used', ok: '1' }, { c: 'independent', ok: '0' }, { c: 'unfinished', ok: '0' },
-  ];
-  for (let i = 0; i < ids.length; i++) {
-    await page.check(`input[name="completion_${ids[i]}"][value="${plan[i]!.c}"]`);
-    await page.check(`input[name="correct_${ids[i]}"][value="${plan[i]!.ok}"]`);
-    // Synthetic workflow records an immediate attempt, never pretends a real delayed result.
-    const today = await page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; });
-    await page.fill(`input[name="performed_${ids[i]}"]`, today);
+test('旧练习下线后，错题仍可查看，选题、打印和回传均已关闭', async ({ page }) => {
+  for (const path of ['/', '/reflect', '/items']) {
+    await page.goto(path);
+    await expect(page.locator('a[href="/plan"], a[href^="/packets/"]')).toHaveCount(0);
   }
-  await page.getByRole('button', { name: '提交回传结果' }).click();
-  await expect(page).toHaveURL(/ok=/);
-  await expect(page.locator('body')).toContainText('已记录 8');
+  const firstItem = page.locator('main a[href^="/items/"]').first();
+  await expect(firstItem).toBeVisible();
+  const itemPath = (await firstItem.getAttribute('href'))!;
+  await firstItem.click();
+  await expect(page).toHaveURL(new URL(itemPath, page.url()).href);
 
-  await page.goto('/items?status=needs_recheck');
-  // Recommendations mix subjects; assert the three actual returned item IDs, not a random subject prefix.
-  for (const id of ids.slice(5)) await expect(page.locator(`a[href="/items/${id}"]`)).toBeVisible();
-  await expect(page.locator('main .list > li')).toHaveCount(3);
+  const itemId = itemPath.split('/').at(-1)!;
+  const packetPath = '/packets/pkt_retired';
+  for (const path of ['/plan', packetPath, packetPath + '/print-preview', packetPath + '/pdf', packetPath + '/return']) {
+    expect((await page.request.get(path, { maxRedirects: 0 })).status(), path).toBe(404);
+  }
+  for (const path of ['/plan', packetPath + '/generate', packetPath + '/return', packetPath + '/return-upload']) {
+    expect((await page.request.post(path, { form: { item_ids: itemId }, maxRedirects: 0 })).status(), path).toBe(404);
+  }
 });
 
 test('J6 趋势：薄弱标签与复发预警可见', async ({ page }) => {
   await page.goto('/trends');
   await expect(page.locator('body')).toContainText('薄弱');
   await expect(page.locator('body')).toContainText('复发');
+  await expect(page.getByRole('heading', { name: '掌握状态分布' })).toHaveCount(0);
 });
 
 test('J7 幂等：同批文件重复上传全部标记重复', async ({ page }) => {
@@ -170,7 +133,8 @@ test('J7 幂等：同批文件重复上传全部标记重复', async ({ page }) 
 test('J8 权限：家长只见聚合，受限资源 403', async ({ page }) => {
   await page.goto('/role/parent');
   await expect(page).toHaveURL(/\/parent/);
-  await expect(page.locator('body')).toContainText('完成'); // 聚合区
+  await expect(page.getByRole('heading', { name: /知识点/ })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /每周任务完成情况|各学科掌握趋势/ })).toHaveCount(0);
 
   const denied = await page.request.get('/items');
   expect(denied.status()).toBe(403);

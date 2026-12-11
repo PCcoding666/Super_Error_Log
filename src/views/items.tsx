@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import type { Role } from '../domain/types.js';
-import { STATUS_LABEL } from '../domain/types.js';
+import { NOTEBOOK_ITEM_STATUSES, STATUS_LABEL } from '../domain/types.js';
 import { ConfidenceBadge, EmptyState, Layout, StatusBadge } from './layout.js';
 import type { ItemRow } from '../services/itemService.js';
 import { getEvidence } from '../services/evidenceService.js';
@@ -13,9 +13,9 @@ export function ItemsPage(props: { role: Role; items: ItemRow[]; statusFilter?: 
         <label htmlFor="status">状态</label>
         <select id="status" name="status" defaultValue={props.statusFilter ?? ''}>
           <option value="">全部</option>
-          {Object.entries(STATUS_LABEL).map(([k, v]) => (
+          {NOTEBOOK_ITEM_STATUSES.map(k => (
             <option key={k} value={k}>
-              {v}
+              {STATUS_LABEL[k]}
             </option>
           ))}
         </select>
@@ -35,7 +35,6 @@ export function ItemsPage(props: { role: Role; items: ItemRow[]; statusFilter?: 
                   {i.subject ?? '未知学科'} · {(JSON.parse(i.knowledge_tags) as string[]).join('、') || '知识点待定'} ·{' '}
                   {i.question_type ?? '题型待定'}
                 </div>
-                {i.next_review_at ? <div className="muted">下次确认：{i.next_review_at}</div> : null}
               </div>
               <a className="btn" href={`/items/${i.id}`}>
                 详情

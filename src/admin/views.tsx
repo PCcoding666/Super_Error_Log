@@ -107,7 +107,7 @@ export function AdminDashboard(report: AdminReport, live?: LiveStatus): ReactNod
           <td>{time(account.lastActiveAt)}</td><td>{account.invitations.length} 个邀请码<small className="block subtle">{account.activeSessions} 个有效会话</small></td>
           <td>{account.usage.calls}</td><td>{number(account.usage.inputTokens)} / {number(account.usage.outputTokens)}</td><td>{percent(account.usage.successRate)}</td>
           <td><details><summary>查看使用情况</summary><dl className="activity"><dt>录入题目照片</dt><dd>{number(account.activity.photos)}</dd><dt>错题</dt><dd>{number(account.activity.items)}</dd>
-            <dt>练习包</dt><dd>{number(account.activity.packets)}</dd><dt>已生成打印包</dt><dd>{number(account.activity.printed)}</dd><dt>复盘记录</dt><dd>{number(account.activity.reflections)}</dd><dt>重做记录</dt><dd>{number(account.activity.returns)}</dd></dl>
+            <dt>复盘记录</dt><dd>{number(account.activity.reflections)}</dd></dl>
             <p className="small subtle">新采集最早记录：{time(account.firstCollectedAt)}<br />可恢复的历史识别调用：{account.legacyCalls} 次</p></details></td></tr>)}</tbody></table>
         {report.accounts.length === 0 && <p className="empty">还没有符合条件的账号。</p>}</div>
       <details className="invite-details"><summary>查看全部邀请码对应关系</summary><p className="small subtle">展示邀请码编号，不是登录原码。历史原码未保存，无法还原。</p>

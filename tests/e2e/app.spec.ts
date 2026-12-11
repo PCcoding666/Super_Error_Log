@@ -426,15 +426,16 @@ test('设置齿轮：点图标本身、筛选菜单还开着、以及菜单收�
   await expect.poll(() => url(page)).toBe('/s/me');
 });
 
-test('设置页：学段、练习即将推出、添加到主屏幕；刷新深链接仍是单页应用', async ({ page }) => {
+test('设置页显示学段和添加到主屏幕，刷新后仍是单页应用', async ({ page }) => {
   await pair(page);
   await page.getByTestId('settings-link').click();
   await expect.poll(() => url(page)).toBe('/s/me');
-  await expect(page.getByText('即将推出')).toBeVisible();
+  await expect(page.getByTestId('student-grade')).toBeVisible();
+  await expect(page.getByText('练习', { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('settings-install')).toHaveAttribute('href', '/s/install');
   await expect(page.getByTestId('student-grade')).toBeVisible();
   await page.reload();
-  await expect(page.getByText('即将推出')).toBeVisible();
+  await expect(page.getByTestId('student-grade')).toBeVisible();
   await page.goto(`${WEB}/s/new`);
   await expect(page.getByTestId('intake-done')).toBeVisible();
 });

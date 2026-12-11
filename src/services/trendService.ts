@@ -61,12 +61,6 @@ export function recurrenceAlerts(studentId: string): RecurrenceAlert[] {
   ];
 }
 
-export function masteryTrend(studentId: string): Array<{ status: string; n: number }> {
-  return getDb()
-    .prepare('SELECT status, COUNT(*) AS n FROM error_item WHERE student_id = ? GROUP BY status')
-    .all(studentId) as Array<{ status: string; n: number }>;
-}
-
 export type ForbiddenParentContentKey =
   | 'cause'
   | 'causes'
@@ -89,36 +83,12 @@ type NestedKeys<T> = keyof T | { [K in keyof T]: keyof ElementOf<T[K]> }[keyof T
 export type AssertAggregateOnly<T> = Extract<NestedKeys<T>, ForbiddenParentContentKey> extends never ? T : never;
 
 export interface ParentAggregate {
-  weeklyCompletion: Array<{ week: string; total: number; attempted: number }>;
-  subjectMastery: Array<{ subject: string; mastered: number; total: number }>;
   topWeakTags: Array<{ tag: string; count: number }>;
 }
 
 /** 家长聚合视图：只输出聚合数字与标签名，不含题目原文/反思/图片 */
 export function parentAggregate(studentId: string): AssertAggregateOnly<ParentAggregate> {
   const db = getDb();
-  const weeklyCompletion = db
-    .prepare(
-      `SELECT rp.week, COUNT(DISTINCT rpi.item_id) AS total,
-              COUNT(DISTINCT ra.item_id) AS attempted
-       FROM review_packet rp
-       JOIN review_packet_item rpi ON rpi.packet_id = rp.id
-       LEFT JOIN review_attempt ra ON ra.packet_id = rp.id AND ra.item_id = rpi.item_id
-       WHERE rp.student_id = ?
-       GROUP BY rp.week ORDER BY rp.week`,
-    )
-    .all(studentId) as Array<{ week: string; total: number; attempted: number }>;
-
-  const subjectMastery = db
-    .prepare(
-      `SELECT subject, COUNT(*) AS total,
-              SUM(CASE WHEN status IN ('temporarily_mastered','stably_mastered') THEN 1 ELSE 0 END) AS mastered
-       FROM error_item
-       WHERE student_id = ? AND status != 'archived_not_worth_review' AND subject IS NOT NULL
-       GROUP BY subject`,
-    )
-    .all(studentId) as Array<{ subject: string; total: number; mastered: number }>;
-
   const topWeakTags = db
     .prepare(
       `SELECT je.value AS tag, COUNT(*) AS count
@@ -128,5 +98,5 @@ export function parentAggregate(studentId: string): AssertAggregateOnly<ParentAg
     )
     .all(studentId) as Array<{ tag: string; count: number }>;
 
-  return { weeklyCompletion, subjectMastery, topWeakTags };
+  return { topWeakTags };
 }

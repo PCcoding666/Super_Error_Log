@@ -12,6 +12,20 @@ export type Box = {
   height: number;
 };
 
+/** Pad the question and handwritten work, keeping the whole crop inside the page. */
+export function expandItemCropMargin(box: Box): Box {
+  const dx = Math.min(0.03, Math.max(0.01, box.width * 0.06));
+  const dy = Math.min(0.04, Math.max(0.02, box.height * 0.5));
+  const x = Math.max(0, box.x - dx);
+  const y = Math.max(0, box.y - dy);
+  const round6 = (value: number): number => Math.round(value * 1e6) / 1e6;
+  return {
+    x: round6(x), y: round6(y),
+    width: round6(Math.min(1, box.x + box.width + dx) - x),
+    height: round6(Math.min(1, box.y + box.height + dy) - y),
+  };
+}
+
 const MAX_INPUT_BYTES = 15 * 1024 * 1024;
 const MAX_DECODED_PIXELS = 40_000_000;
 const JPEG_QUALITY = 88;

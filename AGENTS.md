@@ -4,7 +4,7 @@ Engineering contract for AI agents working in `PCcoding666/Super_Error_Log` (**P
 
 ## Product & Architecture
 
-**Product**: Student error notebook + AI error analysis/explanation (solutions, interactive figures, audio-synced explainer player) + practice (planned core pillar).  
+**Product**: Student error notebook + AI error analysis/explanation (solutions, interactive figures, audio-synced explainer player).
 **Stack**: TypeScript (ESM, `"type": "module"`) · Express 5 · `node:sqlite` · `sharp` · Ionic React v9 (`client/`, `setupIonicReact({ mode: 'ios' })`).
 
 - **Authoritative branch**: `main`. Create short-lived `codex/issue-<n>` branches from latest `origin/main` and open PRs against `main`.
@@ -33,12 +33,11 @@ Verified against `package.json` (requires Node >= 24):
   - *Narrow exception* (granted by repository owner, 2026-11-17 Asia/Singapore): public help illustrations may include photographs of historical student exam papers **only** after all identity information (student name, school, phone, recovery pin, invitation codes, and similar identifiers) is redacted. Those redacted images may be committed and served via `/help/img/`. The general ban on committing real student photos or audio otherwise remains in force.
 - **AI modes**: `SEL_AI_MODE` = `mock` (default) / `bailian` / `openai`. Real mode with missing configuration **fails hard — never silently degrade to mock**. Mock writes to `data/`; real writes to `data/real/`.
 - **E2E proxy env vars**: Playwright config deletes all `*_PROXY` env vars because local proxies break health checks with 502. Never re-add them.
-- **Crop & extraction integrity**: An AI call returning `succeeded` does **not** mean content passed. Missing, uncertain, unchecked, or stale results must never flow into confirmation, diagnosis, or printing. Editing a crop rect invalidates its prior check.
+- **Crop & extraction integrity**: An AI call returning `succeeded` does **not** mean content passed. Missing, uncertain, unchecked, or stale results must never flow into confirmation or diagnosis. Editing a crop rect invalidates its prior check.
   - *Exception (#209)*: With `SEL_INTAKE_FAST_MODE=1`, a single-page extract is one model call accepted after a code structure check and recorded as `passed` (legacy rule still applies when off and to multi-page sets).
   - *Background verification (#215)*: With `SEL_INTAKE_BACKGROUND_VERIFY=1` (and fast mode on), persisted single-page fast results are re-checked by a background locate/read/verify lane; only verified question-stem text is silently corrected (never verdicts, marks, inclusion, boxes, or classification), and students see no checking or corrected state.
 - **Domain rules (do not weaken)**:
   - AI only extracts and suggests — mistake reflections must be submitted by the student (and since #213 AI does not infer mistake causes).
-  - Same-day correct answers do not count as mastery (only delayed 3–7 day rework counts).
   - Parents see aggregate stats only, never questions or reflections.
   - Student photos are sent only to domestic (China) AI providers.
 - **Upload & WebView compatibility**: Browser converts decodable images (including HEIC on supported Safari) to real JPEG (longest edge 4096). Preserve timeout/retry/idempotency in `client/src/lib/uploader.ts` (ported from `src/web/photoUpload.ts`) and keep `<input type="file" class="file-hit">` covering its button with real dimensions > 40px (never `display: none` or 1px JS `.click()` triggers, which fail on Xiaomi/Android WebViews). Server limits still apply.

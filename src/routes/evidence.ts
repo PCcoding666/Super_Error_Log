@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { requireStudent } from './middleware.js';
 import { getItem } from '../services/itemService.js';
-import { getDb } from '../db/connection.js';
 import { discardEvidenceCandidate, getEvidence, saveEvidence, getEvidenceCrop, getQuestionCrop, analyzeEvidence, checkEvidenceCrops, resolveEvidenceCrop } from '../services/evidenceService.js';
 import { expandCropBox } from '../ai/cropAudit.js';
 import { finalizeBatch } from '../services/batchService.js';
@@ -15,8 +14,7 @@ export function evidenceRouter(): Router {
   r.get('/items/:id/evidence', (req, res) => {
     const id = String(req.params.id); const item = getItem(id); const record = getEvidence(id);
     if (!item || !record) { res.status(404).send('没有真实提取证据'); return; }
-    const locked = !!getDb().prepare('SELECT 1 FROM review_packet_item WHERE item_id=? LIMIT 1').get(id);
-    sendHtml(res, EvidencePage({ item, record, locked, error: typeof req.query.err === 'string' ? req.query.err : undefined }));
+    sendHtml(res, EvidencePage({ item, record, error: typeof req.query.err === 'string' ? req.query.err : undefined }));
   });
   r.get('/items/:id/evidence/crop/:regionId', async (req, res) => {
     try { res.type('image/jpeg').set('Cache-Control', 'private, no-store').send(await getEvidenceCrop(String(req.params.id), String(req.params.regionId))); }

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import sharp from 'sharp';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { validateEvidence, type Evidence } from '../../src/ai/evidence.js';
 import { StagedProvider } from '../../src/ai/stagedProvider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
@@ -10,17 +10,13 @@ import { createProfile } from '../../src/services/studentService.js';
 import { createBatch, processBatch } from '../../src/services/batchService.js';
 import * as service from '../../src/services/evidenceService.js';
 import { getDb } from '../../src/db/connection.js';
-import { getItem, submitReflection } from '../../src/services/itemService.js';
-import { createPacket } from '../../src/services/planService.js';
-import { buildPacketPrintData } from '../../src/services/pdfService.js';
+import { submitReflection } from '../../src/services/itemService.js';
 import { createApp } from '../../src/app.js';
 import type { StageRun } from '../../src/ai/chatClient.js';
 import { chromium } from '@playwright/test';
-import path from 'node:path';
-import * as paths from '../../src/config.js';
 import { cropCheckHash } from '../../src/ai/cropAuditor.js';
 
-describe('裁图检查必须接到确认和打印业务门禁（合成）', () => {
+describe('裁图检查与确认（合成）', () => {
   let itemId: string; let content: Evidence; let client: SyntheticCropClient; let fixtureIndex = 0;
   beforeEach(async () => {
     content = validateEvidence({ version: 1, questionNumber: '9', questionText: '已知2x−1，求B。', subject: '数学', chapter: '', knowledgeTags: ['测试'], questionType: '',
@@ -62,48 +58,12 @@ describe('裁图检查必须接到确认和打印业务门禁（合成）', () =
     release(); await expect(pending).rejects.toThrow(/更新/);
     expect(service.getEvidence(itemId)!.cropAudit).toBeNull();
   });
-  it('downloads the packet when the checkout or data directory is hidden', async () => {
-    await service.checkEvidenceCrops(itemId, 1);
-    await service.saveEvidence(itemId, content, true);
-    submitReflection(itemId, { attemptState: '其他', cause: '计算', masteryFeeling: 2, reviewValue: '可以再做' }, 'student');
-    const packet = createPacket(getItem(itemId)!.student_id, [itemId]);
-    expect(packet.ok).toBe(true);
-    const root = path.join(paths.packetsDir(), '.worktree', 'packets');
-    fs.mkdirSync(root, { recursive: true });
-    const pdf = path.join(root, 'packet.pdf');
-    fs.writeFileSync(pdf, '%PDF-SYNTHETIC');
-    getDb().prepare('UPDATE review_packet SET pdf_path=? WHERE id=?').run(pdf, packet.packetId!);
-    const rootOverride = vi.spyOn(paths, 'packetsDir').mockReturnValue(root);
-    const server = createApp().listen(0, '127.0.0.1');
-    try {
-      await new Promise<void>(resolve => server.once('listening', resolve));
-      const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/packets/${packet.packetId}/pdf`;
-      const response = await fetch(url);
-      expect(response.status).toBe(200);
-      expect(response.headers.get('content-disposition')).toContain('attachment');
-      expect(await response.text()).toBe('%PDF-SYNTHETIC');
-    } finally {
-      server.close();
-      rootOverride.mockRestore();
-    }
-  });
-  it('原图变化后不能反思、选入复习包或打印旧的通过结果', async () => {
+  it('原图变化使此前的复核失效', async () => {
     await service.checkEvidenceCrops(itemId, 1); await service.saveEvidence(itemId, content, true);
     const reflection = { attemptState: '其他' as const, cause: '计算' as const, masteryFeeling: 2 as const, reviewValue: '可以再做' as const };
     expect(submitReflection(itemId, reflection, 'student').ok).toBe(true);
-    const packet = createPacket(getItem(itemId)!.student_id, [itemId]); expect(packet.ok).toBe(true);
-    expect(buildPacketPrintData(packet.packetId!)!.questionPart).toContain('已知2x−1');
     fs.appendFileSync(service.evidenceSource(itemId).storagePath, 'SYNTHETIC_SOURCE_CHANGED');
     expect(submitReflection(itemId, reflection, 'student').ok).toBe(false);
-    expect(() => buildPacketPrintData(packet.packetId!)).toThrow(/过期/);
-    const pdf = path.join(paths.packetsDir(), 'synthetic-stale.pdf'); fs.writeFileSync(pdf, '%PDF-SYNTHETIC');
-    getDb().prepare('UPDATE review_packet SET pdf_path=? WHERE id=?').run(pdf, packet.packetId!);
-    const server = createApp().listen(0, '127.0.0.1'); await new Promise<void>(r => server.once('listening', r));
-    try {
-      const url = `http://127.0.0.1:${(server.address() as {port:number}).port}/packets/${packet.packetId}`;
-      expect((await fetch(`${url}/pdf`)).status).toBe(409);
-      expect((await fetch(`${url}/print-preview`)).status).toBe(409);
-    } finally { server.close(); }
   });
   it('页面有整题裁图和独立检查状态；GET无付费调用，家长不能触发检查', async () => {
     const server = createApp().listen(0, '127.0.0.1'); await new Promise<void>(r => server.once('listening', r));

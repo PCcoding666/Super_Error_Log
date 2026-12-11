@@ -452,7 +452,7 @@ body:has(#camera-input:focus-visible) label[for=camera-input],body:has(#library-
 /* 保留常规字号下的 106px；放大文字时同步增加留白，让末尾操作能滚到导航上方。 */
 body.has-tabbar{padding-bottom:calc(6.625rem + env(safe-area-inset-bottom))}
 html:has(body.has-tabbar){scroll-padding-bottom:calc(6.625rem + env(safe-area-inset-bottom))}
-.tab-bar{position:fixed;z-index:15;left:12px;right:12px;bottom:calc(8px + env(safe-area-inset-bottom));max-width:552px;margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:5px 6px;border:1px solid var(--line);border-radius:29px;background:var(--bar-solid);box-shadow:var(--bar-shadow)}
+.tab-bar{position:fixed;z-index:15;left:12px;right:12px;bottom:calc(8px + env(safe-area-inset-bottom));max-width:552px;margin:0 auto;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;padding:5px 6px;border:1px solid var(--line);border-radius:29px;background:var(--bar-solid);box-shadow:var(--bar-shadow)}
 .tab-bar a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:54px;min-width:44px;padding:5px 8px;border-radius:23px;font-size:.75rem;line-height:1.3;font-weight:600;text-decoration:none;color:var(--muted)}
 .tab-bar svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .tab-bar a[aria-current=page]{color:var(--accent);background:var(--mint)}
