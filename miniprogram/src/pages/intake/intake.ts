@@ -421,6 +421,9 @@ Page({
   },
 
   async onOpenCandidate(e: WechatMiniprogram.TouchEvent) {
+    const self = this as unknown as { _detailSeq?: number };
+    const seq = (self._detailSeq ?? 0) + 1;
+    self._detailSeq = seq;
     const photoId = String(e.currentTarget.dataset.photoid || '');
     const cid = String(e.currentTarget.dataset.cid || '');
     const label = String(e.currentTarget.dataset.label || '题目详情');
@@ -442,8 +445,10 @@ Page({
     this.setData({ detailLoading: true });
     try {
       const detail = await api.candidateDetail(m[1]!, Number(m[2]!));
+      if (self._detailSeq !== seq || !this.data.detailVisible || this.data.detailCandidateId !== cid) return;
       this.setData({ detailLoading: false, detailData: detail });
     } catch (caught) {
+      if (self._detailSeq !== seq || !this.data.detailVisible || this.data.detailCandidateId !== cid) return;
       this.setData({
         detailLoading: false,
         detailError: caught instanceof Error ? caught.message : '暂时打不开这道题',
@@ -452,7 +457,9 @@ Page({
   },
 
   onCloseDetail() {
-    this.setData({ detailVisible: false });
+    const self = this as unknown as { _detailSeq?: number };
+    self._detailSeq = (self._detailSeq ?? 0) + 1;
+    this.setData({ detailVisible: false, detailLoading: false });
   },
 
   onToggleDetailPick() {

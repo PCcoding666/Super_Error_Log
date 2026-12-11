@@ -531,7 +531,11 @@ Page({
     self._pendingRemark = val;
     this.setData({ remark: val });
     if (self._remarkTimer) clearTimeout(self._remarkTimer);
-    self._remarkTimer = setTimeout(() => void this.saveRemark(val), 1000);
+    self._remarkTimer = setTimeout(() => {
+      self._remarkTimer = undefined;
+      if (self._pendingRemark === val) self._pendingRemark = null;
+      void this.saveRemark(val);
+    }, 1000);
   },
 
   onRemarkBlur() {
@@ -549,29 +553,51 @@ Page({
   },
 
   async saveRemark(text: string) {
-    const self = this as unknown as { _savedRemark?: string };
+    const self = this as unknown as {
+      _savedRemark?: string;
+      _pendingRemark?: string | null;
+      _latestRemark?: string;
+      _remarkSaveSeq?: number;
+    };
     if (text === self._savedRemark) return;
+    const seq = (self._remarkSaveSeq ?? 0) + 1;
+    self._remarkSaveSeq = seq;
     this.setData({ remarkStatusText: '保存中…' });
     try {
       const res = await api.remark(this.data.itemId, text);
+      if (self._remarkSaveSeq !== seq) return;
       self._savedRemark = res.remark.text;
       this.setData({ remarkStatusText: '已保存' });
     } catch {
+      if (self._remarkSaveSeq !== seq) return;
+      if ((self._latestRemark ?? text) === text && self._pendingRemark == null) {
+        self._pendingRemark = text;
+      }
       this.setData({ remarkStatusText: '没保存上，检查网络后再改一下。' });
     }
   },
 
   async onToggleVoice() {
     if (this.data.transcribing) return;
-    const self = this as unknown as { _voiceHandle?: VoiceRecordingHandle; _latestRemark?: string };
+    const self = this as unknown as {
+      _voiceHandle?: VoiceRecordingHandle;
+      _latestRemark?: string;
+      _pendingRemark?: string | null;
+      _remarkTimer?: ReturnType<typeof setTimeout>;
+    };
     if (this.data.recording && self._voiceHandle) {
       this.setData({ recording: false, transcribing: true });
       try {
         const spoken = await self._voiceHandle.finish();
         self._voiceHandle = undefined;
+        if (self._remarkTimer) {
+          clearTimeout(self._remarkTimer);
+          self._remarkTimer = undefined;
+        }
         const current = self._latestRemark ?? this.data.remark;
         const next = (current.trim() ? `${current.replace(/\s+$/, '')}\n${spoken}` : spoken).slice(0, 1000);
         self._latestRemark = next;
+        self._pendingRemark = null;
         this.setData({ remark: next });
         await this.saveRemark(next);
       } catch (caught) {

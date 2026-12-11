@@ -174,6 +174,43 @@ function toUnicodeScript(text: string, table: Record<string, string>): string | 
   return out;
 }
 
+function isSingleOuterParens(text: string): boolean {
+  if (!text.startsWith('(') || !text.endsWith(')')) return false;
+  let depth = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') {
+      depth -= 1;
+      if (depth === 0 && i < text.length - 1) return false;
+      if (depth < 0) return false;
+    }
+  }
+  return depth === 0;
+}
+
+function needsNumeratorGrouping(numText: string): boolean {
+  if (!numText || isSingleOuterParens(numText)) return false;
+  // Ignore leading unary minus on an otherwise atomic numerator (e.g. -1/2), but wrap binary sums/products.
+  const rest = numText.replace(/^[-−+]\s*/, '');
+  return /[+\-−±∓×÷/*·=<>≤≥≠≈ ]/.test(rest);
+}
+
+function isAtomicDenominator(denText: string): boolean {
+  if (!denText) return true;
+  if (isSingleOuterParens(denText)) return true;
+  // Unsigned integer or decimal (e.g. 2, 10, 3.14)
+  if (/^\d+(?:\.\d+)?$/.test(denText)) return true;
+  // Single variable or Greek/math symbol with optional Unicode sub/superscripts (e.g. x, a₁, x², π)
+  if (/^[A-Za-z\u0370-\u03ffπ∞][₀-₉ₐ-ₜ⁰-⁹⁺⁻⁼⁽⁾ⁿⁱ']*$/u.test(denText)) return true;
+  // Single radical whose radicand is a single char or outer-parenthesized (e.g. √2, √(x+1), ³√(a+b))
+  const rad = /^[⁰-⁹]*√(.+)$/u.exec(denText);
+  if (rad) {
+    const inner = rad[1]!;
+    return inner.length === 1 || isSingleOuterParens(inner);
+  }
+  return false;
+}
+
 /** 安全地把 LaTeX 公式转换成可读的 Unicode 数学排版（零 HTML 注入）。 */
 export function latexToReadable(tex: string): string {
   const input = (tex ?? '').trim();
@@ -212,10 +249,10 @@ export function latexToReadable(tex: string): string {
         const num = readBraceArg(input, nextPos);
         const den = num ? readBraceArg(input, num.next) : null;
         if (num && den) {
-          const n = latexToReadable(num.value);
-          const d = latexToReadable(den.value);
-          const wrapN = /[+\-*/ ]/.test(n) && !/^\(.*\)$/.test(n) ? `(${n})` : n;
-          const wrapD = /[+\-*/ ]/.test(d) && !/^\(.*\)$/.test(d) ? `(${d})` : d;
+          const n = latexToReadable(num.value).trim();
+          const d = latexToReadable(den.value).trim();
+          const wrapN = needsNumeratorGrouping(n) ? `(${n})` : n;
+          const wrapD = isAtomicDenominator(d) ? d : `(${d})`;
           out += `${wrapN}/${wrapD}`;
           i = den.next;
           continue;

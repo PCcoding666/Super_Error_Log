@@ -36,6 +36,12 @@ describe('miniprogram 纯逻辑库', () => {
     expect(stem[2]).toEqual({ kind: 'text', text: '求 $x+y$' });
 
     expect(latexToReadable('\\frac{a+b}{2} + \\sqrt{x^2+1} \\leq \\pi')).toBe('(a+b)/2 + √(x²+1) ≤ π');
+    expect(latexToReadable('\\frac{1}{2\\times3}')).toBe('1/(2×3)');
+    expect(latexToReadable('\\frac{1}{2\\times 3}')).toBe('1/(2× 3)');
+    expect(latexToReadable('\\frac{1}{2x}')).toBe('1/(2x)');
+    expect(latexToReadable('\\frac{1}{(a+b)(c+d)}')).toBe('1/((a+b)(c+d))');
+    expect(latexToReadable('\\frac{x}{a_1}')).toBe('x/a₁');
+    expect(latexToReadable('\\frac{1}{\\sqrt{2}}')).toBe('1/√2');
     expect(latexToReadable('30^\\circ')).toBe('30°');
     expect(formatInlinePlain('答案是 **$x_1 = \\frac{1}{2}$**')).toBe('答案是 x₁ = 1/2');
 
