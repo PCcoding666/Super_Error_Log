@@ -298,43 +298,58 @@ function boxIoU(a: Box, b: Box): number {
   return inter / (a.width * a.height + b.width * b.height - inter);
 }
 /**
- * Every verify call sees the whole page and may report the same mark again. Regions of one role that
- * overlap (IoU >= 0.3) are one mark: the model's own `passed` wins, otherwise the most common reading
- * (after describing words become symbols). A tie between readings is kept unchecked and marked.
+ * Every verify call sees the whole page and may report the same mark again. A region joins a group only when it
+ * has the same role and page and overlaps every member already there (IoU >= 0.3). One large box therefore cannot
+ * merge two marks that do not overlap each other. The model's own `passed` wins, otherwise the most common reading
+ * (after describing words become symbols). A tie between readings is kept unchecked and marked. The number is the
+ * chosen record's own, or that of a member overlapping it; otherwise it stays empty for position assignment.
  */
 function clusterRecovered(regions: RecoveredRegion[]): RecoveredRegion[] {
   const groups: RecoveredRegion[][] = [];
   for (const region of regions) {
-    const group = groups.find(items => items[0]!.role === region.role && items[0]!.page === region.page && boxIoU(items[0]!.box, region.box) >= 0.3);
+    const group = groups.find(items => items.every(item => item.role === region.role && item.page === region.page && boxIoU(item.box, region.box) >= 0.3));
     if (group) group.push(region); else groups.push([region]);
   }
   return groups.map(group => {
-    const number = group.map(item => item.number).find(value => value !== null) ?? null;
+    const numberFor = (chosen: RecoveredRegion): string | null => chosen.number ?? group.find(item => item.number !== null && boxIoU(item.box, chosen.box) >= 0.3)?.number ?? null;
     const passed = group.find(item => item.check === 'passed');
-    if (passed) return { ...passed, number: passed.number ?? number };
+    if (passed) return { ...passed, number: numberFor(passed) };
     const counts = new Map<string, number>();
     for (const item of group) counts.set(canonicalMarkText(item.text), (counts.get(canonicalMarkText(item.text)) ?? 0) + 1);
     const top = Math.max(...counts.values());
     const readings = [...counts.entries()].filter(([, count]) => count === top).map(([text]) => text);
     const chosen = group.find(item => canonicalMarkText(item.text) === readings[0])!;
-    if (readings.length > 1) return { ...chosen, number, check: chosen.check === 'failed' ? 'failed' : 'unchecked', uncertainties: [...chosen.uncertainties, 'conflicting_mark_reads'] };
-    return { ...chosen, number };
+    if (readings.length > 1) return { ...chosen, number: numberFor(chosen), check: chosen.check === 'failed' ? 'failed' : 'unchecked', uncertainties: [...chosen.uncertainties, 'conflicting_mark_reads'] };
+    return { ...chosen, number: numberFor(chosen) };
   });
 }
+/** Past this horizontal gap both columns are simply "far"; the nearer one is no longer distinguishable. */
+const HORIZONTAL_DISTANCE_CAP = 0.2;
+/** A differently numbered question this close to the nearest gap is too ambiguous to assign (a column gutter). */
+const HORIZONTAL_ASSIGN_MARGIN = 0.03;
+/** 0 when the mark overlaps the question on x, otherwise the gap between the boxes, capped. */
+function horizontalDistance(mark: Box, question: Box): number {
+  const markRight = mark.x + mark.width;
+  const questionRight = question.x + question.width;
+  const gap = markRight <= question.x ? question.x - markRight : questionRight <= mark.x ? mark.x - questionRight : 0;
+  return Math.min(HORIZONTAL_DISTANCE_CAP, gap);
+}
 /**
- * The printed question a loose region belongs to, by position: the numbered question whose vertical span holds
- * the region's centre (same column first), else one whose edge is within 0.03. Null when nothing is that close.
+ * The printed question a loose region belongs to, by position. Among questions whose vertical span holds the
+ * region's centre (else one whose vertical edge is within 0.03), pick the smallest horizontal distance.
+ * Null when nothing is that close, or when another differently numbered question is within 0.03 of that distance.
  */
 function numberAt(box: Box, page: number | null, questions: Candidate[]): string | null {
-  const cx = box.x + box.width / 2; const cy = box.y + box.height / 2;
+  const cy = box.y + box.height / 2;
   const onPage = questions.filter(q => q.page === null || page === null || q.page === page);
   const holding = onPage.filter(q => cy >= q.box.y - 0.005 && cy <= q.box.y + q.box.height + 0.005);
   const near = holding.length ? holding : onPage.filter(q => Math.min(Math.abs(cy - q.box.y), Math.abs(cy - (q.box.y + q.box.height))) <= 0.03);
-  const column = near.filter(q => cx >= q.box.x - 0.02 && cx <= q.box.x + q.box.width + 0.02);
-  const pool = column.length ? column : near;
-  if (!pool.length) return null;
-  const distance = (q: Candidate): number => Math.abs(cy - (q.box.y + q.box.height / 2));
-  return pool.slice().sort((a, b) => distance(a) - distance(b))[0]!.number;
+  if (!near.length) return null;
+  const ranked = near.slice().sort((a, b) => horizontalDistance(box, a.box) - horizontalDistance(box, b.box));
+  const nearest = ranked[0]!;
+  const nearestDistance = horizontalDistance(box, nearest.box);
+  const ambiguous = ranked.some(question => question.number !== nearest.number && horizontalDistance(box, question.box) - nearestDistance <= HORIZONTAL_ASSIGN_MARGIN);
+  return ambiguous ? null : nearest.number;
 }
 function parseFragmentVerify(value: unknown, source: MaterialSource, candidate: Candidate, readUncertainties: string[], remember: (regions: RecoveredRegion[]) => void): { check: Fragment['check']; uncertainties: string[]; recovered: RecoveredRegion[] } {
   const recovered = recoverMarks(value, candidate);
@@ -668,9 +683,14 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         for (const recovered of clusterRecovered(seenMarks)) {
           // A cross or tick that is, or can become, checked: worth keeping even where a same-reading region failed its check.
           const decisive = recovered.role === 'teacher_mark' && !recovered.uncertainties.includes('conflicting_mark_reads') && markDecidesOutcome(recovered.text);
-          // Already on the page: a passed region of the same role there, or the same reading there when this one cannot add a check.
-          const covered = fragments.some(item => item.role === recovered.role && item.page === recovered.page && boxIoU(item.box, recovered.box) >= 0.3
-            && (item.check === 'passed' || (canonicalMarkText(item.text) === canonicalMarkText(recovered.text) && recovered.check !== 'passed' && !decisive)));
+          const samePlace = (item: Fragment): boolean => item.role === recovered.role && item.page === recovered.page && boxIoU(item.box, recovered.box) >= 0.3;
+          const sameReading = (item: Fragment): boolean => canonicalMarkText(item.text) === canonicalMarkText(recovered.text);
+          // A mark that decides right/wrong is a duplicate only of a passed same reading at this place.
+          // A passed tick must not drop a cross (or the reverse). Other roles keep the previous rule:
+          // a passed region of the same role, or the same reading when this one cannot add a check.
+          const covered = decisive
+            ? fragments.some(item => samePlace(item) && item.check === 'passed' && sameReading(item))
+            : fragments.some(item => samePlace(item) && (item.check === 'passed' || (sameReading(item) && recovered.check !== 'passed')));
           if (covered) continue;
           nextOrder += 1;
           const number = recovered.number ?? numberAt(recovered.box, recovered.page, numbered);
