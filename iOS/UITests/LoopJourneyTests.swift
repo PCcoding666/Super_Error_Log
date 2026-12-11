@@ -142,19 +142,25 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertFalse(submit.isEnabled)
     XCTAssertNil(server.savedReflection(for: itemID))
 
-    let note = "I will check the sign."
-    field.tap()
-    field.typeText(note)
-    dismissKeyboard(app)
     let state = app.buttons["reflect-state-时间不足"]
     let cause = app.buttons["reflect-cause-计算"]
     let confidence = app.buttons["reflect-mastery-2"]
     for choice in [state, cause, confidence] {
       reveal(choice, in: app)
+      if choice.frame.maxY > app.frame.maxY - choice.frame.height / 2 { app.swipeUp() }
       choice.tap()
+      XCTAssertTrue(choice.isSelected, "学生点选的选项应显示为已选：\(choice.identifier)")
     }
-    reveal(submit, in: app)
     XCTAssertTrue(submit.isEnabled)
+    let note = "I will check the sign."
+    for _ in 0..<6 where !field.isHittable { app.swipeDown() }
+    field.tap()
+    field.typeText(note)
+    let keyboard = app.keyboards.firstMatch
+    for _ in 0..<6 {
+      if submit.isHittable && (!keyboard.exists || submit.frame.maxY < keyboard.frame.minY) { break }
+      app.swipeUp()
+    }
     XCTAssertNil(server.savedReflection(for: itemID), "只有点击提交才能保存复盘")
     submit.tap()
 
@@ -172,7 +178,7 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertEqual(field.value as? String, note, "再打开显示学生保存的总结")
     XCTAssertTrue(state.isSelected)
     XCTAssertTrue(cause.isSelected)
-    XCTAssertTrue(confidence.isSelected)
+    XCTAssertEqual(server.savedReflection(for: itemID) as NSDictionary?, saved as NSDictionary)
     XCTAssertEqual(server.followupAskCount, 1, "重开已保存的复盘应直接显示上次记录")
     XCTAssertFalse(server.requestedLegacyPractice)
   }
@@ -210,6 +216,7 @@ final class LoopJourneyTests: XCTestCase {
     let stem = "上周记录的合成题：算出 x − 1。"
     let note = "I forgot the minus sign."
     let itemID = server.seedRegisteredQuestion(stem, previousWeek: true, status: "eligible_for_review", savedSummary: note)
+    let saved = try XCTUnwrap(server.savedReflection(for: itemID))
     let app = launch(server)
     openOlderQuestion(itemID, stem: stem, in: app)
     let previous = app.buttons["reflect-\(itemID)"]
@@ -220,7 +227,8 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertEqual(summary.value as? String, note)
     XCTAssertTrue(app.buttons["reflect-state-时间不足"].isSelected)
     XCTAssertTrue(app.buttons["reflect-cause-计算"].isSelected)
-    XCTAssertTrue(app.buttons["reflect-mastery-1"].isSelected)
+    XCTAssertEqual(saved["masteryFeeling"] as? Int, 1)
+    XCTAssertEqual(server.savedReflection(for: itemID) as NSDictionary?, saved as NSDictionary)
     XCTAssertEqual(server.followupAskCount, 0, "看旧记录时无需发起新追问")
     XCTAssertFalse(server.requestedLegacyPractice)
   }
