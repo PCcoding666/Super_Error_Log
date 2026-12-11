@@ -287,10 +287,30 @@ export function latexToReadable(tex: string): string {
           continue;
         }
       }
-      if (cmd === 'overline' || cmd === 'bar' || cmd === 'vec') {
+      if (
+        cmd === 'overline' || cmd === 'bar' ||
+        cmd === 'vec' || cmd === 'overrightarrow' ||
+        cmd === 'hat' || cmd === 'widehat' ||
+        cmd === 'tilde' || cmd === 'widetilde' ||
+        cmd === 'dot'
+      ) {
         const arg = readBraceArg(input, nextPos);
         if (arg) {
-          out += latexToReadable(arg.value);
+          const inner = latexToReadable(arg.value).trim();
+          const singleAtom = /^[A-Za-z0-9\u0370-\u03ff]$/u.test(inner);
+          if ((cmd === 'overline' || cmd === 'bar') && /^[A-Za-z0-9\u0370-\u03ff]+$/u.test(inner)) {
+            out += [...inner].map(c => `${c}\u0305`).join('');
+          } else if ((cmd === 'vec' || cmd === 'overrightarrow') && singleAtom) {
+            out += `${inner}\u20d7`;
+          } else if ((cmd === 'hat' || cmd === 'widehat') && singleAtom) {
+            out += `${inner}\u0302`;
+          } else if ((cmd === 'tilde' || cmd === 'widetilde') && singleAtom) {
+            out += `${inner}\u0303`;
+          } else if (cmd === 'dot' && singleAtom) {
+            out += `${inner}\u0307`;
+          } else {
+            out += `\\${cmd}{${inner}}`;
+          }
           i = arg.next;
           continue;
         }
@@ -323,7 +343,9 @@ export function latexToReadable(tex: string): string {
           if (mapped) {
             out += mapped;
           } else {
-            out += isSup ? `^(${rendered})` : `_${rendered}`;
+            out += isSup
+              ? `^(${rendered})`
+              : (rendered.length <= 1 ? `_${rendered}` : `_(${rendered})`);
           }
         }
         i = arg.next;

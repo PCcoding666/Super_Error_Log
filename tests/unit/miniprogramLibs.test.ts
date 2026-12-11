@@ -42,6 +42,8 @@ describe('miniprogram 纯逻辑库', () => {
     expect(latexToReadable('\\frac{1}{(a+b)(c+d)}')).toBe('1/((a+b)(c+d))');
     expect(latexToReadable('\\frac{x}{a_1}')).toBe('x/a₁');
     expect(latexToReadable('\\frac{1}{\\sqrt{2}}')).toBe('1/√2');
+    expect(latexToReadable('0.\\overline{3}')).toBe('0.3\u0305');
+    expect(latexToReadable('\\vec{a} + \\overrightarrow{AB}')).toBe('a\u20d7 + \\overrightarrow{AB}');
     expect(latexToReadable('30^\\circ')).toBe('30°');
     expect(formatInlinePlain('答案是 **$x_1 = \\frac{1}{2}$**')).toBe('答案是 x₁ = 1/2');
 
@@ -122,6 +124,7 @@ describe('miniprogram 纯逻辑库', () => {
   it('auth + uploader + mediaCache：退出或切换账号立即清空托盘/中止上传/防跨号串传，且记录主动退出标志', async () => {
     const storage = new Map<string, string>();
     const uploadedAuthHeaders: string[] = [];
+    const compressedWidths: Array<number | undefined> = [];
     let abortedCount = 0;
     let pendingUploadComplete: ((tokenUsed: string) => void) | null = null;
 
@@ -132,8 +135,12 @@ describe('miniprogram 纯逻辑库', () => {
       getFileSystemManager: () => ({
         getFileInfo: ({ success }: { success: (r: { size: number }) => void }) => success({ size: 1024 }),
       }),
-      getImageInfo: ({ success }: { success: (r: { width: number; height: number }) => void }) =>
-        success({ width: 800, height: 600 }),
+      getImageInfo: ({ src, success }: { src: string; success: (r: { width: number; height: number }) => void }) =>
+        success(src.includes('tall_portrait') ? { width: 3000, height: 6000 } : { width: 800, height: 600 }),
+      compressImage: ({ compressedWidth, success }: { compressedWidth?: number; success: (r: { tempFilePath: string }) => void }) => {
+        compressedWidths.push(compressedWidth);
+        success({ tempFilePath: 'wxfile://compressed.jpg' });
+      },
       request: (opts: { url: string; header?: Record<string, string>; success?: (r: { statusCode: number; data: unknown }) => void }) => {
         if (opts.url.endsWith('/api/upload')) {
           opts.success?.({ statusCode: 200, data: { mode: 'legacy' } });
@@ -169,6 +176,7 @@ describe('miniprogram 纯逻辑库', () => {
         isExplicitLogout: () => boolean;
       };
       const up = await loadMpLib('uploader') as {
+        prepareUploadImage: (filePath: string) => Promise<string>;
         captureSession: { pages: unknown[]; add: (f: Array<{ filePath: string }>) => number };
         uploader: { entries: Array<{ sessionToken: string }>; batchIds: string[]; add: (p: string[]) => void };
       };
@@ -180,6 +188,10 @@ describe('miniprogram 纯逻辑库', () => {
       const future = new Date(Date.now() + 86400_000).toISOString();
       auth.saveSession({ token: 'tok_student_a', serviceId: 'svc_a', expiresAt: future, wechatBound: true });
       expect(auth.isExplicitLogout()).toBe(false);
+
+      // 竖版大图（3000x6000）按最长边 4096 等比计算目标宽度（2048），而非放大到宽 4096
+      expect(await up.prepareUploadImage('wxfile://tall_portrait.png')).toBe('wxfile://compressed.jpg');
+      expect(compressedWidths).toEqual([2048]);
 
       // 缓存媒体 + 托盘暂存 + 入队两张照片（第一张进入上传中，第二张排队中）
       await media.fetchProtectedMedia('/s/img/item/1');

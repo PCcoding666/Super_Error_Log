@@ -111,7 +111,9 @@ export async function prepareUploadImage(filePath: string): Promise<string> {
   if (maxEdge <= MAX_UPLOAD_EDGE && size > 0 && size <= MAX_UPLOAD_BYTES && /\.jpe?g$/i.test(filePath)) {
     return filePath;
   }
-  const targetWidth = maxEdge > MAX_UPLOAD_EDGE ? MAX_UPLOAD_EDGE : undefined;
+  const targetWidth = info && maxEdge > MAX_UPLOAD_EDGE
+    ? Math.max(1, Math.round((info.width * MAX_UPLOAD_EDGE) / maxEdge))
+    : undefined;
   for (const quality of [90, 82, 72, 60]) {
     try {
       current = await compress(filePath, quality, targetWidth);
