@@ -220,10 +220,17 @@ type PlayerState = {
   _diagramCtx?: Ctx2D;
   _diagramW?: number;
   _diagramH?: number;
+  _diagramGen?: number;
+  _diagramPending?: boolean;
 };
 
 function cleanupPlayer(inst: PlayerState): void {
   inst._prepGen = (inst._prepGen ?? 0) + 1;
+  inst._diagramGen = (inst._diagramGen ?? 0) + 1;
+  inst._diagramPending = false;
+  inst._diagramCtx = undefined;
+  inst._diagramW = undefined;
+  inst._diagramH = undefined;
   if (inst._tickTimer) {
     clearInterval(inst._tickTimer);
     inst._tickTimer = undefined;
@@ -339,16 +346,28 @@ Component({
       const clamped = Math.max(0, Math.min(tl.total, t));
       self._t = clamped;
       const frame = evaluateExplainerFrame(st.script, tl, clamped);
-      this.setData({
-        frame,
-        progressPct: Math.round(frame.progressRatio * 100),
-        currentMs: Math.round(clamped * 1000),
-        totalMs: Math.max(1000, Math.round(tl.total * 1000)),
-        timeLabel: `${mmss(clamped)} / ${mmss(tl.total)}`,
-      });
-      if (frame.scene?.type === 'diagram' && frame.scene.diagram) {
-        this.renderDiagram?.(frame.scene.diagram.spec, tl, frame.scene.diagram.sceneStart, clamped);
+      const isDiagram = frame.scene?.type === 'diagram' && Boolean(frame.scene.diagram);
+      if (!isDiagram && (self._diagramCtx || self._diagramPending)) {
+        self._diagramGen = (self._diagramGen ?? 0) + 1;
+        self._diagramPending = false;
+        self._diagramCtx = undefined;
+        self._diagramW = undefined;
+        self._diagramH = undefined;
       }
+      this.setData(
+        {
+          frame,
+          progressPct: Math.round(frame.progressRatio * 100),
+          currentMs: Math.round(clamped * 1000),
+          totalMs: Math.max(1000, Math.round(tl.total * 1000)),
+          timeLabel: `${mmss(clamped)} / ${mmss(tl.total)}`,
+        },
+        () => {
+          if (frame.scene?.type === 'diagram' && frame.scene.diagram) {
+            this.renderDiagram?.(frame.scene.diagram.spec, tl, frame.scene.diagram.sceneStart, self._t ?? clamped);
+          }
+        },
+      );
     },
 
     renderDiagram(spec: DiagramSpec, tl: Timeline, sceneStart: number, t: number) {
@@ -357,10 +376,17 @@ Component({
         drawDiagramCanvas(self._diagramCtx, self._diagramW, self._diagramH, spec, tl, sceneStart, t);
         return;
       }
+      if (self._diagramPending) return;
+      const dGen = (self._diagramGen ?? 0) + 1;
+      self._diagramGen = dGen;
+      self._diagramPending = true;
       this.createSelectorQuery()
         .select('#xp-diagram-canvas')
         .fields({ node: true, size: true })
         .exec(res => {
+          if (self._diagramGen !== dGen) return;
+          self._diagramPending = false;
+          if (!this.data.visible) return;
           const entry = res?.[0] as { node?: WechatMiniprogram.Canvas; width?: number; height?: number } | undefined;
           if (!entry?.node || !entry.width || !entry.height) return;
           const dpr = wx.getWindowInfo().pixelRatio || 2;
@@ -371,7 +397,7 @@ Component({
           self._diagramCtx = ctx;
           self._diagramW = entry.width;
           self._diagramH = entry.height;
-          drawDiagramCanvas(ctx, entry.width, entry.height, spec, tl, sceneStart, t);
+          drawDiagramCanvas(ctx, entry.width, entry.height, spec, tl, sceneStart, self._t ?? t);
         });
     },
 

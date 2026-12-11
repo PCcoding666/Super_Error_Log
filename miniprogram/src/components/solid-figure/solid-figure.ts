@@ -127,21 +127,34 @@ Component({
     pngPath: '',
     webUrl: '',
   },
+  lifetimes: {
+    detached() {
+      const self = this as unknown as { _loadSeq?: number; _ctx?: unknown };
+      self._loadSeq = (self._loadSeq ?? 0) + 1;
+      self._ctx = undefined;
+    },
+  },
   methods: {
     async loadFigure(itemId: string) {
+      const self = this as unknown as SolidInstance & { _loadSeq?: number };
+      const seq = (self._loadSeq ?? 0) + 1;
+      self._loadSeq = seq;
+      self._ctx = undefined;
       this.setData({ loading: true, kind: '', pngPath: '', caption: '' });
       try {
         const res = await api.figureData(itemId);
+        if (self._loadSeq !== seq) return;
         if (res.kind === 'solid') {
-          const self = this as unknown as SolidInstance;
           self._solid = res;
           self._yaw = SOLID_DEFAULT_YAW;
           self._pitch = SOLID_DEFAULT_PITCH;
           this.setData({ loading: false, kind: 'solid', caption: res.caption ?? '' }, () => {
+            if (self._loadSeq !== seq) return;
             this.createSelectorQuery()
               .select('#solid-canvas')
               .fields({ node: true, size: true })
               .exec(qRes => {
+                if (self._loadSeq !== seq) return;
                 const entry = qRes?.[0] as { node?: WechatMiniprogram.Canvas; width?: number; height?: number } | undefined;
                 if (!entry?.node || !entry.width || !entry.height) return;
                 const dpr = wx.getWindowInfo().pixelRatio || 2;
@@ -162,14 +175,17 @@ Component({
           this.setData({ loading: false, kind: 'svg_png', webUrl });
           try {
             const localPath = await fetchProtectedMedia(res.svgPngUrl);
+            if (self._loadSeq !== seq) return;
             this.setData({ pngPath: localPath });
           } catch {
+            if (self._loadSeq !== seq) return;
             this.setData({ kind: 'html_fallback' });
           }
           return;
         }
         this.setData({ loading: false, kind: 'html_fallback', webUrl });
       } catch {
+        if (self._loadSeq !== seq) return;
         this.setData({ loading: false, kind: '' });
       }
     },
