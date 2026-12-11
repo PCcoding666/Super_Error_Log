@@ -101,9 +101,14 @@ describe('产品说明页文案', () => {
     expect(html).toContain('找回码跟手机号仅用于找回账户');
     expect(html).not.toContain('查看或换邀请码');
     expect(html).not.toContain('在「设置 → 我的邀请码」可以查看、复制，或重新生成');
-    expect(html).toContain('超级错题本天使用户');
-    expect(html).toContain('2026 年 11 月 23 日前有效');
-    expect(html).toContain('/help/img/wechat-group.webp');
+    expect(html).not.toContain('会自动收进来');
+    expect(html).toContain('加入 N 道并完成');
+    expect(html).toContain('生成讲解视频');
+    expect(html).toContain('播放讲解视频');
+    expect(html).toContain('/help/img/item-explainer.webp');
+    expect(html).not.toContain('超级错题本天使用户');
+    expect(html).not.toContain('2026 年 11 月 23 日前有效');
+    expect(html).not.toContain('/help/img/wechat-group.webp');
     expect(html).not.toContain('/help/img/account.webp');
     expect(html).not.toContain('/help/img/intake-auto.webp');
     expect(html).not.toContain('/help/img/install.webp');
@@ -237,10 +242,12 @@ describe('说明页在 /help/，不占用学生学习站，也不看 Host', () =
     expect(String(portalHeaders['content-security-policy'])).toContain("img-src 'self'");
 
     const image = await request(port, 'GET', '/help/img/notebook-empty.webp', 'study.pccoding666.com');
-    const group = await request(port, 'GET', '/help/img/wechat-group.webp', 'study.pccoding666.com');
-    expect(group.status).toBe(200);
-    expect(group.type).toContain('image/webp');
-    expect(group.body.startsWith('RIFF')).toBe(true);
+    const explainerImg = await request(port, 'GET', '/help/img/item-explainer.webp', 'study.pccoding666.com');
+    expect(explainerImg.status).toBe(200);
+    expect(explainerImg.type).toContain('image/webp');
+    expect(explainerImg.body.startsWith('RIFF')).toBe(true);
+    const expiredGroup = await request(port, 'GET', '/help/img/wechat-group.webp', 'study.pccoding666.com');
+    expect(expiredGroup.status).toBe(404);
     const removed = await request(port, 'GET', '/help/img/account.webp', 'study.pccoding666.com');
     expect(removed.status).toBe(404);
     expect(image.status).toBe(200);
