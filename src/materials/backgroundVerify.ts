@@ -32,6 +32,7 @@ import { createMaterialProvider, MATERIAL_VERSION, type MaterialProviderOptions 
 import { currentLink, readQuestion, resolveQuestionId } from './queries.js';
 import type { MaterialStore } from './store.js';
 import { applyMaterialTextCorrection } from './textCorrection.js';
+import { runWithTrace, skipCurrentTrace } from '../observability/aiTrace.js';
 
 type Row = { id: string; asset_id: string; revision: number; state: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded'; execution_json: string };
 type Failure = { code: string; message: string; retryable: boolean };
@@ -233,20 +234,33 @@ export class BackgroundVerify {
         { revision: number; hints_json: string; content_hash: string; storage_path: string } | undefined;
       if (!asset || asset.revision !== row.revision) { this.transition(id, 'superseded'); return; }
       this.transition(id, 'running');
-      const provider = createMaterialProvider({ ...this.options, chat: this.options.chat ? { ...this.options.chat, background: true } : undefined }, {
-        source: { assetId: row.asset_id, revision: row.revision, sourceHash: asset.content_hash },
-        request: (key, invoke) => this.requestStage(id, key, invoke, signal),
-        hasStageResult: key => this.execution(id).stages[key]?.state === 'succeeded',
-        forceLegacy: true,
+      await runWithTrace({
+        kind: 'material_extract',
+        entityType: 'asset',
+        entityId: row.asset_id,
+        jobId: id,
+        dataDir: this.jobs.dataDir,
+      }, async () => {
+        try {
+          const provider = createMaterialProvider({ ...this.options, chat: this.options.chat ? { ...this.options.chat, background: true } : undefined }, {
+            source: { assetId: row.asset_id, revision: row.revision, sourceHash: asset.content_hash },
+            request: (key, invoke) => this.requestStage(id, key, invoke, signal),
+            hasStageResult: key => this.execution(id).stages[key]?.state === 'succeeded',
+            forceLegacy: true,
+          });
+          let hints: CaptureHints = {};
+          try { hints = JSON.parse(asset.hints_json) as CaptureHints; } catch { hints = {}; }
+          const bytes = await fs.readFile(asset.storage_path);
+          const legacy = await provider.extract({ assetId: row.asset_id, revision: row.revision, bytes, hints }, signal);
+          signal.throwIfAborted();
+          const summary = applyBackgroundCorrections(this.store, row.asset_id, row.revision, legacy);
+          if (!summary) { this.transition(id, 'superseded'); skipCurrentTrace(); return; }
+          this.finish(id, 'succeeded', summary);
+        } catch (error) {
+          if (error instanceof PreemptedError || signal.aborted) skipCurrentTrace();
+          throw error;
+        }
       });
-      let hints: CaptureHints = {};
-      try { hints = JSON.parse(asset.hints_json) as CaptureHints; } catch { hints = {}; }
-      const bytes = await fs.readFile(asset.storage_path);
-      const legacy = await provider.extract({ assetId: row.asset_id, revision: row.revision, bytes, hints }, signal);
-      signal.throwIfAborted();
-      const summary = applyBackgroundCorrections(this.store, row.asset_id, row.revision, legacy);
-      if (!summary) { this.transition(id, 'superseded'); return; }
-      this.finish(id, 'succeeded', summary);
     } catch (error) {
       if (error instanceof PreemptedError) {
         // The parent took the permit back for foreground work: not a failure, not an attempt.

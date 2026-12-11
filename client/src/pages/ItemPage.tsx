@@ -7,6 +7,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
+import { TraceBadge } from '../components/TraceBadge';
 import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
 import { SolutionModal } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
@@ -14,6 +15,7 @@ import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
 import { api } from '../lib/api';
 import { useLoad } from '../lib/hooks';
+import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { prepare } from '../lib/uploader';
 
 /** 讲解视频播放器按需加载：学生点开才下载这一块（动画引擎 + 音频解码）。 */
@@ -37,6 +39,9 @@ export function ItemPage(): ReactNode {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const { data, error, reload } = useLoad(() => api.item(id), [id]);
+  const [contentEl, setContentEl] = useState<HTMLIonContentElement | null>(null);
+  const [titleEl, setTitleEl] = useState<HTMLElement | null>(null);
+  const headerCollapsed = useHeaderCollapse(contentEl, titleEl);
   const [sheet, setSheet] = useState<'confirm' | null>(null);
   const [editing, setEditing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -212,13 +217,14 @@ export function ItemPage(): ReactNode {
   if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
 
   return <IonPage>
-    <IonHeader className="plain-header ion-no-border">
+    <IonHeader className={`ios-nav-header ion-no-border${headerCollapsed ? ' is-scrolled' : ''}`}>
       <IonToolbar>
         <IonButtons slot="start"><IonBackButton defaultHref="/" text="" data-testid="back-link" /></IonButtons>
+        <IonTitle className="ios-nav-title">{data?.item.chapter ?? ''}</IonTitle>
         <IonButtons slot="end"><IonButton aria-label="更多" data-testid="item-more" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={ellipsisHorizontal} slot="icon-only" /></IonButton></IonButtons>
       </IonToolbar>
     </IonHeader>
-    <IonContent fullscreen className="item">
+    <IonContent fullscreen className="item" ref={(node: HTMLIonContentElement | null) => setContentEl(node)}>
       <IonPopover isOpen={menuEvent !== null} event={menuEvent ?? undefined} onDidDismiss={() => setMenuEvent(null)} dismissOnSelect side="bottom" alignment="end">
         <IonList lines="none">
           <IonItem button detail={false} onClick={editCategory}><IonLabel>修改分类</IonLabel></IonItem>
@@ -237,7 +243,7 @@ export function ItemPage(): ReactNode {
         <div className="sk-card"><IonSkeletonText animated /><IonSkeletonText animated /></div>
       </div> : null}
       {data && item ? <>
-        <h1 className="item-title">{item.chapter}</h1>
+        <h1 className="item-title" ref={setTitleEl}>{item.chapter}</h1>
         <p className="item-subtitle" data-testid="item-category">{[item.shortId, item.grade, item.subject].filter(Boolean).join(' · ')}</p>
         {data.images.map(image => <button key={image.url} type="button" className="item-photo" onClick={() => view(image)} aria-label={`${image.title}，查看大图`} data-testid="item-photo"><img src={image.url} alt={image.title} /></button>)}
         {data.images.some(image => image.title === '原图') ? <p className="item-photo-note" data-testid="item-photo-note">这是你拍的整张照片，点开可以放大。</p> : null}
@@ -267,7 +273,7 @@ export function ItemPage(): ReactNode {
         <h2 className="item-section-title">正确答案</h2>
         <IonList inset lines="full" className="item-section">
           <IonItem button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
-            <IonLabel className="ion-text-wrap">查看答案和解题过程<p>{answerNote}</p></IonLabel>
+            <IonLabel className="ion-text-wrap">查看答案和解题过程<p>{answerNote}</p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
             {insight?.state === 'failed' && insight.retryable ? <IonButton slot="end" size="small" onClick={event => { event.stopPropagation(); retryInsight(); }} data-testid="insight-retry">重试</IonButton> : null}
           </IonItem>
           <IonItem button detail={false} disabled={uploadingAnswer} onClick={() => answerInput.current?.click()} data-testid="answer-photo-add">
@@ -300,6 +306,7 @@ export function ItemPage(): ReactNode {
                   {explainer.retryable ? <IonButton size="small" onClick={() => requestExplainer(true)} data-testid="explainer-retry">重试</IonButton> : null}
                 </>
                 : explainer.state === 'limit' ? <p className="muted" data-testid="explainer-status">{explainer.message}</p> : null}
+              <TraceBadge trace={explainer?.trace} label="讲解" />
             </IonLabel>
           </IonItem>
         </IonList>
@@ -316,6 +323,7 @@ export function ItemPage(): ReactNode {
           <span className="muted" data-testid="remark-status" aria-live="polite">{REMARK_STATUS[remarkStatus]}</span>
         </div>
         {data.canDiscard ? <IonButton fill="clear" color="danger" expand="block" className="item-remove" onClick={() => setSheet('confirm')} data-testid="discard">不是错题，移除</IonButton> : null}
+        <TraceBadge trace={data.trace} label="最近记录" className="trace-badge-item" />
       </> : null}
       <IonModal isOpen={traceKind !== null} onDidDismiss={() => setTraceKind(null)} initialBreakpoint={0.6} breakpoints={[0, 0.6, 1]} expandToScroll={false} data-testid="trace-sheet">
         <IonContent><div className="note-sheet">

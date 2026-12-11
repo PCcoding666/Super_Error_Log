@@ -78,3 +78,30 @@
 .xp-stage .verdict.good { color: #0b7a50; }
 .xp-stage .verdict.bad { color: #c0392b; }
 .xp-stage .optreason { margin: 0; font-size: 36px; line-height: 1.4; color: var(--xp-muted); text-align: center; }
+
+/* ---------- 白板示意图（#261） ---------- */
+.xp-stage .diagram-scene { justify-content: flex-start; gap: 28px; }
+.xp-stage .diagram-box { width: 100%; border-radius: 30px; overflow: hidden; box-shadow: 0 12px 30px rgba(47, 42, 36, 0.08); }
+.xp-stage .diagram-svg { display: block; width: 100%; height: auto; }
+.xp-stage .diagram-solve { gap: 24px; }
+.xp-stage .diagram-solve .r1 { font-size: 56px; }
+.xp-stage .diagram-solve .r2 { font-size: 46px; }
+.xp-stage .diagram-solve .ans { font-size: 72px; padding: 12px 42px; }
+
+/* ---------- 套路与知识点总结（#261） ---------- */
+.xp-stage .summary-scene { justify-content: flex-start; gap: 28px; }
+.xp-stage .sum-sec { display: flex; flex-direction: column; gap: 18px; }
+.xp-stage .sum-head { align-self: flex-start; padding: 8px 24px; border-radius: 999px; font-size: 32px; font-weight: 800; }
+.xp-stage .sum-head.pat { background: #fdeee0; color: #c8560c; }
+.xp-stage .sum-head.kn { background: #e3f5ec; color: #0b7a50; }
+.xp-stage .sum-card { background: #fffcf7; border: 3px solid #e7e1d5; border-radius: 24px; padding: 22px 28px; box-shadow: 0 10px 24px rgba(47, 42, 36, 0.06); }
+.xp-stage .sum-card.pat { display: flex; align-items: center; gap: 18px; border-left: 10px solid var(--xp-orange); }
+.xp-stage .sum-trig { flex: 1; font-size: 36px; font-weight: 600; color: var(--xp-muted); line-height: 1.35; }
+.xp-stage .sum-arrow { flex: none; font-size: 40px; font-weight: 900; color: var(--xp-orange); }
+.xp-stage .sum-act { flex: 1.2; font-size: 38px; font-weight: 800; color: var(--xp-ink); line-height: 1.35; }
+.xp-stage .sum-card.kn { display: flex; flex-direction: column; gap: 12px; border-left: 10px solid var(--xp-green); }
+.xp-stage .sum-path { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: 34px; font-weight: 800; }
+.xp-stage .sum-ch { color: var(--xp-muted); }
+.xp-stage .sum-sep { color: var(--xp-green); font-weight: 900; }
+.xp-stage .sum-pt { color: #0b7a50; background: #e3f5ec; padding: 4px 16px; border-radius: 12px; }
+.xp-stage .sum-role { font-size: 34px; font-weight: 600; color: var(--xp-ink); line-height: 1.4; }

@@ -114,46 +114,46 @@ export type FastPage = {
   questions: FastQuestion[]; warnings: string[];
 };
 
-const fail = (): never => { throw new MaterialProviderError('invalid_output', '快速录入结果未通过结构校验。', false); };
-function rec(value: unknown): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) return fail(); return value as Record<string, unknown>; }
-function text(value: unknown, max: number): string { if (typeof value !== 'string' || value.length > max) return fail(); return value; }
+const fail = (ruleCode?: string): never => { throw new MaterialProviderError('invalid_output', '快速录入结果未通过结构校验。', false, ruleCode); };
+function rec(value: unknown, ruleCode = 'fast.not_object'): Record<string, unknown> { if (!value || typeof value !== 'object' || Array.isArray(value)) return fail(ruleCode); return value as Record<string, unknown>; }
+function text(value: unknown, max: number, ruleCode = 'fast.invalid_text'): string { if (typeof value !== 'string' || value.length > max) return fail(ruleCode); return value; }
 /** An omitted field is "none"; a present field must still have the right type. */
 function nullableText(value: unknown, max = 256): string | null { return value === undefined || value === null ? null : text(value, max); }
-function stringList(value: unknown): string[] {
+function stringList(value: unknown, ruleCode = 'fast.invalid_string_list'): string[] {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > 128) return fail();
-  return value.map(item => text(item, 1000));
+  if (!Array.isArray(value) || value.length > 128) return fail(ruleCode);
+  return value.map(item => text(item, 1000, ruleCode));
 }
 function positiveIntOrNull(value: unknown): number | null {
   if (value === undefined || value === null) return null;
-  if (!Number.isSafeInteger(value) || (value as number) < 1) return fail();
+  if (!Number.isSafeInteger(value) || (value as number) < 1) return fail('fast.invalid_page_number');
   return value as number;
 }
 function boolOrFalse(value: unknown): boolean {
   if (value === undefined || value === null) return false;
-  if (typeof value !== 'boolean') return fail();
+  if (typeof value !== 'boolean') return fail('fast.invalid_boolean');
   return value;
 }
-function arrayOrEmpty(value: unknown, max: number): unknown[] {
+function arrayOrEmpty(value: unknown, max: number, ruleCode = 'fast.invalid_array'): unknown[] {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > max) return fail();
+  if (!Array.isArray(value) || value.length > max) return fail(ruleCode);
   return value;
 }
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 /** Finite, positive area, inside 0..1 within FAST_BOX_TOLERANCE; clamped back inside 0..1. */
 function fastBox(value: unknown): Box {
-  const v = rec(value);
+  const v = rec(value, 'fast.invalid_box');
   const fields = [v.x, v.y, v.width, v.height];
-  if (fields.some(n => typeof n !== 'number' || !Number.isFinite(n))) return fail();
+  if (fields.some(n => typeof n !== 'number' || !Number.isFinite(n))) return fail('fast.invalid_box');
   const x = v.x as number, y = v.y as number, width = v.width as number, height = v.height as number;
-  if (width <= 0 || height <= 0) return fail();
+  if (width <= 0 || height <= 0) return fail('fast.box_non_positive');
   const t = FAST_BOX_TOLERANCE;
-  if (x < -t || y < -t || x > 1 + t || y > 1 + t || x + width > 1 + t || y + height > 1 + t) return fail();
+  if (x < -t || y < -t || x > 1 + t || y > 1 + t || x + width > 1 + t || y + height > 1 + t) return fail('fast.box_out_of_range');
   const cx = round4(Math.min(Math.max(x, 0), 1));
   const cy = round4(Math.min(Math.max(y, 0), 1));
   const cw = round4(Math.min(width, 1 - cx));
   const ch = round4(Math.min(height, 1 - cy));
-  if (cw <= 0 || ch <= 0) return fail();
+  if (cw <= 0 || ch <= 0) return fail('fast.box_out_of_range');
   return { x: cx, y: cy, width: cw, height: ch };
 }
 /** A missing or invalid optional box on work / redMarks is not an error: it falls back to the question box. */
@@ -166,28 +166,29 @@ function fastSubpart(value: unknown): string | null {
   const label = nullableText(value, 64);
   if (label === null) return null;
   const trimmed = label.trim();
-  if (!trimmed || /[\r\n]/.test(trimmed)) return fail();
+  if (!trimmed || /[\r\n]/.test(trimmed)) return fail('fast.invalid_subpart');
   return trimmed;
 }
 function fastQuestion(value: unknown, seen: Set<string>): FastQuestion {
-  const v = rec(value);
+  const v = rec(value, 'fast.invalid_question');
   // Trimmed before the duplicate check and kept trimmed: "1" and " 1" are the same printed number. No line breaks,
   // the same rule validateMaterialExtraction applies to fragment numbers.
-  const number = text(v.number, 64).trim();
-  if (!number || /[\r\n]/.test(number) || seen.has(number)) return fail();
+  const number = text(v.number, 64, 'fast.invalid_question_number').trim();
+  if (!number || /[\r\n]/.test(number)) return fail('fast.invalid_question_number');
+  if (seen.has(number)) return fail('fast.duplicate_question_number');
   seen.add(number);
-  const stem = text(v.text, 16_000);
-  if (!stem.trim()) return fail();
+  const stem = text(v.text, 16_000, 'fast.invalid_stem');
+  if (!stem.trim()) return fail('fast.empty_stem');
   const box = fastBox(v.box);
-  const figures = arrayOrEmpty(v.figures, 64).map(figure => ({ box: fastBox(rec(figure).box) }));
-  const work = arrayOrEmpty(v.work, 128).map(raw => {
-    const w = rec(raw);
-    if (w.kind !== 'answer' && w.kind !== 'correction') return fail();
-    return { subpart: fastSubpart(w.subpart), kind: w.kind as 'answer' | 'correction', text: text(w.text, 16_000), box: optionalBox(w.box, box) };
+  const figures = arrayOrEmpty(v.figures, 64, 'fast.invalid_figures').map(figure => ({ box: fastBox(rec(figure, 'fast.invalid_figures').box) }));
+  const work = arrayOrEmpty(v.work, 128, 'fast.invalid_work').map(raw => {
+    const w = rec(raw, 'fast.invalid_work');
+    if (w.kind !== 'answer' && w.kind !== 'correction') return fail('fast.invalid_work_kind');
+    return { subpart: fastSubpart(w.subpart), kind: w.kind as 'answer' | 'correction', text: text(w.text, 16_000, 'fast.invalid_work'), box: optionalBox(w.box, box) };
   });
-  const redMarks = arrayOrEmpty(v.redMarks, 128).map(raw => {
-    const m = rec(raw);
-    if (!TEACHER_MARK_KINDS.includes(m.kind as TeacherMarkKind)) return fail();
+  const redMarks = arrayOrEmpty(v.redMarks, 128, 'fast.invalid_marks').map(raw => {
+    const m = rec(raw, 'fast.invalid_marks');
+    if (!TEACHER_MARK_KINDS.includes(m.kind as TeacherMarkKind)) return fail('fast.invalid_mark_kind');
     return { subpart: fastSubpart(m.subpart), kind: m.kind as TeacherMarkKind, text: nullableText(m.text, 1000), box: optionalBox(m.box, box) };
   });
   return {
@@ -199,8 +200,8 @@ function fastQuestion(value: unknown, seen: Set<string>): FastQuestion {
 /** Pure structure validation of one fast page. Any rule failure rejects the whole page (non-retryable). */
 export function validateFastPage(value: unknown): FastPage {
   // qwen3.8-27b sometimes wraps the whole page in a one-element array (#218). Unwrap exactly that shape only.
-  const v = rec(Array.isArray(value) && value.length === 1 && value[0] !== null && typeof value[0] === 'object' && !Array.isArray(value[0]) ? value[0] : value);
-  if (!Array.isArray(v.questions) || v.questions.length > 64) return fail();
+  const v = rec(Array.isArray(value) && value.length === 1 && value[0] !== null && typeof value[0] === 'object' && !Array.isArray(value[0]) ? value[0] : value, 'fast.not_object');
+  if (!Array.isArray(v.questions) || v.questions.length > 64) return fail('fast.invalid_questions_list');
   const p = v.page === undefined || v.page === null ? {} : rec(v.page);
   const page = { subject: nullableText(p.subject), title: nullableText(p.title), printedPage: positiveIntOrNull(p.printedPage), printedCode: nullableText(p.printedCode) };
   const seen = new Set<string>();

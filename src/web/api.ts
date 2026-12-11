@@ -13,6 +13,8 @@ import express, { Router, type Request, type Response } from 'express';
 import { getDb } from '../db/connection.js';
 import { audit } from '../services/eventLog.js';
 import { errorSummary, logEvent, requestIdOf, uaFamily } from '../observability/log.js';
+import { latestTraceForEntity, runWithRequestRid } from '../observability/aiTrace.js';
+import { isDebugStudent } from '../observability/debugMode.js';
 import { routeTemplate, trail } from './trail.js';
 import { requireProfile } from '../services/studentService.js';
 import { readCatalog } from '../classification/catalog.js';
@@ -59,7 +61,7 @@ import { buildIntakeGroups } from './intakeGroups.js';
 import { INTAKE_SELECT_LIMIT } from './intakeSelection.js';
 import { questionLabel } from './questionLabel.js';
 import type {
-  DiscardResponse, IntakeCandidate, IntakePhoto, IntakeQuestion, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemInsight, ItemTrace,
+  DebugTraceBadge, DiscardResponse, IntakeCandidate, IntakePhoto, IntakeQuestion, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemInsight, ItemTrace,
   NotebookGroup, NotebookItem, NotebookResponse, SettingsResponse, UploadModeResponse,
 } from './apiTypes.js';
 
@@ -87,12 +89,13 @@ export function groupTraces(observations: Array<{ id: string; kind: string; text
 }
 
 /** 服务里的解答状态 → 学生看到的文字；low：题目文字可能认错了；figureUrl：有交互图时它的地址。 */
-export function toItemInsight(state: InsightState, low: boolean, figureUrl: (figure: Figure) => string = () => ''): ItemInsight {
+export function toItemInsight(state: InsightState, low: boolean, figureUrl: (figure: Figure) => string = () => '', trace?: DebugTraceBadge | null): ItemInsight {
+  const withTrace = trace ? { trace } : {};
   switch (state.state) {
-    case 'unavailable': return { state: 'unavailable', message: '题目文字还没识别完整，AI 暂时解不了这道题，先对照照片核对。' };
+    case 'unavailable': return { state: 'unavailable', message: '题目文字还没识别完整，AI 暂时解不了这道题，先对照照片核对。', ...withTrace };
     case 'failed': return state.rateLimited
-      ? { state: 'failed', message: '这道题这一小时试得太多了，过一会儿再点重试。', retryable: false }
-      : { state: 'failed', message: 'AI 没解出来这道题。', retryable: true };
+      ? { state: 'failed', message: '这道题这一小时试得太多了，过一会儿再点重试。', retryable: false, ...withTrace }
+      : { state: 'failed', message: 'AI 没解出来这道题。', retryable: true, ...withTrace };
     case 'ready': {
       const { insight } = state;
       const warnings = [
@@ -100,9 +103,9 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
         ...(state.requiresDiagram && state.images === 0 ? ['这题有图，但 AI 没看到照片，只看了文字。'] : []),
         ...(insight.uncertain ? [insight.uncertain] : []),
       ];
-      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null };
+      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null, ...withTrace };
     }
-    default: return state;
+    default: return { ...state, ...withTrace };
   }
 }
 
@@ -185,9 +188,14 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     if (request.method !== 'GET' && request.method !== 'HEAD' && crossSite(request)) { response.status(403).json({ error: { code: 'forbidden', message: '请从自己的页面提交。' } }); return; }
     next();
   });
+  const traceDir = (): string => process.env.SEL_STUDENT_DATA_DIR || ctx.mobileDataDir;
   const handler = (fn: (request: Request, response: Response) => Promise<unknown> | unknown) =>
     async (request: Request, response: Response, next: express.NextFunction): Promise<void> => {
-      try { const body = await fn(request, response); if (!response.headersSent) response.json(body ?? { ok: true }); }
+      try {
+        const rid = requestIdOf(response.locals.requestId);
+        const body = await runWithRequestRid(rid, () => fn(request, response));
+        if (!response.headersSent) response.json(body ?? { ok: true });
+      }
       catch (error) { next(error); }
     };
 
@@ -286,13 +294,16 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const current = grade === category.grade && subject === category.subject ? [category.chapter] : [];
       return { grade, subject, chapters: [...new Set([...current, ...fromCatalog, ...used].filter(Boolean))] };
     }));
+    const insightTrace = latestTraceForEntity(traceDir(), 'item', item.id, ['insight']);
+    const itemTrace = latestTraceForEntity(traceDir(), 'item', item.id);
     const body: ItemDetailResponse = {
       item: toNotebookItem(item), questionText: evidence?.questionText || item.questionExcerpt || '', badge, revision: evidence?.revision ?? null,
       images, ...traces, answerPhotos: listAnswerPhotos(item.id).map(photo => toAnswerPhoto(item.id, photo)), editable: !!evidence,
-      insight: toItemInsight(insightState(item.id), badge === 'low', figureUrlFor(item.id)), remark: getItemNote(item.id),
+      insight: toItemInsight(insightState(item.id), badge === 'low', figureUrlFor(item.id), insightTrace), remark: getItemNote(item.id),
       canDiscard: item.source.kind === 'material' || item.status === 'ready_for_reflection' || item.status === 'eligible_for_review',
       category: { grade: category.grade, subject: category.subject, chapter: category.chapter, stages, subjects, chapterOptions },
       materialUrl: item.source.kind === 'material' && item.source.questionId ? `/s/materials/questions/${item.source.questionId}` : null,
+      ...(itemTrace ? { trace: itemTrace } : {}),
     };
     return body;
   }));
@@ -304,11 +315,14 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
   };
   r.get('/items/:id/insight', handler((request) => {
     const card = learningItem(String(request.params.id));
-    return toItemInsight(insightState(card.id), card.badge === 'low', figureUrlFor(card.id));
+    const trace = latestTraceForEntity(traceDir(), 'item', card.id, ['insight']);
+    return toItemInsight(insightState(card.id), card.badge === 'low', figureUrlFor(card.id), trace);
   }));
   r.post('/items/:id/insight', handler((request) => {
     const card = learningItem(String(request.params.id));
-    return toItemInsight(requestInsight(card.id, { retry: request.body?.retry === true }), card.badge === 'low', figureUrlFor(card.id));
+    const nextState = requestInsight(card.id, { retry: request.body?.retry === true });
+    const trace = latestTraceForEntity(traceDir(), 'item', card.id, ['insight']);
+    return toItemInsight(nextState, card.badge === 'low', figureUrlFor(card.id), trace);
   }));
   r.get('/items/:id/figure', (request, response, next) => {
     try {
@@ -323,11 +337,15 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
   // 讲解短视频：脚本 JSON 和每句配音在后台排队生成（explainerService），只在 AI 解答就绪后生成；浏览器里播放，服务器不产视频文件。
   r.get('/items/:id/explainer', handler((request) => {
     const card = learningItem(String(request.params.id));
-    return explainerState(card.id);
+    const state = explainerState(card.id);
+    const trace = latestTraceForEntity(traceDir(), 'item', card.id, ['explainer']);
+    return trace ? { ...state, trace } : state;
   }));
   r.post('/items/:id/explainer', handler((request) => {
     const card = learningItem(String(request.params.id));
-    return requestExplainer(card.id, { retry: request.body?.retry === true });
+    const state = requestExplainer(card.id, { retry: request.body?.retry === true });
+    const trace = latestTraceForEntity(traceDir(), 'item', card.id, ['explainer']);
+    return trace ? { ...state, trace } : state;
   }));
   r.get('/items/:id/explainer/audio/:lineId', (request, response, next) => {
     try {
@@ -447,6 +465,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const body: SettingsResponse = {
       grade, stages: stageChoices(grade), invitation: options.studentHostWorker, accountRole: role, accountRoleLabel: role ? ACCOUNT_ROLE_LABELS[role] : null,
       inviteExpires: options.studentHostWorker ? options.inviteExpiresOf(response) : null, version: VERSION,
+      debugEligible: isDebugStudent(),
     };
     return body;
   }));
@@ -534,10 +553,12 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const focusCount = candidates.filter(candidate => candidate.verdict === 'wrong' || candidate.verdict === 'partial').length;
       const statusText = state === 'located' ? '已找到题目 · 可以先勾选' : state === 'enriching' ? '正在识别和校验 · 可以先勾选' : state === 'finding' ? 'AI 正在找题' : state === 'failed' ? '没整理成功' : state === 'unsupported' ? `${other}：${UNSUPPORTED_SUBJECT_MESSAGE}`
         : state === 'needsPick' ? (focusCount ? '勾选后点「加入」才会进错题本' : correct ? `${correct} 道打了 √ · 想加入的题勾上` : '没有批改痕迹 · 勾出做错的题') : questions.length ? `找到 ${questions.length} 道${correct ? ` · ${correct} 道打了 √` : ''}` : correct ? `${correct} 道都打了 √，没有错题` : '没有新增错题';
+      const assetTrace = latestTraceForEntity(traceDir(), 'asset', asset.id, ['material_extract']);
       return {
         id: asset.id, number: span - offset - index, takenAt: asset.created_at.includes('T') ? asset.created_at : asset.created_at.replace(' ', 'T') + 'Z',
         thumb: assetImageUrl(asset.id, asset.content_hash, 'thumb'), full: assetImageUrl(asset.id, null, null), state, statusText, questions, candidates, ...(preview ? { progress: photoProgress(preview) } : {}),
         failure: failed ? { title: '没整理成功', detail: retryable ? '原图已保留，可以重新整理。' : '看不清或格式不对，请重拍这张。', retryable } : null,
+        ...(assetTrace ? { trace: assetTrace } : {}),
       };
     });
     const listedIds = filter

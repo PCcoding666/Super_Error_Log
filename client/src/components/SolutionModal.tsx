@@ -29,11 +29,11 @@ export function SolutionModal(props: {
   const { insight } = props;
   const ready = insight?.state === 'ready' ? insight : null;
   return <IonModal isOpen={props.open} onDidDismiss={props.onClose} className="solution-modal" data-testid="solution-sheet">
-    <IonHeader translucent className="modal-glass-header"><IonToolbar>
+    <IonHeader className="modal-glass-header"><IonToolbar>
       <IonTitle>正确答案</IonTitle>
       <IonButtons slot="end"><IonButton strong onClick={props.onClose} data-testid="solution-close">完成</IonButton></IonButtons>
     </IonToolbar></IonHeader>
-    <IonContent><div className="solution">
+    <IonContent fullscreen><div className="solution">
       {props.sourceAnswers.length ? <section className="sheet-card">
         <h3>照片里的参考答案</h3>
         {props.sourceAnswers.map(trace => <div key={trace.id} className="trace-entry">

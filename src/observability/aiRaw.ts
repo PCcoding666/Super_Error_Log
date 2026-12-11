@@ -32,6 +32,7 @@ export interface AiRawEntry {
   errorCode: string | null;
   /** For a call that never got an HTTP answer: the runtime's error code (ECONNRESET, UND_ERR_SOCKET, …), never its message. */
   errorCause?: string | null;
+  upstreamRid?: string | null;
 }
 
 export interface AiRawRecord {
@@ -46,6 +47,7 @@ export interface AiRawRecord {
   httpStatus: number | null;
   errorCode: string | null;
   errorCause: string | null;
+  upstreamRid: string | null;
   parseStatus: ParseStatus | null;
   parseCode: string | null;
   parseSite: string | null;
@@ -73,12 +75,13 @@ function open(dataDir: string): DatabaseSync {
       id TEXT PRIMARY KEY, started_at TEXT NOT NULL, operation TEXT NOT NULL, model TEXT NOT NULL,
       prompt_sha256 TEXT, request_json TEXT NOT NULL, request_truncated INTEGER NOT NULL DEFAULT 0,
       response_raw TEXT, response_truncated INTEGER NOT NULL DEFAULT 0,
-      http_status INTEGER, error_code TEXT, error_cause TEXT, parse_status TEXT, parse_code TEXT, parse_site TEXT
+      http_status INTEGER, error_code TEXT, error_cause TEXT, upstream_rid TEXT, parse_status TEXT, parse_code TEXT, parse_site TEXT
     );
     CREATE INDEX IF NOT EXISTS ai_raw_time ON ai_raw(started_at);
   `);
   const columns = db.prepare('PRAGMA table_info(ai_raw)').all() as Array<{ name: string }>;
   if (!columns.some(column => column.name === 'error_cause')) db.exec('ALTER TABLE ai_raw ADD COLUMN error_cause TEXT');
+  if (!columns.some(column => column.name === 'upstream_rid')) db.exec('ALTER TABLE ai_raw ADD COLUMN upstream_rid TEXT');
   return db;
 }
 
@@ -118,12 +121,12 @@ export function recordAiRaw(entry: AiRawEntry, dataDir = process.env.SEL_STUDENT
     if (requestTruncated) requestJson = JSON.stringify({ truncated: requestJson.slice(0, MAX_REQUEST_CHARS) });
     const responseTruncated = entry.responseRaw !== null && entry.responseRaw.length > MAX_RESPONSE_CHARS;
     db.prepare(`INSERT OR IGNORE INTO ai_raw
-      (id, started_at, operation, model, prompt_sha256, request_json, request_truncated, response_raw, response_truncated, http_status, error_code, error_cause)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      (id, started_at, operation, model, prompt_sha256, request_json, request_truncated, response_raw, response_truncated, http_status, error_code, error_cause, upstream_rid)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       entry.id, entry.startedAt, entry.operation.slice(0, 100), entry.model.slice(0, 200), prompt?.sha256 ?? null,
       requestJson, requestTruncated ? 1 : 0,
       entry.responseRaw === null ? null : entry.responseRaw.slice(0, MAX_RESPONSE_CHARS), responseTruncated ? 1 : 0,
-      entry.httpStatus, entry.errorCode, entry.errorCause ?? null,
+      entry.httpStatus, entry.errorCode, entry.errorCause ?? null, entry.upstreamRid ?? null,
     );
     // An invalid JSON body is already known to be unusable; the caller's validator never sees it.
     if (entry.errorCode === 'invalid_json') db.prepare("UPDATE ai_raw SET parse_status = 'rejected', parse_code = 'invalid_json' WHERE id = ?").run(entry.id);
@@ -228,8 +231,22 @@ export function* iterateAiRaw(db: DatabaseSync, query: RawQuery = {}): Generator
       responseRaw: typeof row.response_raw === 'string' ? row.response_raw : null, responseTruncated: row.response_truncated === 1,
       httpStatus: typeof row.http_status === 'number' ? row.http_status : null, errorCode: typeof row.error_code === 'string' ? row.error_code : null,
       errorCause: typeof row.error_cause === 'string' ? row.error_cause : null,
+      upstreamRid: typeof row.upstream_rid === 'string' ? row.upstream_rid : null,
       parseStatus: row.parse_status === 'ok' || row.parse_status === 'rejected' ? row.parse_status : null,
       parseCode: typeof row.parse_code === 'string' ? row.parse_code : null, parseSite: typeof row.parse_site === 'string' ? row.parse_site : null,
     };
+  }
+}
+
+export function readAiRawById(dataDir: string, id: string): AiRawRecord | null {
+  const db = openRawReader(dataDir);
+  if (!db) return null;
+  try {
+    for (const item of iterateAiRaw(db, { id, limit: 1 })) return item;
+    return null;
+  } catch {
+    return null;
+  } finally {
+    db.close();
   }
 }

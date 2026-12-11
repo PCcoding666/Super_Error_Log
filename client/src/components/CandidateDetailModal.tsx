@@ -148,11 +148,11 @@ export function CandidateDetailModal(props: {
 }): ReactNode {
   const showLegacy = props.legacy !== null;
   return <IonModal isOpen={props.open} onDidDismiss={props.onClosed} className="candidate-detail-modal" data-testid="candidate-detail-sheet">
-    <IonHeader translucent className="modal-glass-header"><IonToolbar>
+    <IonHeader className="modal-glass-header"><IonToolbar>
       <IonTitle>查看详情</IonTitle>
       <IonButtons slot="end"><IonButton strong onClick={props.onRequestClose} data-testid="candidate-detail-close">完成</IonButton></IonButtons>
     </IonToolbar></IonHeader>
-    <IonContent><div className="candidate-detail">
+    <IonContent fullscreen><div className="candidate-detail">
       <h2>{props.title}</h2>
       {showLegacy ? <>
         <section className="sheet-card"><Images crop={props.legacy!.crop} source={props.legacy!.source} /></section>

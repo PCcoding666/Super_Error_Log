@@ -341,7 +341,9 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
   await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
   await page.getByTestId('item-answer').click();
-  const figure = page.frameLocator('[data-testid="solution-figure"]');
+  const sheet = page.getByTestId('solution-sheet').filter({ visible: true });
+  await expect(sheet).toHaveClass(/show-modal/);
+  const figure = sheet.frameLocator('[data-testid="solution-figure"]');
   await expect(figure.locator('#s line')).not.toHaveCount(0);
   await expect(figure.locator('#cap')).toHaveText('【mock】红线是 BD');
   const before = await figure.locator('#s circle').first().getAttribute('cx');
@@ -366,12 +368,11 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   expect(svgBox!.y).toBeGreaterThanOrEqual(0);
   expect(svgBox!.y + svgBox!.height).toBeLessThanOrEqual(viewport.height);
   // #250：校验 SolutionModal 分组表面层级（浅色 #f2f2f7/#ffffff、深色 #1c1c1e/#2c2c2e）及 19px 答案卡片。
-  const readSheet = () => page.evaluate(() => {
-    const modal = document.querySelector('ion-modal[data-testid="solution-sheet"]');
-    const content = modal?.querySelector('ion-content');
+  const readSheet = () => sheet.evaluate(modal => {
+    const content = modal.querySelector('ion-content');
     const bgEl = content?.shadowRoot?.querySelector('#background-content');
-    const card = modal?.querySelector('.sheet-card');
-    const ans = modal?.querySelector('[data-testid="solution-answer"] .md');
+    const card = modal.querySelector('.sheet-card');
+    const ans = modal.querySelector('[data-testid="solution-answer"] .md');
     return {
       contentBg: bgEl ? getComputedStyle(bgEl).backgroundColor : '',
       cardBg: card ? getComputedStyle(card).backgroundColor : '',
@@ -438,6 +439,47 @@ test('设置页：学段、练习即将推出、添加到主屏幕；刷新深�
   await expect(page.getByTestId('intake-done')).toBeVisible();
 });
 
+test('导航栏：未滚动时与底色融为一体，滚过大标题后显示毛玻璃紧凑标题', async ({ page }) => {
+  await pair(page);
+  await page.getByTestId('item-card').first().click();
+  await expect(page.getByTestId('question-text')).toBeVisible();
+  await expect(page.locator('.item-title')).toHaveCount(1);
+  const chapter = (await page.locator('.item-title').textContent())?.trim() ?? '';
+  const readNav = () => page.evaluate(() => {
+    const activePage = [...document.querySelectorAll('.ion-page:not(.ion-page-hidden)')].pop()!;
+    const header = activePage.querySelector('ion-header.ios-nav-header') as HTMLElement;
+    const toolbar = header.querySelector('ion-toolbar') as HTMLElement;
+    const toolbarBg = toolbar.shadowRoot?.querySelector('.toolbar-background') as HTMLElement | null;
+    const title = header.querySelector('ion-title') as HTMLElement;
+    return {
+      isScrolled: header.classList.contains('is-scrolled'),
+      titleOpacity: getComputedStyle(title).opacity,
+      titleText: title.textContent?.trim() ?? '',
+      toolbarBg: toolbarBg ? getComputedStyle(toolbarBg).backgroundColor : '',
+      blur: getComputedStyle(toolbar).backdropFilter || getComputedStyle(toolbar).getPropertyValue('-webkit-backdrop-filter'),
+    };
+  });
+  await expect.poll(() => readNav()).toMatchObject({ isScrolled: false, titleOpacity: '0', toolbarBg: 'rgba(0, 0, 0, 0)' });
+  await page.evaluate(async () => {
+    const content = document.querySelector('ion-content.item') as (HTMLElement & { getScrollElement: () => Promise<HTMLElement> });
+    const scroller = await content.getScrollElement();
+    scroller.scrollTop = 260;
+  });
+  await expect.poll(() => readNav()).toMatchObject({
+    isScrolled: true,
+    titleOpacity: '1',
+    titleText: chapter,
+    toolbarBg: 'rgba(242, 242, 247, 0.78)',
+  });
+  expect((await readNav()).blur).toContain('blur(20px)');
+  // 深色与增强对比度回退验证。
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect.poll(() => readNav()).toMatchObject({ toolbarBg: 'rgba(28, 28, 30, 0.78)' });
+  await page.emulateMedia({ contrast: 'more' });
+  await expect.poll(() => readNav()).toMatchObject({ toolbarBg: 'rgb(0, 0, 0)', blur: 'none' });
+  await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference' });
+});
+
 test('深色模式：卡片、分组列表、菜单和弹层里的列表都比底色亮一档，不是黑底黑卡', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await pair(page);
@@ -453,7 +495,32 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   expect(await colors({ menu: 'ion-popover.filter-popover ion-item >> .item-native', content: `${current} ion-content >> #background-content` })).toEqual({ menu: 'rgb(44, 44, 46)', content: 'rgb(0, 0, 0)' });
   await page.locator('ion-popover.filter-popover').getByText('网格', { exact: true }).click();
   await expect(page.locator('.notebook-grid [data-testid="item-card"]').first()).toBeVisible();
-  expect(await colors({ card: '.notebook-card', capsule: '.capsule' })).toEqual({ card: 'rgb(28, 28, 30)', capsule: 'rgb(28, 28, 30)' });
+  expect(await colors({ card: '.notebook-card' })).toEqual({ card: 'rgb(28, 28, 30)' });
+  expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    capsule: 'rgba(44, 44, 46, 0.78)',
+    search: 'rgba(44, 44, 46, 0.78)',
+  });
+  const glassCheck = await page.evaluate(() => {
+    const cap = document.querySelector('.capsule');
+    const search = document.querySelector('ion-fab-button.corner-search')?.shadowRoot?.querySelector('.button-native');
+    const add = document.querySelector('.capture-add-fab');
+    return {
+      capBlur: cap ? (getComputedStyle(cap).backdropFilter || getComputedStyle(cap).getPropertyValue('-webkit-backdrop-filter')) : '',
+      searchBlur: search ? (getComputedStyle(search).backdropFilter || getComputedStyle(search).getPropertyValue('-webkit-backdrop-filter')) : '',
+      addShadow: add ? getComputedStyle(add).boxShadow : 'none',
+    };
+  });
+  expect(glassCheck.capBlur).toContain('blur(20px)');
+  expect(glassCheck.searchBlur).toContain('blur(20px)');
+  expect(glassCheck.addShadow).not.toBe('none');
+  // 增强对比度时回退为实心表面、关闭毛玻璃，同时保持卡片与菜单层级不退化。
+  await page.emulateMedia({ contrast: 'more' });
+  expect(await colors({ card: '.notebook-card', capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    card: 'rgb(28, 28, 30)',
+    capsule: 'rgb(44, 44, 46)',
+    search: 'rgb(44, 44, 46)',
+  });
+  await page.emulateMedia({ contrast: 'no-preference' });
   await page.getByTestId('item-card').first().click();
   await expect(page.getByTestId('question-text')).toBeVisible();
   expect(await colors({ stem: '.item-stem', row: `${current} ion-list.item-rows ion-item >> .item-native` })).toEqual({ stem: 'rgb(28, 28, 30)', row: 'rgb(28, 28, 30)' });

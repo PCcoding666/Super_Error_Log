@@ -11,7 +11,9 @@ import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { persistFragmentCrops } from './displayDerivatives.js';
 import { BackgroundVerify, fastStageSucceeded } from './backgroundVerify.js';
+import { unsupportedSubject } from './subjects.js';
 import { assertMaterialProviderConfigured, createMaterialProvider, MaterialProviderError, PartialMaterialExtractionError, validateMaterialExtraction, type ExtractedMaterial, type MaterialProvider, type MaterialProviderOptions } from './provider.js';
+import { runWithTrace, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
 
 type Input = { asset_id: string; revision: number; sourceHash: string; storage_path: string; hints_json: string };
 function input(store: MaterialStore, jobId: string): Input {
@@ -102,98 +104,125 @@ function armUncoveredFollowers(store: MaterialStore, leadAssetId: string, covere
 /** Persists source evidence only. Question/document association belongs to the reconciler. */
 export async function extractMaterial(store: MaterialStore, provider: MaterialProvider, jobId: string, signal: AbortSignal, reconcile?: MaterialReconciler, jobs?: MaterialJobs, backgroundVerify?: BackgroundVerify): Promise<void> {
   const row = input(store, jobId); const source = { assetId: row.asset_id, revision: row.revision, sourceHash: row.sourceHash };
-  const hints = JSON.parse(row.hints_json) as CaptureHints;
-  const pages = hints.captureMode === 'multi' ? await setPages(store, row.asset_id) : [];
-  // The chosen lead reads the set, even if a later page sorts first. Other pages are filled in by that read.
-  const leadRun = jobRole(store, jobId) === 'lead' && pages.length > 1;
-  if (pages.length > 1 && !leadRun) {
-    const saved = store.db.prepare('SELECT extraction_json FROM material_asset WHERE owner_id=? AND id=?').get(store.studentId, row.asset_id) as { extraction_json: string | null } | undefined;
-    if (saved?.extraction_json) return;
-  }
-  const covered = new Set<string>();
-  try {
-    let result: ExtractedMaterial; let partial: PartialMaterialExtractionError | undefined;
-    const sent = leadRun ? pages : undefined;
-    try { result = await provider.extract({ assetId: row.asset_id, revision: row.revision, bytes: await fs.readFile(row.storage_path), hints, pages: sent, onProgress: async update => {
+  return runWithTrace({
+    kind: 'material_extract',
+    entityType: 'asset',
+    entityId: row.asset_id,
+    jobId,
+    dataDir: jobs?.dataDir ?? process.env.SEL_STUDENT_DATA_DIR,
+  }, async () => {
+    const hints = JSON.parse(row.hints_json) as CaptureHints;
+    const pages = hints.captureMode === 'multi' ? await setPages(store, row.asset_id) : [];
+    // The chosen lead reads the set, even if a later page sorts first. Other pages are filled in by that read.
+    const leadRun = jobRole(store, jobId) === 'lead' && pages.length > 1;
+    if (pages.length > 1 && !leadRun) {
+      const saved = store.db.prepare('SELECT extraction_json FROM material_asset WHERE owner_id=? AND id=?').get(store.studentId, row.asset_id) as { extraction_json: string | null } | undefined;
+      if (saved?.extraction_json) { skipCurrentTrace(); return; }
+    }
+    const covered = new Set<string>();
+    try {
+      let result: ExtractedMaterial; let partial: PartialMaterialExtractionError | undefined;
+      const sent = leadRun ? pages : undefined;
+      try { result = await provider.extract({ assetId: row.asset_id, revision: row.revision, bytes: await fs.readFile(row.storage_path), hints, pages: sent, onProgress: async update => {
+        signal.throwIfAborted();
+        const target = update.extraction.assetId === source.assetId ? source : sent?.find(page => page.assetId === update.extraction.assetId);
+        if (!target?.sourceHash) throw new Error('Progress named a page outside this extraction');
+        const current = input(store, jobId);
+        if (current.revision !== row.revision || current.sourceHash !== row.sourceHash) throw new Error('Extraction source changed');
+        saveIntakeProgress(store, jobId, update, target.sourceHash);
+        await persistFragmentCrops(store, update.extraction.fragments);
+      } }, signal); }
+      catch (error) { if (!(error instanceof PartialMaterialExtractionError)) throw error; partial = error; result = error.extraction; }
       signal.throwIfAborted();
-      const target = update.extraction.assetId === source.assetId ? source : sent?.find(page => page.assetId === update.extraction.assetId);
-      if (!target?.sourceHash) throw new Error('Progress named a page outside this extraction');
-      const current = input(store, jobId);
-      if (current.revision !== row.revision || current.sourceHash !== row.sourceHash) throw new Error('Extraction source changed');
-      saveIntakeProgress(store, jobId, update, target.sourceHash);
-      await persistFragmentCrops(store, update.extraction.fragments);
-    } }, signal); }
-    catch (error) { if (!(error instanceof PartialMaterialExtractionError)) throw error; partial = error; result = error.extraction; }
-    signal.throwIfAborted();
-    const bundle = leadRun && result.set?.length ? result.set : [result];
-    const persisted = store.transaction(() => {
-      const current = input(store, jobId);
-      if (current.revision !== row.revision || current.sourceHash !== row.sourceHash) {
-        store.db.prepare("UPDATE material_job SET state='stale' WHERE owner_id=? AND id=?").run(store.studentId, jobId); return null;
-      }
-      const job = store.db.prepare('SELECT state FROM material_job WHERE owner_id=? AND id=?').get(store.studentId, jobId) as { state: string } | undefined;
-      // Abandon (or another terminal write) can land while the model call is in flight. Do not publish over it.
-      if (!job || !['queued', 'running', 'interrupted'].includes(job.state)) return null;
-      const wrote: string[] = [];
-      for (const extraction of bundle) {
-        const page = pages.find(item => item.assetId === extraction.assetId);
-        const pageSource = page ? { assetId: page.assetId, revision: page.revision ?? row.revision, sourceHash: page.sourceHash ?? row.sourceHash } : source;
-        try { validateMaterialExtraction(extraction, pageSource); }
-        catch (error) {
-          // One page that fails structure checks must not roll back the pages that passed.
-          if (error instanceof MaterialProviderError) continue;
-          throw error;
+      const bundle = leadRun && result.set?.length ? result.set : [result];
+      const persisted = store.transaction(() => {
+        const current = input(store, jobId);
+        if (current.revision !== row.revision || current.sourceHash !== row.sourceHash) {
+          store.db.prepare("UPDATE material_job SET state='stale' WHERE owner_id=? AND id=?").run(store.studentId, jobId); return null;
         }
-        // A recovered sibling (for example a diagram) can improve completeness. Preserve
-        // historical fragment evidence and append only an actual content change.
-        extraction.fragments = extraction.fragments.map(fragment => {
-          const previous = store.db.prepare('SELECT content_json FROM material_fragment WHERE owner_id=? AND id=? ORDER BY revision DESC LIMIT 1').get(store.studentId, fragment.fragmentId) as { content_json: string } | undefined;
-          const old = previous ? JSON.parse(previous.content_json) as typeof fragment : undefined;
-          const next = old && isDeepStrictEqual({ ...fragment, revision: old.revision }, old) ? old : { ...fragment, revision: old ? old.revision + 1 : fragment.revision };
-          store.putFragment(next); return next;
+        const job = store.db.prepare('SELECT state FROM material_job WHERE owner_id=? AND id=?').get(store.studentId, jobId) as { state: string } | undefined;
+        // Abandon (or another terminal write) can land while the model call is in flight. Do not publish over it.
+        if (!job || !['queued', 'running', 'interrupted'].includes(job.state)) return null;
+        const wrote: string[] = [];
+        for (const extraction of bundle) {
+          const page = pages.find(item => item.assetId === extraction.assetId);
+          const pageSource = page ? { assetId: page.assetId, revision: page.revision ?? row.revision, sourceHash: page.sourceHash ?? row.sourceHash } : source;
+          try { validateMaterialExtraction(extraction, pageSource); }
+          catch (error) {
+            // One page that fails structure checks must not roll back the pages that passed.
+            if (error instanceof MaterialProviderError) continue;
+            throw error;
+          }
+          // A recovered sibling (for example a diagram) can improve completeness. Preserve
+          // historical fragment evidence and append only an actual content change.
+          extraction.fragments = extraction.fragments.map(fragment => {
+            const previous = store.db.prepare('SELECT content_json FROM material_fragment WHERE owner_id=? AND id=? ORDER BY revision DESC LIMIT 1').get(store.studentId, fragment.fragmentId) as { content_json: string } | undefined;
+            const old = previous ? JSON.parse(previous.content_json) as typeof fragment : undefined;
+            const next = old && isDeepStrictEqual({ ...fragment, revision: old.revision }, old) ? old : { ...fragment, revision: old ? old.revision + 1 : fragment.revision };
+            store.putFragment(next); return next;
+          });
+          const { set: _set, ...stored } = extraction as ExtractedMaterial;
+          // A fragment the model could not verify stays on the page. The asset is partial,
+          // and the job still finishes so the student list can show the questions that were boxed.
+          const fragmentGaps = extraction.warnings.some(warning => warning.startsWith('fragment_unavailable:'));
+          store.db.prepare('UPDATE material_asset SET extraction_json=?,status=? WHERE owner_id=? AND id=?').run(JSON.stringify(stored), partial || fragmentGaps ? 'partial' : 'extracted', store.studentId, extraction.assetId);
+          const summary = JSON.stringify({ assetId: extraction.assetId, revision: pageSource.revision, sourceHash: pageSource.sourceHash, partial: !!partial });
+          if (extraction.assetId === row.asset_id) store.db.prepare('UPDATE material_job SET result_json=? WHERE owner_id=? AND id=?').run(summary, store.studentId, jobId);
+          else store.db.prepare(`UPDATE material_job SET state='succeeded', error=NULL, result_json=?, updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND asset_id=? AND kind='extract' AND id!=? AND state IN ('queued','interrupted')`).run(summary, store.studentId, extraction.assetId, jobId);
+          wrote.push(extraction.assetId);
+        }
+        return wrote;
+      });
+      if (!persisted) { skipCurrentTrace(); return; }
+      if (persisted.length === 0) throw new MaterialProviderError('invalid_output', '材料提取结果未通过来源或结构校验。', false, 'extract.no_valid_pages');
+      for (const assetId of persisted) covered.add(assetId);
+      for (const extraction of bundle) {
+        if (persisted.includes(extraction.assetId)) await persistFragmentCrops(store, extraction.fragments);
+      }
+      const storedBundle = bundle.filter(extraction => persisted.includes(extraction.assetId)).map(extraction => {
+        const stored = { ...extraction }; delete (stored as ExtractedMaterial).set;
+        return stored;
+      });
+      for (const extraction of storedBundle) {
+        if (extraction.fragments.length) {
+          if (reconcile) await reconcile(extraction.assetId, extraction);
+          else reconcileAsset(store, extraction.assetId);
+        }
+      }
+      // A later page may attach a same-question diagram or continuation. Evaluate
+      // saved selections only after every page in this result has been reconciled.
+      for (const extraction of storedBundle) completeIntakeProgress(store, jobId, extraction, !!partial);
+      // #215: a persisted single-page FAST result gets one background verification. Legacy-mode and
+      // multi-page jobs never enqueue; the lane itself is a no-op unless both flags are on.
+      if (backgroundVerify && jobs && !signal.aborted && hints.captureMode !== 'multi' && persisted.includes(row.asset_id) && fastStageSucceeded(jobs.execution(jobId), row.revision)) {
+        backgroundVerify.enqueue(row.asset_id, row.revision);
+      }
+      // Questions exist now. Grade readable work in the background. A full queue must not fail extract.
+      if (jobs && !signal.aborted) for (const extraction of storedBundle) requestIntakeGrades(store, jobs, extraction.assetId);
+      if (partial) {
+        setTraceOutcome({
+          outcome: 'degraded',
+          ruleCode: partial.failure.ruleCode ?? 'extract.partial_failure',
+          errorCode: partial.failure.code,
+          ruleDetail: partial.failure.message,
         });
-        const { set: _set, ...stored } = extraction as ExtractedMaterial;
-        // A fragment the model could not verify stays on the page. The asset is partial,
-        // and the job still finishes so the student list can show the questions that were boxed.
-        const fragmentGaps = extraction.warnings.some(warning => warning.startsWith('fragment_unavailable:'));
-        store.db.prepare('UPDATE material_asset SET extraction_json=?,status=? WHERE owner_id=? AND id=?').run(JSON.stringify(stored), partial || fragmentGaps ? 'partial' : 'extracted', store.studentId, extraction.assetId);
-        const summary = JSON.stringify({ assetId: extraction.assetId, revision: pageSource.revision, sourceHash: pageSource.sourceHash, partial: !!partial });
-        if (extraction.assetId === row.asset_id) store.db.prepare('UPDATE material_job SET result_json=? WHERE owner_id=? AND id=?').run(summary, store.studentId, jobId);
-        else store.db.prepare(`UPDATE material_job SET state='succeeded', error=NULL, result_json=?, updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND asset_id=? AND kind='extract' AND id!=? AND state IN ('queued','interrupted')`).run(summary, store.studentId, extraction.assetId, jobId);
-        wrote.push(extraction.assetId);
+        throw partial.failure;
       }
-      return wrote;
-    });
-    if (!persisted) return;
-    if (persisted.length === 0) throw new MaterialProviderError('invalid_output', '材料提取结果未通过来源或结构校验。', false);
-    for (const assetId of persisted) covered.add(assetId);
-    for (const extraction of bundle) {
-      if (persisted.includes(extraction.assetId)) await persistFragmentCrops(store, extraction.fragments);
-    }
-    const storedBundle = bundle.filter(extraction => persisted.includes(extraction.assetId)).map(extraction => {
-      const stored = { ...extraction }; delete (stored as ExtractedMaterial).set;
-      return stored;
-    });
-    for (const extraction of storedBundle) {
-      if (extraction.fragments.length) {
-        if (reconcile) await reconcile(extraction.assetId, extraction);
-        else reconcileAsset(store, extraction.assetId);
+      const unsupported = storedBundle.find(ex => ex.warnings.includes('unsupported_subject') || unsupportedSubject(ex.document.subject));
+      if (unsupported) {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'intake.unsupported_subject', ruleDetail: unsupported.document.subject ?? undefined });
+      } else {
+        const missingDiagram = storedBundle.some(ex => ex.fragments.some(f => f.uncertainties.includes('missing_diagram')));
+        const fragmentGap = storedBundle.some(ex => ex.warnings.some(w => w.startsWith('fragment_unavailable:')));
+        const lowCheck = storedBundle.some(ex => ex.fragments.some(f => f.check === 'low' || f.check === 'failed'));
+        if (missingDiagram) setTraceOutcome({ outcome: 'degraded', ruleCode: 'extract.missing_diagram' });
+        else if (fragmentGap) setTraceOutcome({ outcome: 'degraded', ruleCode: 'extract.fragment_unavailable' });
+        else if (lowCheck) setTraceOutcome({ outcome: 'degraded', ruleCode: 'extract.low_confidence' });
       }
+    } finally {
+      if (leadRun && !signal.aborted) armUncoveredFollowers(store, row.asset_id, covered);
     }
-    // A later page may attach a same-question diagram or continuation. Evaluate
-    // saved selections only after every page in this result has been reconciled.
-    for (const extraction of storedBundle) completeIntakeProgress(store, jobId, extraction, !!partial);
-    // #215: a persisted single-page FAST result gets one background verification. Legacy-mode and
-    // multi-page jobs never enqueue; the lane itself is a no-op unless both flags are on.
-    if (backgroundVerify && jobs && !signal.aborted && hints.captureMode !== 'multi' && persisted.includes(row.asset_id) && fastStageSucceeded(jobs.execution(jobId), row.revision)) {
-      backgroundVerify.enqueue(row.asset_id, row.revision);
-    }
-    // Questions exist now. Grade readable work in the background. A full queue must not fail extract.
-    if (jobs && !signal.aborted) for (const extraction of storedBundle) requestIntakeGrades(store, jobs, extraction.assetId);
-    if (partial) throw partial.failure;
-  } finally {
-    if (leadRun && !signal.aborted) armUncoveredFollowers(store, row.asset_id, covered);
-  }
+  });
 }
 
 /** Configure before jobs.resume(): a fresh closure binds each job's source and durable request executor. */

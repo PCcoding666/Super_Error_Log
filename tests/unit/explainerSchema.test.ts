@@ -54,7 +54,7 @@ function schemaShaped(script: ExplainerScript): unknown {
   return {
     ...script,
     scenes: script.scenes.map(scene => {
-      const full: Record<string, unknown> = { type: scene.type, from: scene.from, stem: null, options: null, mark: null, title: null, rows: null, result: null, items: null };
+      const full: Record<string, unknown> = { type: scene.type, from: scene.from, stem: null, options: null, mark: null, title: null, rows: null, result: null, items: null, diagram: null, patterns: null, knowledge: null };
       if (scene.type === 'question') Object.assign(full, { stem: scene.stem, options: scene.options ?? null, mark: scene.mark ?? null });
       if (scene.type === 'steps') {
         Object.assign(full, {
@@ -94,8 +94,8 @@ describe('EXPLAINER_JSON_SCHEMA 满足 strict 模式', () => {
   it('请求格式是 strict json_schema，带的就是这个 schema', () => {
     expect(EXPLAINER_RESPONSE_FORMAT).toEqual({ type: 'json_schema', json_schema: { name: 'explainer_script', strict: true, schema: EXPLAINER_JSON_SCHEMA } });
     const scene = (EXPLAINER_JSON_SCHEMA.properties.scenes as { items: { properties: Record<string, { enum?: unknown[] }> } }).items;
-    expect(scene.properties.type!.enum).toEqual(['question', 'steps', 'options']);
-    expect(Object.keys(scene.properties).sort()).toEqual(['from', 'items', 'mark', 'options', 'result', 'rows', 'stem', 'title', 'type']);
+    expect(scene.properties.type!.enum).toEqual(['question', 'steps', 'options', 'diagram', 'summary']);
+    expect(Object.keys(scene.properties).sort()).toEqual(['diagram', 'from', 'items', 'knowledge', 'mark', 'options', 'patterns', 'result', 'rows', 'stem', 'title', 'type']);
   });
 });
 
@@ -164,7 +164,7 @@ describe('讲解稿请求带 json_schema', () => {
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
     expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
-    expect(result.run.promptVersion).toBe('explainer-v6');
+    expect(result.run.promptVersion).toBe('explainer-v7');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);
   });
 });
