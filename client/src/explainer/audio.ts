@@ -41,3 +41,34 @@ export async function loadClips(ctx: BaseAudioContext, audio: Array<{ lineId: st
     return { lineId, buffer, duration: buffer.length / buffer.sampleRate };
   }));
 }
+
+/**
+ * iOS Safari（17+）里 Web Audio API 默认走 ambient 会话，手机拨到静音模式时外放无声。
+ * 在用户手势开始播放前切到 playback，表现与系统视频一致（忽略静音开关正常外放）。
+ * 返回幂等的恢复函数：关闭或卸载播放器时必须恢复原会话类型（通常为 auto），
+ * 否则同页「按一下说」录音（getUserMedia）在 playback 类别下可能无法采集麦克风。
+ */
+export function activatePlaybackAudioSession(...args: [nav?: unknown]): () => void {
+  const nav = args.length > 0 ? args[0] : (typeof navigator !== 'undefined' ? navigator : undefined);
+  if (!nav || (typeof nav !== 'object' && typeof nav !== 'function')) return () => {};
+  try {
+    const session = (nav as { audioSession?: { type?: string } | null }).audioSession;
+    if (!session || typeof session !== 'object') return () => {};
+    const previous = session.type;
+    if (previous === 'playback') return () => {};
+    session.type = 'playback';
+    let restored = false;
+    return () => {
+      if (restored) return;
+      restored = true;
+      try {
+        if (session.type === 'playback') session.type = previous ?? 'auto';
+      } catch {
+        // 受限环境静默忽略
+      }
+    };
+  } catch {
+    // 浏览器不支持 playback 枚举值或属性只读时不影响 AudioContext 正常播放
+    return () => {};
+  }
+}

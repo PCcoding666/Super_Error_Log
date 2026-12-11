@@ -114,9 +114,16 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   // 只讲解题：没有「想三秒」倒计时、没有小挑战、没有「3 天后」结尾；最后亮出的是答案条。
   expect(await page.locator('.xp-stage .countdown, .xp-stage .challenge, .xp-stage .cal-row, .xp-stage .write').count()).toBe(0);
   await expect(page.locator('.xp-stage .sticky em')).toHaveText('答案');
-  // 没开始播时舞台中间有播放提示，播起来就消失。
+  // 没开始播时舞台中间有播放提示，播起来就消失；iOS 静音模式下点播放会切到 playback 会话。
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'audioSession', {
+      configurable: true,
+      value: { type: 'ambient' },
+    });
+  });
   await expect(page.getByTestId('explainer-start-cue')).toBeVisible();
   await page.getByTestId('explainer-toggle').click(); // 播放
+  expect(await page.evaluate(() => (navigator as unknown as { audioSession?: { type?: string } }).audioSession?.type)).toBe('playback');
   await expect(page.getByTestId('explainer-start-cue')).toBeHidden();
   await expect.poll(() => seenCaps(page), { timeout: 15000 }).toContain('求未知数，条件在题干里');
   await expect.poll(() => seenCaps(page), { timeout: 15000 }).toContain('一个数加 2 等于 6');
@@ -146,9 +153,10 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   await expect(page.getByTestId('explainer-start-cue')).toBeHidden();
   await page.getByTestId('explainer-toggle').click(); // 暂停
 
-  // 关闭：回到详情页，播放按钮还在。
+  // 关闭：回到详情页，播放按钮还在，且恢复原来的音频会话（不影响同页「按一下说」录音）。
   await page.getByTestId('explainer-close').click();
   await expect(page.getByTestId('explainer-player')).toBeHidden();
+  expect(await page.evaluate(() => (navigator as unknown as { audioSession?: { type?: string } }).audioSession?.type)).toBe('ambient');
   await expect(page.getByTestId('explainer-play')).toBeVisible();
 
   // 另一道题：当天额度已减一。

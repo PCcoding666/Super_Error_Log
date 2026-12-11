@@ -10,7 +10,7 @@ import { IonButton, IonIcon, IonModal, IonSpinner } from '@ionic/react';
 import { closeOutline, pauseOutline, playOutline, refreshOutline } from 'ionicons/icons';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { ItemExplainer } from '../../../src/web/apiTypes';
-import { loadClips } from './audio';
+import { activatePlaybackAudioSession, loadClips } from './audio';
 import type { Engine } from './engine';
 import { buildStage } from './scenes';
 import { buildTimeline, playbackPlan, type Timeline } from './timeline';
@@ -37,6 +37,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
   const tRef = useRef(0);
   const playingRef = useRef(false);
   const rafRef = useRef(0);
+  const restoreSessionRef = useRef<(() => void) | null>(null);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [playing, setPlaying] = useState(false);
 
@@ -62,9 +63,15 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     paintTime(t);
   }, []);
 
+  const restoreAudioSession = useCallback((): void => {
+    restoreSessionRef.current?.();
+    restoreSessionRef.current = null;
+  }, []);
+
   const play = useCallback((): void => {
     const ctx = ctxRef.current, tl = tlRef.current, engine = engineRef.current;
     if (!ctx || !tl || !engine || phase !== 'ready') return;
+    restoreSessionRef.current ??= activatePlaybackAudioSession();
     void ctx.resume(); // iOS 必须在用户手势里恢复
     if (tRef.current >= tl.total - 0.01) tRef.current = 0;
     stopSources();
@@ -119,7 +126,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     paintTime(0);
     play();
   };
-  const close = (): void => { pause(); props.onClose(); };
+  const close = (): void => { pause(); restoreAudioSession(); props.onClose(); };
 
   // 打开时加载配音、建时间轴和动画；关闭时全部释放。
   // 详情页刷新数据时会传进来内容相同的新对象：按内容判断，内容没变就不重新加载（否则正在播的讲解会被打断、跳回开头）。
@@ -153,6 +160,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
       playingRef.current = false;
       cancelAnimationFrame(rafRef.current);
       stopSources();
+      restoreAudioSession();
       engineRef.current?.dispose();
       engineRef.current = null;
       void ctx.close();
