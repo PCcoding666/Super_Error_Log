@@ -57,7 +57,6 @@ export const examPage: HelpPageSpec = {
       number: '5',
       text: '5. 用配方法解方程 x² − 6x − 5 = 0，配方后所得的方程是（ ）\nA. (x + 3)² = 14　B. (x − 3)² = 14　C. (x + 3)² = 4　D. (x − 3)² = 4',
       work: '圈了 B',
-      mark: '√',
       tags: ['配方法', '一元二次方程'],
       box: band(0.08, 0.11),
       answer: {
@@ -231,17 +230,35 @@ export function writeHelpAnswers(file: string): void {
   fs.writeFileSync(file, JSON.stringify(helpAnswers(), null, 2));
 }
 
+export function hasHelpRealSources(): boolean {
+  return fs.existsSync(path.join(HELP_REAL_DIR, 'mas_f20aa577a14a57b1.normalized.jpg'))
+    && fs.existsSync(path.join(HELP_REAL_DIR, 'mas_7f6f02d235398a4b.normalized.jpg'));
+}
+
 /** Orient the photographed exam and crop the worksheet off the webpage chrome (ads, face, phone field).
  * Falls back to the already-redacted committed exam frame in src/portal/help-img/item-detail.webp when
- * /tmp/help-real is absent so help screenshot regeneration remains reproducible on a fresh machine. */
+ * a source in /tmp/help-real is absent so --only help screenshot regeneration remains reproducible. */
 export async function prepareHelpPages(outDir: string): Promise<{ exam: string; factor: string }> {
   fs.mkdirSync(outDir, { recursive: true });
   const exam = path.join(outDir, 'exam.jpg');
   const factor = path.join(outDir, 'factor.jpg');
   const examSource = path.join(HELP_REAL_DIR, 'mas_f20aa577a14a57b1.normalized.jpg');
   const factorSource = path.join(HELP_REAL_DIR, 'mas_7f6f02d235398a4b.normalized.jpg');
-  if (fs.existsSync(examSource) && fs.existsSync(factorSource)) {
+  if (fs.existsSync(examSource)) {
     await sharp(examSource).rotate(-90).jpeg({ quality: 85 }).toFile(exam);
+  } else {
+    const committedDetail = path.resolve('src/portal/help-img/item-detail.webp');
+    const detailMeta = await sharp(committedDetail).metadata();
+    if (detailMeta.width !== 780 || detailMeta.height !== 1688) {
+      throw new Error(`item-detail.webp has unexpected dimensions ${detailMeta.width}x${detailMeta.height}; provide ${HELP_REAL_DIR}`);
+    }
+    await sharp(committedDetail)
+      .extract({ left: 42, top: 242, width: 696, height: 500 })
+      .resize(3600, 2586)
+      .jpeg({ quality: 88 })
+      .toFile(exam);
+  }
+  if (fs.existsSync(factorSource)) {
     const meta = await sharp(factorSource).metadata();
     const width = meta.width ?? 0;
     const height = meta.height ?? 0;
@@ -253,12 +270,6 @@ export async function prepareHelpPages(outDir: string): Promise<{ exam: string; 
       height: Math.round(height * 0.70),
     }).jpeg({ quality: 85 }).toFile(factor);
   } else {
-    const committedDetail = path.resolve('src/portal/help-img/item-detail.webp');
-    await sharp(committedDetail)
-      .extract({ left: 42, top: 242, width: 696, height: 500 })
-      .resize(3600, 2586)
-      .jpeg({ quality: 88 })
-      .toFile(exam);
     const factorSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="2200">
       <rect width="100%" height="100%" fill="#faf9f6"/>
       <g font-family="PingFang SC, Noto Sans CJK SC, sans-serif" fill="#222" font-size="34">

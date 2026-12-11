@@ -252,8 +252,6 @@ h1 {
 .quiet, .note { margin: 12px 0 0; color: var(--sel-muted); font-size: 15px; line-height: 1.5; }
 .hero-actions { margin: 22px 0 0; }
 .shot-note { margin: 10px 0 0; color: var(--sel-muted); font-size: 14px; line-height: 1.4; text-align: center; }
-.contact-qr { margin: 16px 0 0; max-width: 390px; }
-.contact-qr img { display: block; width: 100%; height: auto; border-radius: 22px; background: #000; }
 .cards + .group { margin-top: 14px; }
 .device {
   margin: 0;

@@ -5,7 +5,7 @@
  *
  * 邀请码在截图前改成占位圆点，不把完整邀请码写进图片。
  * 不拍设置、学段、安装说明：那些页会把未发布的入口或重复说明带进帮助页。
- * iPhone 确认页、主屏幕和微信群二维码沿用已有实拍，本脚本不覆盖。
+ * iPhone 确认页和主屏幕图标沿用已有实拍，本脚本不覆盖。
  */
 import { fork, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { chromium, type Page } from '@playwright/test';
 import sharp from 'sharp';
-import { prepareHelpPages } from './help-real-papers.js';
+import { hasHelpRealSources, prepareHelpPages } from './help-real-papers.js';
 
 const OUT = path.resolve('src/portal/help-img');
 const onlyShot = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1] ?? '' : '';
@@ -93,6 +93,9 @@ async function maskInviteCode(page: Page): Promise<void> {
 
 async function main(): Promise<void> {
   const onlyEmpty = onlyNames?.size === 1 && onlyNames.has('notebook-empty');
+  if (!onlyEmpty && !hasHelpRealSources() && (!onlyNames || onlyNames.has('item-detail'))) {
+    throw new Error('Full or item-detail recapture requires original sources in SEL_HELP_REAL_DIR; pass --only <shots> when using fallback.');
+  }
   const pages = onlyEmpty ? null : await prepareHelpPages(fs.mkdtempSync(path.join(os.tmpdir(), 'sel-help-pages-')));
   const exam = pages ? fs.readFileSync(pages.exam) : Buffer.alloc(0);
   const factor = pages ? fs.readFileSync(pages.factor) : Buffer.alloc(0);
