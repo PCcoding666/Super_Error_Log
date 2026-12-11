@@ -172,6 +172,7 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertEqual(field.value as? String, note, "再打开显示学生保存的总结")
     XCTAssertTrue(state.isSelected)
     XCTAssertTrue(cause.isSelected)
+    XCTAssertEqual(server.followupAskCount, 1, "重开已保存的复盘应直接显示上次记录")
     XCTAssertFalse(server.requestedLegacyPractice)
   }
 
@@ -201,6 +202,7 @@ final class LoopJourneyTests: XCTestCase {
     XCTAssertEqual(summary.value as? String, note)
     XCTAssertTrue(app.buttons["reflect-state-时间不足"].isSelected)
     XCTAssertTrue(app.buttons["reflect-cause-计算"].isSelected)
+    XCTAssertEqual(server.followupAskCount, 0, "看旧记录时无需发起新追问")
     XCTAssertFalse(server.requestedLegacyPractice)
   }
 

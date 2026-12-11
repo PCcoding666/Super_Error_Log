@@ -196,10 +196,23 @@ final class LoopStore {
     guard let client, !isBusyReflection else { return }
     isBusyReflection = true
     let requestGeneration = generation
+    defer {
+      if requestGeneration == generation { isBusyReflection = false }
+    }
     reflectionItemID = itemID
     reflectionPreviousRecord = nil
     reflectionPhase = .asking
     do {
+      let card = week?.items.first { $0.id == itemID } ?? week?.backlog.first { $0.id == itemID }
+      if let card, card.status != .readyForReflection {
+        let detail = try await client.reflectionDetail(itemId: itemID)
+        guard requestGeneration == generation else { return }
+        if let record = detail.reflection {
+          reflectionPreviousRecord = record
+          reflectionPhase = .confirming(summary: nil, suggestedCause: nil, suggestedAttemptState: nil)
+          return
+        }
+      }
       let question = try await client.askReflection(itemId: itemID)
       guard requestGeneration == generation else { return }
       reflectionPhase = .waitingAnswer(question: question.question, turn: question.turn)
@@ -212,7 +225,6 @@ final class LoopStore {
       reflectionPhase = .idle
       lastError = Self.errorText(error)
     }
-    isBusyReflection = false
   }
 
   func answerFollowup(_ text: String) async {

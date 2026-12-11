@@ -78,6 +78,7 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
   private var uploads = 0
   private var redeems = 0
   private var requestedPractice = false
+  private var followupAsks = 0
   private var jobs: [JobState] = []
   private var items: [ItemState] = []
   private var proposals: [ProposalState] = []
@@ -90,6 +91,7 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
   var uploadCount: Int { lock.withLock { uploads } }
   var redeemCount: Int { lock.withLock { redeems } }
   var requestedLegacyPractice: Bool { lock.withLock { requestedPractice } }
+  var followupAskCount: Int { lock.withLock { followupAsks } }
 
   /// A completed, registered photo and its original question, as found on an existing installation.
   func seedRegisteredQuestion(_ text: String, previousWeek: Bool = false,
@@ -486,8 +488,9 @@ final class SyntheticRecognitionServer: @unchecked Sendable {
 
   private func askReflection(_ descriptor: Int32, id: String) {
     let json: [String: Any]? = lock.withLock {
+      followupAsks += 1
       guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
-      if items[index].suggestion != nil || items[index].reflected { return ["__conflict__": true] }
+      if items[index].suggestion != nil { return ["__conflict__": true] }
       let question = items[index].pendingQuestion ?? "合成追问：这一步当时是怎么想的？"
       items[index].pendingQuestion = question
       return ["turn": 1, "question": question, "source": "ai"]
