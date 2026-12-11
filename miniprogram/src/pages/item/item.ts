@@ -65,9 +65,32 @@ Page({
 
   onShow() {
     this.setData({ devMode: getDevMode() });
+    const self = this as unknown as {
+      _wasHidden?: boolean;
+      _insightPolls?: number;
+      _explainerPolls?: number;
+    };
+    if (!self._wasHidden) return;
+    self._wasHidden = false;
+    if (!this.data.itemId) return;
+    const insightPending = !this.data.data
+      || (this.data.insight ? PENDING_INSIGHT.has(this.data.insight.state) : true)
+      || Boolean(this.data.data?.answerPhotos.some(p => p.status === 'reading'));
+    const explainerPending = Boolean(
+      this.data.explainer && (this.data.explainer.state === 'queued' || this.data.explainer.state === 'generating'),
+    );
+    if (insightPending) {
+      self._insightPolls = 0;
+      void this.loadItem();
+    } else if (explainerPending) {
+      self._explainerPolls = 0;
+      void this.loadExplainer();
+    }
   },
 
   onHide() {
+    const self = this as unknown as { _wasHidden?: boolean };
+    self._wasHidden = true;
     this.stopTimers();
     this.flushRemark();
   },

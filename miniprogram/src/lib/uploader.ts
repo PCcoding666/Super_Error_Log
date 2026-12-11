@@ -1,5 +1,5 @@
 import { api } from './api';
-import { getToken } from './auth';
+import { getToken, onSessionReset } from './auth';
 import { API_ORIGIN } from './config';
 
 export const MAX_SET_PAGES = 8;
@@ -39,6 +39,7 @@ export interface UploadEntry {
   preparedPath: string | null;
   hints: CaptureUploadHints;
   setId: string | null;
+  sessionToken: string;
 }
 
 export type UploadMode = { kind: 'legacy' } | { kind: 'materials'; namespace: string };
@@ -220,6 +221,9 @@ class Uploader {
   private singleRequestId = uuid();
   private attempts = new Map<string, number>();
   private active = 0;
+  private generation = 0;
+  private activeTask: WechatMiniprogram.UploadTask | null = null;
+  private backoffTimers = new Set<ReturnType<typeof setTimeout>>();
   private listeners = new Set<() => void>();
 
   subscribe(fn: () => void): () => void {
@@ -229,6 +233,25 @@ class Uploader {
   private emit(): void {
     for (const fn of this.listeners) fn();
   }
+  private isStale(gen: number, ownerToken: string): boolean {
+    return gen !== this.generation || !ownerToken || getToken() !== ownerToken;
+  }
+  reset(): void {
+    this.generation += 1;
+    for (const timer of this.backoffTimers) clearTimeout(timer);
+    this.backoffTimers.clear();
+    if (this.activeTask) {
+      try { this.activeTask.abort(); } catch { /* ignore */ }
+      this.activeTask = null;
+    }
+    this.entries = [];
+    this.batchIds = [];
+    this.mode = null;
+    this.captureSlots.clear();
+    this.singleRequestId = uuid();
+    this.attempts.clear();
+    this.emit();
+  }
   setMode(mode: UploadMode): void {
     if (this.mode?.kind === 'materials' && mode.kind === 'materials' && this.mode.namespace !== mode.namespace) {
       this.captureSlots.clear();
@@ -236,17 +259,21 @@ class Uploader {
     }
     this.mode = mode;
   }
-  async resolveMode(): Promise<UploadMode> {
+  async resolveMode(gen: number, ownerToken: string): Promise<UploadMode> {
     if (this.mode) return this.mode;
     const res = await api.uploadMode();
     const resolved: UploadMode = res.mode === 'materials' && res.draftNamespace
       ? { kind: 'materials', namespace: res.draftNamespace }
       : { kind: 'legacy' };
-    this.mode = resolved;
+    if (!this.isStale(gen, ownerToken)) {
+      this.mode = resolved;
+    }
     return resolved;
   }
 
   add(filePaths: string[]): void {
+    const sessionToken = getToken();
+    if (!sessionToken) return;
     for (const filePath of filePaths) {
       this.entries.push({
         key: uuid(),
@@ -261,6 +288,7 @@ class Uploader {
         preparedPath: null,
         hints: { captureMode: 'single' },
         setId: null,
+        sessionToken,
       });
     }
     this.entries = [...this.entries];
@@ -270,6 +298,8 @@ class Uploader {
 
   addSet(pages: StagedPage[]): void {
     if (!pages.length) return;
+    const sessionToken = getToken();
+    if (!sessionToken) return;
     const setId = uuid();
     const total = pages.length;
     pages.forEach((page, index) => {
@@ -292,6 +322,7 @@ class Uploader {
         preparedPath: null,
         hints,
         setId,
+        sessionToken,
       });
     });
     this.entries = [...this.entries];
@@ -343,17 +374,22 @@ class Uploader {
 
   private async process(entry: UploadEntry): Promise<void> {
     if (entry.state !== 'queued') return;
+    const gen = this.generation;
+    const ownerToken = entry.sessionToken;
+    if (this.isStale(gen, ownerToken)) return;
     try {
       entry.state = 'preparing';
       entry.message = '正在准备照片…';
       this.emit();
       entry.preparedPath = entry.preparedPath ?? await prepareUploadImage(entry.filePath);
+      if (this.isStale(gen, ownerToken)) return;
 
       entry.state = 'uploading';
       entry.progress = 0;
       entry.message = '正在上传…';
       this.emit();
-      const photoId = await this.send(entry);
+      const photoId = await this.send(entry, gen, ownerToken);
+      if (this.isStale(gen, ownerToken)) return;
 
       entry.photoId = photoId;
       entry.state = 'succeeded';
@@ -363,6 +399,7 @@ class Uploader {
       if (!this.batchIds.includes(photoId)) this.batchIds = [...this.batchIds, photoId];
       this.emit();
     } catch (error) {
+      if (this.isStale(gen, ownerToken)) return;
       if (error instanceof UploadFailure && error.retryAfterMs > 0) {
         const count = (this.attempts.get(entry.key) ?? 0) + 1;
         if (count <= 4) {
@@ -372,13 +409,15 @@ class Uploader {
           entry.retryable = true;
           entry.message = error.message;
           this.emit();
-          setTimeout(() => {
-            if (entry.state !== 'backoff') return;
+          const timer = setTimeout(() => {
+            this.backoffTimers.delete(timer);
+            if (this.isStale(gen, ownerToken) || entry.state !== 'backoff') return;
             entry.state = 'queued';
             entry.message = '等待上传';
             this.emit();
             this.pump();
           }, error.retryAfterMs);
+          this.backoffTimers.add(timer);
           return;
         }
       }
@@ -389,10 +428,12 @@ class Uploader {
         : error instanceof Error ? error.message : '没传上去，点「重试」。';
       this.emit();
     }
-    if (entry.setId) await this.settleSet(entry.setId);
+    if (this.isStale(gen, ownerToken)) return;
+    if (entry.setId) await this.settleSet(entry.setId, gen, ownerToken);
   }
 
-  private async settleSet(setId: string): Promise<void> {
+  private async settleSet(setId: string, gen: number, ownerToken: string): Promise<void> {
+    if (this.isStale(gen, ownerToken)) return;
     const mates = this.entries.filter(item => item.setId === setId);
     if (mates.some(item => item.state === 'queued' || item.state === 'preparing' || item.state === 'uploading' || item.state === 'backoff')) return;
     if (mates.some(item => item.state === 'failed' && item.retryable)) return;
@@ -401,13 +442,11 @@ class Uploader {
     const mode = this.mode;
     if (!slot?.id || mode?.kind !== 'materials') return;
     const action = mates.some(item => item.state === 'succeeded') ? 'complete' : 'abandon';
-    const token = getToken();
-    if (!token) return;
     wx.request({
       url: `${API_ORIGIN}/s/native/web/materials/captures/${encodeURIComponent(slot.id)}/${action}`,
       method: 'POST',
       header: {
-        authorization: `Bearer ${token}`,
+        authorization: `Bearer ${ownerToken}`,
         accept: 'application/json',
         'content-type': 'application/json',
         'x-draft-namespace': mode.namespace,
@@ -416,27 +455,30 @@ class Uploader {
     });
   }
 
-  private async ensureCapture(namespace: string, key: string, requestId: string): Promise<string> {
+  private async ensureCapture(namespace: string, key: string, requestId: string, gen: number, ownerToken: string): Promise<string> {
+    if (this.isStale(gen, ownerToken)) throw new UploadFailure(false, '登录已失效，请重新登录。');
     let slot = this.captureSlots.get(key);
     if (!slot) {
       slot = { requestId, id: null };
       this.captureSlots.set(key, slot);
     }
     if (slot.id) return slot.id;
-    const token = getToken();
-    if (!token) throw new UploadFailure(false, '登录已失效，请重新登录。');
     return new Promise<string>((resolve, reject) => {
       wx.request({
         url: `${API_ORIGIN}/s/native/web/materials/captures`,
         method: 'POST',
         header: {
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${ownerToken}`,
           accept: 'application/json',
           'content-type': 'application/json',
           'x-draft-namespace': namespace,
         },
         data: { requestId: slot!.requestId },
         success: res => {
+          if (this.isStale(gen, ownerToken)) {
+            reject(new UploadFailure(false, '登录状态已变更'));
+            return;
+          }
           const body = res.data as { id?: string; error?: { message?: string; code?: string } } | undefined;
           if (res.statusCode >= 200 && res.statusCode < 300 && body?.id) {
             slot!.id = body.id;
@@ -456,10 +498,10 @@ class Uploader {
     });
   }
 
-  private async send(entry: UploadEntry): Promise<string> {
-    const token = getToken();
-    if (!token) throw new UploadFailure(false, '登录已失效，请重新登录。');
-    const mode = await this.resolveMode();
+  private async send(entry: UploadEntry, gen: number, ownerToken: string): Promise<string> {
+    if (this.isStale(gen, ownerToken)) throw new UploadFailure(false, '登录已失效，请重新登录。');
+    const mode = await this.resolveMode(gen, ownerToken);
+    if (this.isStale(gen, ownerToken)) throw new UploadFailure(false, '登录已失效，请重新登录。');
     const hintsJson = JSON.stringify(entry.hints);
     const filePath = entry.preparedPath ?? entry.filePath;
 
@@ -468,25 +510,30 @@ class Uploader {
         `${API_ORIGIN}/s/native/web/capture`,
         filePath,
         { key: entry.key, hints: hintsJson },
-        { authorization: `Bearer ${token}`, accept: 'application/json' },
+        { authorization: `Bearer ${ownerToken}`, accept: 'application/json' },
         entry,
+        gen,
+        ownerToken,
         body => (body?.ok === true && typeof body.jobId === 'string' ? body.jobId : null),
       );
     }
 
     const namespace = mode.namespace;
-    const captureId = await this.ensureCapture(namespace, entry.setId ?? 'ambient', entry.setId ?? this.singleRequestId);
+    const captureId = await this.ensureCapture(namespace, entry.setId ?? 'ambient', entry.setId ?? this.singleRequestId, gen, ownerToken);
+    if (this.isStale(gen, ownerToken)) throw new UploadFailure(false, '登录已失效，请重新登录。');
     return this.uploadFile(
       `${API_ORIGIN}/s/native/web/materials/uploads`,
       filePath,
       { captureId, hints: hintsJson },
       {
-        authorization: `Bearer ${token}`,
+        authorization: `Bearer ${ownerToken}`,
         accept: 'application/json',
         'x-draft-namespace': namespace,
         'x-upload-id': entry.key,
       },
       entry,
+      gen,
+      ownerToken,
       body => (body?.ok === true && typeof body.assetId === 'string' ? body.assetId : null),
     );
   }
@@ -497,6 +544,8 @@ class Uploader {
     formData: Record<string, string>,
     header: Record<string, string>,
     entry: UploadEntry,
+    gen: number,
+    ownerToken: string,
     extractId: (body: Record<string, unknown> | null) => string | null,
   ): Promise<string> {
     return new Promise((resolve, reject) => {
@@ -508,6 +557,11 @@ class Uploader {
         header,
         timeout: 120_000,
         success: res => {
+          if (this.activeTask === task) this.activeTask = null;
+          if (this.isStale(gen, ownerToken)) {
+            reject(new UploadFailure(false, '登录状态已变更'));
+            return;
+          }
           let parsed: Record<string, unknown> | null = null;
           try { parsed = JSON.parse(res.data) as Record<string, unknown>; } catch { parsed = null; }
           if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -524,9 +578,14 @@ class Uploader {
           const retryAfterMs = retryable ? 4000 : 0;
           reject(new UploadFailure(retryable, errObj?.message ?? `上传失败 (${res.statusCode})`, retryAfterMs));
         },
-        fail: () => reject(new UploadFailure(true, '网络没连上，点「重试」。', 3000)),
+        fail: () => {
+          if (this.activeTask === task) this.activeTask = null;
+          reject(new UploadFailure(true, '网络没连上，点「重试」。', 3000));
+        },
       });
+      this.activeTask = task;
       task.onProgressUpdate(p => {
+        if (this.isStale(gen, ownerToken)) return;
         entry.progress = p.progress;
         entry.message = p.progress >= 100 ? '上传完成，正在处理照片…' : `正在上传 ${p.progress}%`;
         this.emit();
@@ -536,3 +595,12 @@ class Uploader {
 }
 
 export const uploader = new Uploader();
+
+export function resetUploadState(): void {
+  captureSession.discard();
+  uploader.reset();
+}
+
+onSessionReset(() => {
+  resetUploadState();
+});

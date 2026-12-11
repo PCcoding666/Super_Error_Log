@@ -206,6 +206,7 @@ function drawDiagramCanvas(
 }
 
 type PlayerState = {
+  _prepGen?: number;
   _tickTimer?: ReturnType<typeof setInterval>;
   _gapTimer?: ReturnType<typeof setTimeout>;
   _audioCtx?: WechatMiniprogram.InnerAudioContext;
@@ -222,6 +223,7 @@ type PlayerState = {
 };
 
 function cleanupPlayer(inst: PlayerState): void {
+  inst._prepGen = (inst._prepGen ?? 0) + 1;
   if (inst._tickTimer) {
     clearInterval(inst._tickTimer);
     inst._tickTimer = undefined;
@@ -280,8 +282,9 @@ Component({
     async prepare() {
       const self = this as unknown as PlayerState;
       cleanupPlayer(self);
+      const prepGen = self._prepGen ?? 0;
       const st = this.data.state as ReadyExplainer | undefined;
-      if (!st || st.state !== 'ready') return;
+      if (!st || st.state !== 'ready' || !this.data.visible) return;
       this.setData({ phase: 'loading', playing: false, ended: false });
       try {
         const audioMap = new Map<string, string>();
@@ -289,6 +292,7 @@ Component({
           const localPath = await fetchProtectedMedia(clip.url);
           audioMap.set(clip.lineId, localPath);
         }));
+        if (self._prepGen !== prepGen || !this.data.visible) return;
         const durations = estimateLineDurations(st.script);
         const tl = buildTimeline(st.script, durations);
         self._audioMap = audioMap;
@@ -301,10 +305,12 @@ Component({
         const ctx = wx.createInnerAudioContext();
         self._audioCtx = ctx;
         ctx.onEnded(() => {
+          if (self._prepGen !== prepGen) return;
           const idx = self._activeLineIdx ?? -1;
           this.advanceAfterLine?.(idx);
         });
         ctx.onCanplay(() => {
+          if (self._prepGen !== prepGen) return;
           const idx = self._activeLineIdx ?? -1;
           if (idx >= 0 && ctx.duration > 0.1 && self._durations) {
             const diff = Math.abs(self._durations[idx]! - ctx.duration);
@@ -315,10 +321,12 @@ Component({
           }
         });
         this.setData({ phase: 'ready' }, () => {
+          if (self._prepGen !== prepGen || !this.data.visible) return;
           this.paintAt?.(0);
           this.startPlayFrom?.(0);
         });
       } catch {
+        if (self._prepGen !== prepGen || !this.data.visible) return;
         this.setData({ phase: 'error' });
       }
     },

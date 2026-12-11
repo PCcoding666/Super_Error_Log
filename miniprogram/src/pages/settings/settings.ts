@@ -2,6 +2,7 @@ import { api, RequestError } from '../../lib/api';
 import { getDevMode, hasSession, logout, setDevMode, wxLogin } from '../../lib/auth';
 import { clearMediaCache } from '../../lib/mediaCache';
 import type { NativeAccountResponse, SettingsResponse } from '../../lib/types';
+import { resetUploadState } from '../../lib/uploader';
 
 Page({
   data: {
@@ -122,7 +123,7 @@ Page({
     if (acc.wechatBound) {
       wx.showModal({
         title: '解绑微信登录？',
-        content: '解绑后下次打开需要重新输入邀请码，学习记录不会丢失。',
+        content: '将解除本账号已绑定的全部微信免密登录。解绑后下次打开需要重新输入邀请码，学习记录不会丢失。',
         confirmText: '解绑',
         confirmColor: '#d7282f',
         success: async res => {
@@ -163,9 +164,10 @@ Page({
       confirmColor: '#d7282f',
       success: async res => {
         if (!res.confirm) return;
+        resetUploadState();
         clearMediaCache();
         await logout();
-        wx.reLaunch({ url: '/pages/login/login' });
+        wx.reLaunch({ url: '/pages/login/login?logout=1' });
       },
     });
   },

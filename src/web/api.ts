@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import express, { Router, type Request, type Response } from 'express';
 import sharp from 'sharp';
 import { getDb } from '../db/connection.js';
+import { extractSafeInlineSvg } from './safeSvg.js';
 import { audit } from '../services/eventLog.js';
 import { errorSummary, logEvent, requestIdOf, uaFamily } from '../observability/log.js';
 import { latestTraceForEntity, runWithRequestRid } from '../observability/aiTrace.js';
@@ -149,19 +150,6 @@ const toAnswerPhoto = (itemId: string, photo: AnswerPhotoRecord): ItemAnswerPhot
   id: photo.id, status: photo.status, text: photo.text, imageUrl: `/s/api/items/${itemId}/answer-photos/${photo.id}/image`,
 });
 const figureUrlFor = (itemId: string) => (figure: Figure): string => `/s/api/items/${itemId}/figure?v=${crypto.createHash('sha256').update(JSON.stringify(figure)).digest('hex').slice(0, 12)}`;
-
-function extractSafeInlineSvg(html: string): string | null {
-  const match = /<svg\b[^>]*>[\s\S]*?<\/svg>/i.exec(html);
-  if (!match) return null;
-  let svg = match[0];
-  if (svg.length > 30_000) return null;
-  if (/<script\b|<foreignObject\b|\bon[a-z]+\s*=|(?:href|xlink:href)\s*=\s*["']\s*(?:https?:|javascript:|\/\/)/i.test(svg)) return null;
-  if (!/<(?:path|circle|rect|line|polygon|polyline|ellipse|text)\b/i.test(svg)) return null;
-  if (!/\bxmlns\s*=/i.test(svg.slice(0, svg.indexOf('>') + 1))) {
-    svg = svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
-  }
-  return svg;
-}
 
 class ApiFailure extends Error { constructor(public status: number, public code: string, message: string) { super(message); } }
 const fail = (status: number, code: string, message: string): never => { throw new ApiFailure(status, code, message); };

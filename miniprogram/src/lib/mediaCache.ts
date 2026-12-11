@@ -1,9 +1,10 @@
-import { getToken } from './auth';
+import { getToken, onSessionReset } from './auth';
 import { API_ORIGIN } from './config';
 
 const cache = new Map<string, string>();
 const inFlight = new Map<string, Promise<string>>();
 const MAX_CACHE = 120;
+let cacheGeneration = 0;
 
 export function toNativeMediaUrl(serverPath: string): string {
   if (!serverPath) return '';
@@ -17,9 +18,14 @@ export function toNativeMediaUrl(serverPath: string): string {
 }
 
 export function clearMediaCache(): void {
+  cacheGeneration += 1;
   cache.clear();
   inFlight.clear();
 }
+
+onSessionReset(() => {
+  clearMediaCache();
+});
 
 function remember(key: string, localPath: string): void {
   if (cache.has(key)) cache.delete(key);
@@ -49,6 +55,7 @@ export function fetchProtectedMedia(serverPath: string): Promise<string> {
 
   const token = getToken();
   if (!token) return Promise.reject(new Error('未登录'));
+  const gen = cacheGeneration;
   const url = toNativeMediaUrl(serverPath);
 
   const task = new Promise<string>((resolve, reject) => {
@@ -58,7 +65,9 @@ export function fetchProtectedMedia(serverPath: string): Promise<string> {
       timeout: 30_000,
       success: res => {
         if (res.statusCode >= 200 && res.statusCode < 300 && res.tempFilePath) {
-          remember(serverPath, res.tempFilePath);
+          if (gen === cacheGeneration && getToken() === token) {
+            remember(serverPath, res.tempFilePath);
+          }
           resolve(res.tempFilePath);
           return;
         }
@@ -67,7 +76,9 @@ export function fetchProtectedMedia(serverPath: string): Promise<string> {
       fail: () => reject(new Error('媒体加载失败')),
     });
   }).finally(() => {
-    inFlight.delete(serverPath);
+    if (inFlight.get(serverPath) === task) {
+      inFlight.delete(serverPath);
+    }
   });
 
   inFlight.set(serverPath, task);

@@ -643,6 +643,11 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
         session = registry.bindWechatWithInvitation(openid, raw);
       } catch (error) {
         if (!(error instanceof RegistryError)) throw error;
+        if (error.code === 'wechat_already_bound') {
+          logLogin(request, response, error.code, { native: true });
+          response.status(409).json({ error: { code: 'wechat_already_bound', message: error.message } });
+          return;
+        }
         const wasOver = loginGuard.blocked(key, ip) !== null;
         loginGuard.failure(key, ip);
         const retryAfter = loginGuard.blocked(key, ip);
@@ -833,7 +838,16 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
       const body = request.body as Record<string, unknown> | undefined;
       const exchanged = await exchangeWechatCode(request, response, body?.jsCode);
       if (!exchanged) return;
-      registry.bindWechatToStudent(studentId, exchanged.openid);
+      try {
+        registry.bindWechatToStudent(studentId, exchanged.openid);
+      } catch (error) {
+        if (error instanceof RegistryError) {
+          const status = error.code === 'wechat_already_bound' ? 409 : 400;
+          response.status(status).json({ error: { code: error.code, message: error.message } });
+          return;
+        }
+        throw error;
+      }
       response.setHeader('cache-control', 'private, no-store');
       response.json({ ok: true, wechatBound: true });
     });

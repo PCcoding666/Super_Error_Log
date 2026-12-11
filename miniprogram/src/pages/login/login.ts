@@ -1,4 +1,4 @@
-import { AuthError, hasSession, inviteLogin, wechatBind, wechatLogin } from '../../lib/auth';
+import { AuthError, hasSession, inviteLogin, isExplicitLogout, wechatBind, wechatLogin } from '../../lib/auth';
 import { extractInvitationCode } from '../../lib/inviteCode';
 
 Page({
@@ -11,9 +11,17 @@ Page({
     wechatAvailable: true,
   },
 
-  onLoad() {
+  onLoad(options?: Record<string, string | undefined>) {
     if (hasSession()) {
       wx.reLaunch({ url: '/pages/home/home' });
+      return;
+    }
+    if (options?.logout === '1' || isExplicitLogout()) {
+      this.setData({
+        phase: 'invite',
+        wechatAvailable: true,
+        error: '',
+      });
       return;
     }
     void this.tryWechatLogin();

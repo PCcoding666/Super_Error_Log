@@ -30,7 +30,8 @@ const BUSY_TIMEOUT_MS = 5000;
 
 export type RegistryErrorCode = 'capacity_full' | 'invalid_code' | 'student_not_found' | 'invalid_role' | 'invalid_registration'
   | 'invalid_registration_code' | 'duplicate_registration' | 'student_active'
-  | 'invalid_recovery_pin' | 'recovery_failed' | 'recovery_locked' | 'not_self_registered';
+  | 'invalid_recovery_pin' | 'recovery_failed' | 'recovery_locked' | 'not_self_registered'
+  | 'wechat_already_bound';
 
 /** 会话离到期不足（30 天 − 1 天）时顺延：活跃学生最多每天写一次注册表。 */
 export const SESSION_RENEW_AFTER_MS = 24 * 60 * 60 * 1000;
@@ -541,6 +542,7 @@ export class StudentRegistry {
         this.db.prepare('UPDATE student_registration SET recovery_failures = 0, recovery_locked_until = NULL WHERE student_id = ?').run(row.student_id);
         this.db.prepare('UPDATE invitations SET expires_at = ? WHERE student_id = ? AND expires_at > ?').run(nowIso, row.student_id, nowIso);
         this.db.prepare('UPDATE sessions SET revoked = 1 WHERE student_id = ?').run(row.student_id);
+        this.db.prepare('DELETE FROM wechat_bindings WHERE student_id = ?').run(row.student_id);
         outcome = this.issueInvitation(row.student_id);
       }
       // 输错也要提交：错误次数必须记下来。
@@ -668,6 +670,7 @@ export class StudentRegistry {
       const now = this.now().toISOString();
       this.db.prepare('UPDATE invitations SET expires_at = ? WHERE student_id = ? AND expires_at > ?').run(now, studentId, now);
       this.db.prepare('UPDATE sessions SET revoked = 1 WHERE student_id = ?').run(studentId);
+      this.db.prepare('DELETE FROM wechat_bindings WHERE student_id = ?').run(studentId);
       // 管理员核验后找回 = 重新启用（停用的账号也走这一步恢复）。
       this.db.prepare('UPDATE students SET disabled_at = NULL WHERE id = ?').run(studentId);
       const invitation = this.issueInvitation(studentId);
@@ -780,6 +783,10 @@ export class StudentRegistry {
         || this.isDisabled(invitation.student_id)) {
         throw new RegistryError('invalid_code', '邀请码不正确或已经失效。');
       }
+      const existingBinding = this.db.prepare('SELECT student_id FROM wechat_bindings WHERE openid_hash = ?').get(openidHash) as { student_id: string } | undefined;
+      if (existingBinding && existingBinding.student_id !== invitation.student_id) {
+        throw new RegistryError('wechat_already_bound', '当前微信号已绑定另一个错题本账号，请先在原账号设置中解绑，或选择「仅用邀请码登录」。');
+      }
       const claimed = this.db.prepare('UPDATE invitations SET redeemed_at = COALESCE(redeemed_at, ?) WHERE code_hash = ? AND (reusable = 1 OR redeemed_at IS NULL)')
         .run(now.toISOString(), codeHash);
       if (Number(claimed.changes) !== 1) throw new RegistryError('invalid_code', '邀请码不正确或已经失效。');
@@ -790,7 +797,7 @@ export class StudentRegistry {
         .run(sha256(token), invitation.student_id, now.toISOString(), expiresAt.toISOString(), codeHash, box);
       this.db.prepare(`
         INSERT INTO wechat_bindings (openid_hash, student_id, bound_at) VALUES (?, ?, ?)
-        ON CONFLICT(openid_hash) DO UPDATE SET student_id = excluded.student_id, bound_at = excluded.bound_at
+        ON CONFLICT(openid_hash) DO UPDATE SET bound_at = excluded.bound_at WHERE student_id = excluded.student_id
       `).run(openidHash, invitation.student_id, now.toISOString());
       this.db.prepare('UPDATE students SET last_seen_at = ? WHERE id = ?').run(now.toISOString(), invitation.student_id);
       this.db.exec('COMMIT');
@@ -801,16 +808,30 @@ export class StudentRegistry {
     }
   }
 
-  /** 已登录账号在设置页补充绑定当前微信。 */
+  /** 已登录账号在设置页补充绑定当前微信（若已绑定其他学生则拒绝改绑）。 */
   bindWechatToStudent(studentId: string, openid: string): void {
-    if (!this.studentExists(studentId) || this.isDisabled(studentId)) {
-      throw new RegistryError('student_not_found', '账号不可用。');
+    if (typeof openid !== 'string' || !openid.trim()) {
+      throw new RegistryError('invalid_code', '微信授权无效，请重试。');
     }
     const openidHash = sha256(openid.trim());
-    this.db.prepare(`
-      INSERT INTO wechat_bindings (openid_hash, student_id, bound_at) VALUES (?, ?, ?)
-      ON CONFLICT(openid_hash) DO UPDATE SET student_id = excluded.student_id, bound_at = excluded.bound_at
-    `).run(openidHash, studentId, this.now().toISOString());
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!this.studentExists(studentId) || this.isDisabled(studentId)) {
+        throw new RegistryError('student_not_found', '账号不可用。');
+      }
+      const existing = this.db.prepare('SELECT student_id FROM wechat_bindings WHERE openid_hash = ?').get(openidHash) as { student_id: string } | undefined;
+      if (existing && existing.student_id !== studentId) {
+        throw new RegistryError('wechat_already_bound', '当前微信号已绑定另一个错题本账号，请先在原账号设置中解绑。');
+      }
+      this.db.prepare(`
+        INSERT INTO wechat_bindings (openid_hash, student_id, bound_at) VALUES (?, ?, ?)
+        ON CONFLICT(openid_hash) DO UPDATE SET bound_at = excluded.bound_at WHERE student_id = excluded.student_id
+      `).run(openidHash, studentId, this.now().toISOString());
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 
   hasWechatBinding(studentId: string): boolean {
@@ -897,6 +918,7 @@ export class StudentRegistry {
       const now = this.now().toISOString();
       this.db.prepare('UPDATE invitations SET expires_at = ? WHERE student_id = ? AND expires_at > ?').run(now, session.studentId, now);
       this.db.prepare('UPDATE sessions SET revoked = 1 WHERE student_id = ? AND token_hash <> ?').run(session.studentId, hash);
+      this.db.prepare('DELETE FROM wechat_bindings WHERE student_id = ?').run(session.studentId);
       const invitation = this.issueInvitation(session.studentId);
       const normalized = normalizeInviteCode(invitation.code)!;
       this.db.prepare('UPDATE sessions SET invitation_hash = ?, code_box = ? WHERE token_hash = ?').run(sha256(normalized), sealCode(sessionToken, normalized), hash);
@@ -978,6 +1000,7 @@ export class StudentRegistry {
       this.db.prepare('UPDATE students SET disabled_at = COALESCE(disabled_at, ?) WHERE id = ?').run(now, studentId);
       const invitations = this.db.prepare('UPDATE invitations SET expires_at = ? WHERE student_id = ? AND expires_at > ?').run(now, studentId, now);
       const sessions = this.db.prepare('UPDATE sessions SET revoked = 1 WHERE student_id = ? AND revoked = 0').run(studentId);
+      this.db.prepare('DELETE FROM wechat_bindings WHERE student_id = ?').run(studentId);
       this.db.exec('COMMIT');
       return { revokedSessions: Number(sessions.changes), expiredInvitations: Number(invitations.changes) };
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
@@ -1046,7 +1069,8 @@ export class StudentRegistry {
       FROM student_registration WHERE student_id = ?`).get(studentId) ?? null;
     const invitations = this.db.prepare('SELECT public_id, created_at, expires_at, redeemed_at, reusable FROM invitations WHERE student_id = ? ORDER BY created_at').all(studentId);
     const sessions = this.db.prepare('SELECT created_at, expires_at, revoked, renewed_at FROM sessions WHERE student_id = ? ORDER BY created_at').all(studentId);
-    fs.writeFileSync(path.join(target, 'account.json'), JSON.stringify({ exportedAt: this.now().toISOString(), student, registration, invitations, sessions }, null, 2), { mode: 0o600 });
+    const wechatBindings = this.db.prepare('SELECT bound_at FROM wechat_bindings WHERE student_id = ? ORDER BY bound_at').all(studentId);
+    fs.writeFileSync(path.join(target, 'account.json'), JSON.stringify({ exportedAt: this.now().toISOString(), student, registration, invitations, sessions, wechatBindings }, null, 2), { mode: 0o600 });
     const dataTarget = path.join(target, 'data');
     fs.mkdirSync(dataTarget, { mode: 0o700 });
     if (fs.existsSync(source)) {

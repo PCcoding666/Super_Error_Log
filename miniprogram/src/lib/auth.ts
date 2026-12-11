@@ -6,6 +6,37 @@ const SERVICE_ID_KEY = 'sel_mp_service_id';
 const EXPIRES_AT_KEY = 'sel_mp_expires_at';
 const WECHAT_BOUND_KEY = 'sel_mp_wechat_bound';
 const DEV_MODE_KEY = 'sel_mp_dev_mode';
+const EXPLICIT_LOGOUT_KEY = 'sel_mp_explicit_logout';
+
+const sessionResetListeners = new Set<() => void>();
+
+export function onSessionReset(fn: () => void): () => void {
+  sessionResetListeners.add(fn);
+  return () => sessionResetListeners.delete(fn);
+}
+
+function notifySessionReset(): void {
+  for (const fn of sessionResetListeners) {
+    try { fn(); } catch { /* ignore */ }
+  }
+}
+
+export function isExplicitLogout(): boolean {
+  try {
+    return wx.getStorageSync(EXPLICIT_LOGOUT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setExplicitLogout(flag: boolean): void {
+  try {
+    if (flag) wx.setStorageSync(EXPLICIT_LOGOUT_KEY, '1');
+    else wx.removeStorageSync(EXPLICIT_LOGOUT_KEY);
+  } catch {
+    /* ignore */
+  }
+}
 
 export interface SessionInfo {
   token: string;
@@ -50,6 +81,11 @@ export function hasSession(): boolean {
 }
 
 export function saveSession(info: SessionInfo): void {
+  const prevToken = getToken();
+  if (prevToken && prevToken !== info.token) {
+    notifySessionReset();
+  }
+  setExplicitLogout(false);
   wx.setStorageSync(TOKEN_KEY, info.token);
   wx.setStorageSync(SERVICE_ID_KEY, info.serviceId);
   wx.setStorageSync(EXPIRES_AT_KEY, info.expiresAt);
@@ -67,6 +103,7 @@ export function clearSession(): void {
   } catch {
     /* ignore */
   }
+  notifySessionReset();
 }
 
 export function getDevMode(): boolean {
@@ -167,6 +204,7 @@ export async function inviteLogin(code: string): Promise<SessionInfo> {
 
 export async function logout(): Promise<void> {
   const token = getToken();
+  setExplicitLogout(true);
   clearSession();
   if (!token) return;
   try {

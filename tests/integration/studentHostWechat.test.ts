@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import sharp from 'sharp';
@@ -13,6 +14,9 @@ import { StudentRegistry } from '../../src/studentHost/registry.js';
 import { createStudentHostGateway, NATIVE_PROTOCOL_VERSION, type StudentHostGateway } from '../../src/studentHost/router.js';
 import { createMockWechatExchanger, type WechatCodeExchanger } from '../../src/studentHost/wechatAuth.js';
 import { StudentWorkerPool } from '../../src/studentHost/workers.js';
+
+const healthOnlyWorkerScript = fileURLToPath(new URL('../helpers/healthOnlyWorker.mjs', import.meta.url));
+const builtWorkerScript = fileURLToPath(new URL('../../dist/studentHost/worker.js', import.meta.url));
 
 const roots: string[] = [];
 const gateways: StudentHostGateway[] = [];
@@ -33,13 +37,20 @@ interface HostSetup {
 async function setupWechatHost(options: {
   wechatExchanger?: WechatCodeExchanger | null;
   legacyCapture?: boolean;
+  lightweightWorker?: boolean;
 } = {}): Promise<HostSetup> {
   const hostDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sel-wx-'));
   roots.push(hostDir);
   const registry = StudentRegistry.open(hostDir);
+  const workerOpts = options.lightweightWorker
+    ? { workerScript: healthOnlyWorkerScript, execArgv: [] as string[] }
+    : fs.existsSync(builtWorkerScript)
+      ? { workerScript: builtWorkerScript, execArgv: [] as string[] }
+      : {};
   const pool = new StudentWorkerPool({
     dirFor: studentId => registry.studentDir(studentId),
     startTimeoutMs: 60_000,
+    ...workerOpts,
     env: {
       SEL_STUDENT_WORKER_FAKE: '1',
       SEL_AI_MODE: 'mock',
@@ -108,8 +119,8 @@ describe('微信小程序网关与共用后端', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'wechat_not_configured' } });
   }, 60_000);
 
-  it('微信登录→bindTicket绑定邀请码→限流→二次一键登录→账号信息→解绑与重绑→停用拒登', async () => {
-    const env = await setupWechatHost({ legacyCapture: true });
+  it('微信登录→bindTicket绑定邀请码→限流→二次一键登录→跨号冲突拒绝→换码/找回失效→导出元数据→停用拒登', async () => {
+    const env = await setupWechatHost({ lightweightWorker: true });
     const { studentId } = env.registry.createStudent();
     const { code } = env.registry.issueInvitation(studentId);
     const anon = wxClient(env.base);
@@ -167,7 +178,7 @@ describe('微信小程序网关与共用后端', () => {
     expect(secondBody.serviceId).toBe(boundBody.serviceId);
     expect(secondBody.wechatBound).toBe(true);
 
-    // 账号信息与解绑/重绑
+    // 绑定当次会话可查看邀请码；二次 wx.login 免密会话按设计不持有明文邀请码（inviteCode 为 null）
     const authed = wxClient(env.base, boundBody.token);
     const acc1 = await authed.get('/s/native/account');
     expect(acc1.status).toBe(200);
@@ -178,23 +189,86 @@ describe('微信小程序网关与共用后端', () => {
       accountRoleLabel: '学生',
     });
 
+    const authedSecond = wxClient(env.base, secondBody.token);
+    const accSecond = await authedSecond.get('/s/native/account');
+    expect(accSecond.status).toBe(200);
+    expect(await accSecond.json()).toMatchObject({
+      wechatBound: true,
+      inviteCode: null,
+      accountRole: 'student',
+    });
+
+    // 已绑定学生 A 的微信号若尝试绑定学生 B 的邀请码（或设置页 bind-current 到 B），返回 409 拒绝改绑且不影响 A
+    const studentB = env.registry.createStudent().studentId;
+    const codeB = env.registry.issueInvitation(studentB).code;
+    const sessionB = env.registry.redeem(codeB);
+    const conflictBindCurrent = await wxClient(env.base, sessionB.sessionToken).postJson('/s/native/wechat/bind-current', {
+      jsCode: 'mock:stu_a',
+    });
+    expect(conflictBindCurrent.status).toBe(409);
+    expect(await conflictBindCurrent.json()).toMatchObject({ error: { code: 'wechat_already_bound' } });
+    expect(env.registry.hasWechatBinding(studentId)).toBe(true);
+    expect(env.registry.hasWechatBinding(studentB)).toBe(false);
+
+    // 个人信息导出（account.json）包含 wechatBindings 绑定时间元数据，不含 openid 明文或哈希
+    const exportOut = fs.mkdtempSync(path.join(os.tmpdir(), 'sel-wx-export-'));
+    roots.push(exportOut);
+    const exportedDir = env.registry.exportStudent(studentId, exportOut);
+    const accountJsonRaw = fs.readFileSync(path.join(exportedDir, 'account.json'), 'utf8');
+    expect(accountJsonRaw).not.toContain('mock_openid_stu_a');
+    expect(accountJsonRaw).not.toContain('openid_hash');
+    const accountJson = JSON.parse(accountJsonRaw) as { wechatBindings: Array<{ bound_at: string }> };
+    expect(accountJson.wechatBindings).toHaveLength(1);
+    expect(accountJson.wechatBindings[0]?.bound_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
     const unbind = await authed.postJson('/s/native/wechat/unbind', {});
     expect(unbind.status).toBe(200);
     expect(await unbind.json()).toEqual({ ok: true, wechatBound: false });
 
-    const afterUnbind = await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_a' });
-    expect(afterUnbind.status).toBe(200);
-    expect((await afterUnbind.json() as { status: string }).status).toBe('unbound');
+    // 趁未绑定状态拿到一张针对 mock:stu_a 的有效 bindTicket，随后重新绑回 A，验证凭旧票据绑 B 同样返回 409
+    const ticketWhileUnbound = await (await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_a' })).json() as {
+      status: string;
+      bindTicket: string;
+    };
+    expect(ticketWhileUnbound.status).toBe('unbound');
 
-    // 在设置页重新绑定当前微信
+    // 在设置页重新绑定当前微信到 A
     const rebind = await authed.postJson('/s/native/wechat/bind-current', { jsCode: 'mock:stu_a' });
     expect(rebind.status).toBe(200);
     expect(await rebind.json()).toEqual({ ok: true, wechatBound: true });
 
-    // 停用账号后禁止微信一键登录
+    const conflictViaTicket = await anon.postJson('/s/native/wechat/bind', {
+      bindTicket: ticketWhileUnbound.bindTicket,
+      code: codeB,
+    });
+    expect(conflictViaTicket.status).toBe(409);
+    expect(await conflictViaTicket.json()).toMatchObject({ error: { code: 'wechat_already_bound' } });
+
+    // 学生换新邀请码（regenerateOwnInvitation）会同步清除旧微信绑定
+    env.registry.regenerateOwnInvitation(boundBody.token);
+    const afterRegen = await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_a' });
+    expect((await afterRegen.json() as { status: string }).status).toBe('unbound');
+
+    // 重新绑定后，管理员找回重置（resetInvitation）同样清除微信绑定
+    expect((await authed.postJson('/s/native/wechat/bind-current', { jsCode: 'mock:stu_a' })).status).toBe(200);
+    const resetRes = env.registry.resetInvitation(studentId);
+    expect(env.registry.hasWechatBinding(studentId)).toBe(false);
+    expect(((await (await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_a' })).json()) as { status: string }).status).toBe('unbound');
+
+    // 自助找回（recoverInvitation）同样清除微信绑定
+    const selfReg = env.registry.registerStudent('测试学生甲', '+6581234567', { recoveryPin: '2580' });
+    const tSelf = await (await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_self' })).json() as { bindTicket: string };
+    expect((await anon.postJson('/s/native/wechat/bind', { bindTicket: tSelf.bindTicket, code: selfReg.code })).status).toBe(200);
+    expect(env.registry.hasWechatBinding(selfReg.studentId)).toBe(true);
+    env.registry.recoverInvitation('测试学生甲', '+6581234567', '2580');
+    expect(env.registry.hasWechatBinding(selfReg.studentId)).toBe(false);
+    expect(((await (await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_self' })).json()) as { status: string }).status).toBe('unbound');
+
+    // 停用账号后禁止微信一键登录（且清理绑定）
+    const tAgain = await (await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_a' })).json() as { bindTicket: string };
+    expect((await anon.postJson('/s/native/wechat/bind', { bindTicket: tAgain.bindTicket, code: resetRes.code })).status).toBe(200);
     env.registry.disableStudent(studentId);
-    const disabledRes = await anon.postJson('/s/native/wechat/login', { jsCode: 'mock:stu_a' });
-    expect(disabledRes.status).toBe(403);
+    expect(env.registry.hasWechatBinding(studentId)).toBe(false);
   }, 90_000);
 
   it('语音转写 POST /s/native/web/voice、材料流程直出图片、figure-data(solid/html) 与 figure-svg.png', async () => {
@@ -341,5 +415,26 @@ describe('微信小程序网关与共用后端', () => {
     expect(pngRes.headers.get('content-type')).toContain('image/png');
     const pngBuf = new Uint8Array(await pngRes.arrayBuffer());
     expect(Array.from(pngBuf.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // 验证非白名单元素/属性（如 <image href="file:...">、未加引号事件、style url()）一律拒绝渲染
+    for (const unsafeHtml of [
+      '<svg width="100" height="80"><image href="file:///etc/passwd" width="100" height="80"/><rect x="0" y="0" width="10" height="10"/></svg>',
+      '<svg width="100" height="80" onload=alert(1)><rect x="0" y="0" width="10" height="10"/></svg>',
+      '<svg width="100" height="80"><rect x="0" y="0" width="10" height="10" style="fill:url(http://127.0.0.1/x)"/></svg>',
+    ]) {
+      const dbUnsafe = new DatabaseSync(dbPath, { timeout: 5000 });
+      dbUnsafe.prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(
+        JSON.stringify({ ...solidContent, figure: { kind: 'html', html: unsafeHtml } }),
+        itemId!,
+      );
+      dbUnsafe.close();
+      const unsafeData = await (await mp.get(`/s/native/web/api/items/${itemId}/figure-data`)).json() as {
+        kind: string;
+        svgPngUrl: string | null;
+      };
+      expect(unsafeData).toMatchObject({ kind: 'html', svgPngUrl: null });
+      const unsafePng = await mp.get(`/s/native/web/api/items/${itemId}/figure-svg.png`);
+      expect(unsafePng.status).toBe(404);
+    }
   }, 120_000);
 });

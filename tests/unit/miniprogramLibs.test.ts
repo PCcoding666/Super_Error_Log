@@ -112,4 +112,102 @@ describe('miniprogram 纯逻辑库', () => {
     expect(finishButtonLabel(1)).toBe('加入 1 道并完成');
     expect(finishButtonLabel(0)).toBe('完成');
   });
+
+  it('auth + uploader + mediaCache：退出或切换账号立即清空托盘/中止上传/防跨号串传，且记录主动退出标志', async () => {
+    const storage = new Map<string, string>();
+    const uploadedAuthHeaders: string[] = [];
+    let abortedCount = 0;
+    let pendingUploadComplete: ((tokenUsed: string) => void) | null = null;
+
+    (globalThis as Record<string, unknown>).wx = {
+      getStorageSync: (k: string) => storage.get(k) ?? '',
+      setStorageSync: (k: string, v: string) => { storage.set(k, String(v)); },
+      removeStorageSync: (k: string) => { storage.delete(k); },
+      getFileSystemManager: () => ({
+        getFileInfo: ({ success }: { success: (r: { size: number }) => void }) => success({ size: 1024 }),
+      }),
+      getImageInfo: ({ success }: { success: (r: { width: number; height: number }) => void }) =>
+        success({ width: 800, height: 600 }),
+      request: (opts: { url: string; header?: Record<string, string>; success?: (r: { statusCode: number; data: unknown }) => void }) => {
+        if (opts.url.endsWith('/api/upload')) {
+          opts.success?.({ statusCode: 200, data: { mode: 'legacy' } });
+          return;
+        }
+        opts.success?.({ statusCode: 200, data: { ok: true } });
+      },
+      uploadFile: (opts: {
+        header?: Record<string, string>;
+        success?: (r: { statusCode: number; data: string }) => void;
+      }) => {
+        const authHeader = opts.header?.authorization ?? '';
+        pendingUploadComplete = () => {
+          uploadedAuthHeaders.push(authHeader);
+          opts.success?.({ statusCode: 200, data: JSON.stringify({ ok: true, jobId: 'job_a' }) });
+        };
+        return {
+          abort: () => { abortedCount += 1; },
+          onProgressUpdate: () => undefined,
+        };
+      },
+      downloadFile: (opts: { success?: (r: { statusCode: number; tempFilePath: string }) => void }) => {
+        opts.success?.({ statusCode: 200, tempFilePath: 'wxfile://tmp/img1.jpg' });
+      },
+    };
+
+    try {
+      const loadMpLib = (name: string) =>
+        import(/* @vite-ignore */ new URL(`../../miniprogram/src/lib/${name}.ts`, import.meta.url).href);
+      const auth = await loadMpLib('auth') as {
+        saveSession: (s: { token: string; serviceId: string; expiresAt: string; wechatBound?: boolean }) => void;
+        logout: () => Promise<void>;
+        isExplicitLogout: () => boolean;
+      };
+      const up = await loadMpLib('uploader') as {
+        captureSession: { pages: unknown[]; add: (f: Array<{ filePath: string }>) => number };
+        uploader: { entries: Array<{ sessionToken: string }>; batchIds: string[]; add: (p: string[]) => void };
+      };
+      const media = await loadMpLib('mediaCache') as {
+        fetchProtectedMedia: (p: string) => Promise<string>;
+        getCachedMedia: (p: string) => string | null;
+      };
+
+      const future = new Date(Date.now() + 86400_000).toISOString();
+      auth.saveSession({ token: 'tok_student_a', serviceId: 'svc_a', expiresAt: future, wechatBound: true });
+      expect(auth.isExplicitLogout()).toBe(false);
+
+      // 缓存媒体 + 托盘暂存 + 入队两张照片（第一张进入上传中，第二张排队中）
+      await media.fetchProtectedMedia('/s/img/item/1');
+      expect(media.getCachedMedia('/s/img/item/1')).toBe('wxfile://tmp/img1.jpg');
+      up.captureSession.add([{ filePath: 'wxfile://staged_a.jpg' }]);
+      expect(up.captureSession.pages).toHaveLength(1);
+
+      up.uploader.add(['wxfile://photo_a1.jpg', 'wxfile://photo_a2.jpg']);
+      expect(up.uploader.entries).toHaveLength(2);
+      expect(up.uploader.entries[0]?.sessionToken).toBe('tok_student_a');
+
+      // 等待第一张进入 uploadFile
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(pendingUploadComplete).toBeTypeOf('function');
+
+      // 学生 A 主动退出登录
+      await auth.logout();
+      expect(auth.isExplicitLogout()).toBe(true);
+      expect(abortedCount).toBe(1);
+      expect(up.captureSession.pages).toHaveLength(0);
+      expect(up.uploader.entries).toHaveLength(0);
+      expect(media.getCachedMedia('/s/img/item/1')).toBeNull();
+
+      // 紧接着学生 B 登录；即使旧上传底层回调滞后到达，也不得写入学生 B 的批次或继续传第二张
+      auth.saveSession({ token: 'tok_student_b', serviceId: 'svc_b', expiresAt: future });
+      expect(auth.isExplicitLogout()).toBe(false);
+      pendingUploadComplete!('late');
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(up.uploader.batchIds).toHaveLength(0);
+      expect(up.uploader.entries).toHaveLength(0);
+      // 唯一发出的那次请求头也是旧的 tok_student_a，绝不会用 tok_student_b 发学生 A 的第二张照片
+      expect(uploadedAuthHeaders).toEqual(['Bearer tok_student_a']);
+    } finally {
+      delete (globalThis as Record<string, unknown>).wx;
+    }
+  });
 });
