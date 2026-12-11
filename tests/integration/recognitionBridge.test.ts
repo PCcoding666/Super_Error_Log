@@ -13,13 +13,20 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Evidence } from '../../src/ai/evidence.js';
+import { cropCheckHash } from '../../src/ai/cropAuditor.js';
+import { getAiProvider, setAiProviderForTest } from '../../src/ai/index.js';
+import { StagedProvider } from '../../src/ai/stagedProvider.js';
 import { getDb, migrateBridgeSchema, now } from '../../src/db/connection.js';
 import { SCHEMA_SQL } from '../../src/db/schema.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
-import { getQuestionCrop } from '../../src/services/evidenceService.js';
+import { checkEvidenceCrops, getEvidence, getQuestionCrop, resolveEvidenceCrop, saveEvidence } from '../../src/services/evidenceService.js';
+import { directCorrection } from '../../src/v2/correctionService.js';
+import { getItemNote, saveItemNote } from '../../src/v2/insightService.js';
+import { answerFollowup, askFollowup, submitV2Reflection } from '../../src/v2/reflectionService.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import type { RecognitionQuestion, RecognitionVerification, StoredRecognitionJob } from '../../src/mobile/contracts.js';
 import { bridgeJob, bridgePending, registerV2Photo } from '../../src/bridge/recognitionToItems.js';
+import { SyntheticCropClient } from '../helpers/syntheticCropClient.js';
 
 const roots: string[] = [];
 afterEach(() => {
@@ -34,7 +41,10 @@ beforeAll(() => {
 beforeEach(() => {
   const database = getDb();
   resetMaterials(database);
-  for (const table of ['mobile_item_link', 'evidence_record', 'error_diagnosis', 'error_item', 'asset_origin', 'source_asset', 'source_batch', 'v2_photo']) {
+  for (const table of [
+    'review_attempt', 'review_packet_item', 'review_packet', 'v2_reflection_turn', 'correction', 'mobile_item_link',
+    'evidence_record', 'error_diagnosis', 'error_item', 'asset_origin', 'source_asset', 'source_batch', 'v2_photo',
+  ]) {
     database.prepare(`DELETE FROM ${table}`).run();
   }
 });
@@ -239,6 +249,141 @@ describe('T3 桥：v2 识别任务 → 错题记录', () => {
     record = db().prepare('SELECT content_json FROM evidence_record WHERE item_id = ?').get(itemId) as { content_json: string; confidence_badge: string };
     expect(record.content_json).toContain('更新后的题干');
     expect(record.content_json).not.toContain('不应生效的题干');
+  });
+
+  describe('re-recognizing questions saved in a historical practice packet', () => {
+    async function historicalQuestion() {
+      const dir = await tempDir();
+      const jobId = await makeJob(dir, job => { job.questions = [question({ number: '1' })]; });
+      registerV2Photo(jobId);
+      bridgeJob(jobId, dir);
+      const item = db().prepare('SELECT id, student_id FROM error_item').get() as { id: string; student_id: string };
+      db().prepare("INSERT INTO review_packet(id,student_id,week,status,created_at) VALUES('old_packet',?,'2025-W12','generated',?)")
+        .run(item.student_id, now());
+      db().prepare("INSERT INTO review_packet_item(packet_id,item_id,position) VALUES('old_packet',?,0)").run(item.id);
+      db().prepare("UPDATE error_item SET status='packet_generated' WHERE id=?").run(item.id);
+      const store = await MobileRecognitionStore.open(dir);
+      async function recognize(stem: string) {
+        await store.updateJob(jobId, job => {
+          job.revision += 1;
+          const source = job.questions[0]!;
+          source.revision += 1;
+          source.evidence = evidence('1', stem);
+        });
+        bridgePending(dir);
+      }
+      return { itemId: item.id, recognize };
+    }
+
+    it('refreshes consecutive source revisions in place and invalidates a stale editor', async () => {
+      const { itemId, recognize } = await historicalQuestion();
+      const originalRevision = getEvidence(itemId)!.revision;
+      for (const stem of ['第一次重新识别', '第二次重新识别']) {
+        const previous = getEvidence(itemId)!.revision;
+        await recognize(stem);
+        const saved = getEvidence(itemId)!;
+        expect(saved.content.questionText).toBe(stem);
+        expect(saved.revision).toBeGreaterThan(previous);
+        expect(db().prepare('SELECT text_excerpt,status FROM error_item WHERE id=?').get(itemId))
+          .toEqual({ text_excerpt: stem, status: 'packet_generated' });
+      }
+      expect(directCorrection(itemId, { revision: originalRevision, changes: [
+        { field: 'questionText', before: '第二次重新识别', after: '从过期页面保存' },
+      ] })).toMatchObject({ ok: false, httpStatus: 409 });
+      expect(itemCount()).toBe(1);
+      expect(linkCount()).toBe(1);
+      expect(db().prepare("SELECT item_id FROM review_packet_item WHERE packet_id='old_packet'").all()).toEqual([{ item_id: itemId }]);
+    });
+
+    it.each(['SPA correction', 'legacy evidence edit', 'confirmed reflection'] as const)(
+      'keeps authored evidence and question identity after a %s', async kind => {
+        const { itemId, recognize } = await historicalQuestion();
+        if (kind === 'SPA correction') {
+          const previous = getEvidence(itemId)!;
+          expect(directCorrection(itemId, { revision: previous.revision, changes: [
+            { field: 'questionText', before: previous.content.questionText, after: '学生核对后的题干' },
+          ] })).toMatchObject({ ok: true });
+        } else if (kind === 'legacy evidence edit') {
+          await saveEvidence(itemId, { ...getEvidence(itemId)!.content, questionText: '从原图人工校对的题干' }, false);
+        } else {
+          expect(submitV2Reflection(itemId, { attemptState: '其他', cause: '计算', masteryFeeling: 1, summary: '这是我的反思' }))
+            .toMatchObject({ ok: true });
+        }
+        const previousEvidence = getEvidence(itemId)!;
+        const previousDiagnoses = db().prepare('SELECT * FROM error_diagnosis WHERE item_id=?').all(itemId);
+        await recognize('新识别的文本');
+        expect(getEvidence(itemId)).toEqual(previousEvidence);
+        expect(db().prepare('SELECT * FROM error_diagnosis WHERE item_id=?').all(itemId)).toEqual(previousDiagnoses);
+        expect(db().prepare('SELECT text_excerpt FROM error_item WHERE id=?').get(itemId))
+          .toEqual({ text_excerpt: previousEvidence.content.questionText });
+      },
+    );
+
+    it('preserves the student’s saved note and its item when the original photo is re-read', async () => {
+      const { itemId, recognize } = await historicalQuestion();
+      const note = saveItemNote(itemId, '下次先读最后一句');
+      expect(note?.text).toBe('下次先读最后一句');
+      const previous = getEvidence(itemId);
+      await recognize('重新识别的题干');
+      expect(getEvidence(itemId)).toEqual(previous);
+      expect(getItemNote(itemId)).toEqual(note);
+      expect(db().prepare("SELECT item_id FROM review_packet_item WHERE packet_id='old_packet'").get()).toEqual({ item_id: itemId });
+    });
+
+    it('keeps the question a student has started reflecting on before the final submission', async () => {
+      const { itemId, recognize } = await historicalQuestion();
+      expect(await askFollowup(itemId)).toMatchObject({ ok: true, turn: 1 });
+      const answer = '抄式子时我漏了一个负号';
+      expect(await answerFollowup(itemId, { answer })).toMatchObject({ ok: true });
+      expect(db().prepare('SELECT id FROM error_diagnosis WHERE item_id=?').get(itemId)).toBeUndefined();
+      const previous = getEvidence(itemId);
+      await recognize('重新识别的题干');
+      expect(getEvidence(itemId)).toEqual(previous);
+      expect(db().prepare('SELECT answer FROM v2_reflection_turn WHERE item_id=? AND turn=1').get(itemId)).toEqual({ answer });
+    });
+
+    it('keeps the question and a student’s submitted attempt from an older packet', async () => {
+      const { itemId, recognize } = await historicalQuestion();
+      db().prepare(`INSERT INTO review_attempt (id, packet_id, item_id, completion, stuck_step, created_at)
+        VALUES ('recorded_attempt', 'old_packet', ?, 'failed', '我的解法卡在展开括号', ?)`).run(itemId, now());
+      const previous = getEvidence(itemId);
+      const attempt = db().prepare('SELECT * FROM review_attempt WHERE item_id=?').get(itemId);
+      await recognize('重新识别的题干');
+      expect(getEvidence(itemId)).toEqual(previous);
+      expect(db().prepare('SELECT * FROM review_attempt WHERE item_id=?').get(itemId)).toEqual(attempt);
+    });
+
+    it.each([false, true])('respects a crop check depending on whether a student reviewed it (reviewed=%s)', async reviewed => {
+      const { itemId, recognize } = await historicalQuestion();
+      const previousProvider = getAiProvider();
+      const client = new SyntheticCropClient();
+      client.visibility = 'missing';
+      setAiProviderForTest(new StagedProvider(client));
+      try {
+        const revision = getEvidence(itemId)!.revision;
+        await checkEvidenceCrops(itemId, revision);
+        const target = getEvidence(itemId)!.cropAudit!.targets.find(t => t.id === 'question')!;
+        expect(target.completeness).toBe('missing');
+        if (reviewed) {
+          resolveEvidenceCrop(itemId, revision, 'question', {
+            modelCheckHash: cropCheckHash(target), requiredElements: ['方程和所求的量'], coveredDiagramIds: [],
+            notes: '我对照了原图和裁图，方程和问题都在。', sourceCompared: true, complete: true, textMatches: true, pure: true,
+          });
+        }
+        const previous = getEvidence(itemId)!;
+        await recognize('重新识别的题干');
+        const saved = getEvidence(itemId)!;
+        if (reviewed) {
+          expect(previous.cropAudit?.humanResolutions[0]?.reviewedBy).toBe('student');
+          expect(saved).toEqual(previous);
+        } else {
+          expect(saved.content.questionText).toBe('重新识别的题干');
+          expect(saved.cropAudit).toBeNull();
+        }
+      } finally {
+        setAiProviderForTest(previousProvider);
+      }
+    });
   });
 
   it('RED7 另一任务 sourceHash 相同：不建题，bridge_error 以 duplicate_source: 开头', async () => {

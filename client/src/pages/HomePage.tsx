@@ -249,7 +249,7 @@ export function HomePage(): ReactNode {
       {data && !items.length && !loading ? <div className="empty" data-testid="empty-notebook">
         <IonIcon icon={cameraOutline} />
         <b>{data.total ? '没有符合筛选的题' : '拍一张你的错题照片'}</b>
-        <p>{data.total ? '换个章节或状态试试。' : 'AI 会找出错题，放进这里。'}</p>
+        <p>{data.total ? '换个筛选条件或搜索词试试。' : 'AI 会找出错题，放进这里。'}</p>
         {data.total ? <IonButton fill="clear" onClick={() => { setSearchOpen(false); patch({ grade: '', chapter: '', tag: '', q: '' }); }}>清除筛选</IonButton> : capture.pages.length ? null : <div className="empty-actions">
           <CaptureEntry className="pick-button pick-solid" testId="capture-add" inputId="home-capture-input">新增</CaptureEntry>
         </div>}

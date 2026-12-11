@@ -20,7 +20,7 @@ import { runAdminCli } from '../../src/studentHost/admin-cli.js';
 import { encodeQr, qrSvg, qrTerminalLines } from '../../src/studentHost/qr.js';
 import { RateLimiter } from '../../src/mobile/rateLimit.js';
 import { accountLabel, parseAdminFilters, readAdminReport } from '../../src/admin/report.js';
-import { SettingsPage } from '../../src/web/views/practice.js';
+import { SettingsPage } from '../../src/web/views/stage.js';
 
 const DAY = 86_400_000;
 const WECHAT_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.50(0x1800322f) NetType/WIFI Language/zh_CN';

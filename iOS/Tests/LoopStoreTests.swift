@@ -101,12 +101,12 @@ import Foundation
   func testDiscardConflictKeepsCardAndShowsServerMessage() async throws {
     LoopSyntheticProtocol.respond("GET", "/v2/week", body: V2ModelTests.weekJSON)
     LoopSyntheticProtocol.respond("POST", "/v2/items/\(Self.itemID)/discard", status: 409,
-      body: #"{"error":{"code":"conflict","message":"该题已在未回传的练习包中，请先完成练习回传。"}}"#)
+      body: #"{"error":{"code":"conflict","message":"当前状态不能标记为\"不是错题\"。"}}"#)
     let store = try makeStore()
     await store.refreshWeek()
     await store.discard(itemID: Self.itemID)
     XCTAssertEqual(store.week?.items.count, 1, "失败不得改动本地列表")
-    XCTAssertEqual(store.lastError, "该题已在未回传的练习包中，请先完成练习回传。")
+    XCTAssertEqual(store.lastError, #"当前状态不能标记为"不是错题"。"#)
   }
 
   func testRestoreAddsCardBackInPlace() async throws {
@@ -122,6 +122,77 @@ import Foundation
     XCTAssertEqual(store.week?.items.count, 1, "恢复成功后就地加回")
     XCTAssertEqual(store.week?.items[0].status, .readyForReflection)
     XCTAssertTrue(store.discardedItems.isEmpty)
+  }
+
+  private func card(_ id: String, _ excerpt: String, status: V2ItemStatus = .readyForReflection) -> V2ItemCard {
+    V2ItemCard(id: id, shortId: nil, subject: "数学", knowledgeTags: [], questionExcerpt: excerpt,
+      badge: .ok, status: status, cropUrl: "/v2/items/\(id)/crop", jobId: Self.jobID)
+  }
+
+  private func serveWeek(items: [V2ItemCard], backlog: [V2ItemCard]) throws {
+    let week = V2WeekView(week: "2026-W40", photos: [], items: items, backlog: backlog)
+    LoopSyntheticProtocol.respond("GET", "/v2/week", body: try JSONEncoder().encode(week), contentType: "application/json")
+  }
+
+  func testBacklogDiscardAndRestoreKeepOrderAndUpdateOfflineCache() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let current = card(Self.itemID2, "本周题")
+    let previous = card("itm_0000000000000001", "前一道")
+    let removed = card(Self.itemID, "更早的错题", status: .temporarilyMastered)
+    let following = card("itm_0000000000000003", "后一道")
+    try serveWeek(items: [current], backlog: [previous, removed, following])
+    LoopSyntheticProtocol.respond("POST", "/v2/items/\(removed.id)/discard",
+      body: #"{"id":"\#(removed.id)","status":"archived_not_worth_review"}"#)
+    LoopSyntheticProtocol.respond("POST", "/v2/items/\(removed.id)/restore",
+      body: #"{"id":"\#(removed.id)","status":"eligible_for_review"}"#)
+
+    let online = try makeStore(directory: directory)
+    await online.refreshWeek()
+    await online.discard(itemID: removed.id)
+    XCTAssertNil(online.lastError)
+    XCTAssertEqual(online.week?.items, [current])
+    XCTAssertEqual(online.week?.backlog, [previous, following])
+    XCTAssertEqual(online.discardedItems.map(\.id), [removed.id])
+    let afterDiscard = try makeStore(client: false, directory: directory)
+    XCTAssertTrue(afterDiscard.isShowingCache)
+    XCTAssertEqual(afterDiscard.week, online.week)
+
+    await online.restore(itemID: removed.id)
+    XCTAssertNil(online.lastError)
+    XCTAssertEqual(online.week?.items, [current])
+    let restored = card(removed.id, "更早的错题", status: .eligibleForReview)
+    XCTAssertEqual(online.week?.backlog, [previous, restored, following])
+    XCTAssertTrue(online.discardedItems.isEmpty)
+    let afterRestore = try makeStore(client: false, directory: directory)
+    XCTAssertTrue(afterRestore.isShowingCache)
+    XCTAssertEqual(afterRestore.week, online.week)
+  }
+
+  func testRestoreAfterRefreshKeepsOneCurrentCardWithServerStatus() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let older = card(Self.itemID, "旧题干", status: .packetGenerated)
+    let other = card(Self.itemID2, "另一道")
+    try serveWeek(items: [], backlog: [older, other])
+    LoopSyntheticProtocol.respond("POST", "/v2/items/\(older.id)/discard",
+      body: #"{"id":"\#(older.id)","status":"archived_not_worth_review"}"#)
+    LoopSyntheticProtocol.respond("POST", "/v2/items/\(older.id)/restore",
+      body: #"{"id":"\#(older.id)","status":"eligible_for_review"}"#)
+    let store = try makeStore(directory: directory)
+    await store.refreshWeek()
+    await store.discard(itemID: older.id)
+
+    let fresh = card(older.id, "刷新取得的题干")
+    try serveWeek(items: [], backlog: [other, fresh])
+    await store.refreshWeek()
+    await store.restore(itemID: older.id)
+    XCTAssertNil(store.lastError)
+    XCTAssertEqual(store.week?.items, [])
+    XCTAssertEqual(store.week?.backlog, [other, card(older.id, "刷新取得的题干", status: .eligibleForReview)])
+    XCTAssertTrue(store.discardedItems.isEmpty)
+    let offline = try makeStore(client: false, directory: directory)
+    XCTAssertEqual(offline.week, store.week)
   }
 
   // MARK: - 复盘状态机

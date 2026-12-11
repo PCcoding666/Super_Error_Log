@@ -3,7 +3,7 @@
  * - 鉴权：配对兑换得到的设备令牌放在 httpOnly cookie（Path=/s），每个请求按 /v1 /v2 同一规则鉴权与限流。
  */
 import { categoryForItem, chooseStudentStage, editItemCategory, stageChoiceNeeded, STAGE_REQUIRED_MESSAGE } from '../classification/itemCategories.js';
-import { StageChoicePage } from './views/stage.js';
+import { SettingsPage, StageChoicePage } from './views/stage.js';
 import { requireProfile } from '../services/studentService.js';
 import crypto from 'node:crypto';
 import express, { Router, type ErrorRequestHandler, type Request, type Response } from 'express';
@@ -48,7 +48,6 @@ import { DEFAULT_TIME_ZONE } from './weekPlan.js';
 import { BusyPage, ConnectPage, ErrorPage, InstallPage, PairPage, type BusyReason } from './views/today.js';
 import { CapturePage, PhotosPage, PickPage } from './views/photos.js';
 import { CategoryEditPage, EditPage, FixPage } from './views/items.js';
-import { SettingsPage } from './views/practice.js';
 import { createMaterialsRouter } from './materialsRouter.js';
 import { legacyPageRedirect } from './legacyRedirects.js';
 import type { WebClientDeps } from '../mobile/router.js';

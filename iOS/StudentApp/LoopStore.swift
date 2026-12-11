@@ -46,7 +46,14 @@ final class LoopStore {
   private(set) var weekIssue: RefreshIssue?
   /// 最近一次失败的服务器中文文案（或通用连接提示）。
   private(set) var lastError: String?
-  private(set) var discardedItems: [V2ItemCard] = []
+  private struct RemovedCard {
+    var card: V2ItemCard
+    let index: Int
+    /// A missing week identifies a card removed from the backlog.
+    let week: String?
+  }
+  private var removedCards: [String: RemovedCard] = [:]
+  var discardedItems: [V2ItemCard] { removedCards.values.map(\.card) }
 
   private(set) var reflectionPhase: ReflectionPhase = .idle
   private(set) var evidence: V2Evidence?
@@ -93,6 +100,7 @@ final class LoopStore {
   func updateClient(_ client: V2Client?) {
     generation += 1
     self.client = client
+    removedCards.removeAll()
     for (_, download) in cropDownloads { download.cancel() }
     cropDownloads = [:]
     reflectionPhase = .idle
@@ -119,12 +127,16 @@ final class LoopStore {
 
   func refreshWeek() async {
     guard let client else { return }
+    let requestGeneration = generation
     do {
-      week = try await client.week()
+      let updated = try await client.week()
+      guard requestGeneration == generation else { return }
+      week = updated
       weekIssue = nil
       persistCache()
     } catch {
       // 失败保留旧数据，只更新失败分类。
+      guard requestGeneration == generation else { return }
       weekIssue = TaskPresentation.classifyRefreshIssue(error)
     }
   }
@@ -133,29 +145,49 @@ final class LoopStore {
 
   func discard(itemID: String) async {
     guard let client else { return }
+    let requestGeneration = generation
     do {
       _ = try await client.discard(itemId: itemID)
-      if let current = week, let index = current.items.firstIndex(where: { $0.id == itemID }) {
-        let card = current.items[index]
-        var items = current.items
-        items.remove(at: index)
-        week = current.with(items: items)
-        discardedItems.append(card)
-        persistCache()
+      guard requestGeneration == generation, let current = week else { return }
+      var items = current.items
+      var backlog = current.backlog
+      if let index = items.firstIndex(where: { $0.id == itemID }) {
+        removedCards[itemID] = RemovedCard(card: items.remove(at: index), index: index, week: current.week)
+      } else if let index = backlog.firstIndex(where: { $0.id == itemID }) {
+        removedCards[itemID] = RemovedCard(card: backlog.remove(at: index), index: index, week: nil)
       }
-    } catch { lastError = Self.errorText(error) }
+      week = current.with(items: items, backlog: backlog)
+      persistCache()
+    } catch {
+      if requestGeneration == generation { lastError = Self.errorText(error) }
+    }
   }
 
   func restore(itemID: String) async {
     guard let client else { return }
+    let requestGeneration = generation
     do {
       let change = try await client.restore(itemId: itemID)
-      if let index = discardedItems.firstIndex(where: { $0.id == itemID }), let current = week {
-        let restored = discardedItems.remove(at: index).with(status: change.status)
-        week = current.with(items: current.items + [restored])
-        persistCache()
+      guard requestGeneration == generation, let current = week else { return }
+      let removed = removedCards.removeValue(forKey: itemID)
+      if let existing = (current.items + current.backlog).first(where: { $0.id == itemID }) {
+        applyUpdatedCard(existing.with(status: change.status))
+        return
       }
-    } catch { lastError = Self.errorText(error) }
+      guard let removed else { await refreshWeek(); return }
+      var items = current.items
+      var backlog = current.backlog
+      let restored = removed.card.with(status: change.status)
+      if removed.week == current.week {
+        items.insert(restored, at: min(removed.index, items.count))
+      } else {
+        backlog.insert(restored, at: min(removed.index, backlog.count))
+      }
+      week = current.with(items: items, backlog: backlog)
+      persistCache()
+    } catch {
+      if requestGeneration == generation { lastError = Self.errorText(error) }
+    }
   }
 
   // MARK: - 复盘状态机
@@ -411,7 +443,7 @@ final class LoopStore {
       if let index = backlog.firstIndex(where: { $0.id == card.id }) { backlog[index] = card; changed = true }
       if changed { week = current.with(items: items, backlog: backlog) }
     }
-    if let index = discardedItems.firstIndex(where: { $0.id == card.id }) { discardedItems[index] = card }
+    removedCards[card.id]?.card = card
     persistCache()
   }
 

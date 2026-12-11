@@ -706,9 +706,13 @@ struct LoopItemDetailView: View {
           ProgressView("正在读取识别结果…")
         }
         if let card {
-          // 复盘入口（练习下线后从题目详情进入）：还没说 / 说过了的题都能进。
-          if card.status == .readyForReflection || card.status == .eligibleForReview {
-            Button(card.status == .eligibleForReview ? "再看一下为什么错" : "说说这道为什么错") {
+          if LoopText.canDiscard(card.status) {
+            let title = switch card.status {
+            case .readyForReflection: "说说这道为什么错"
+            case .eligibleForReview: "再看一下为什么错"
+            default: "我的复盘"
+            }
+            Button(title) {
               flow.push(.followup(itemID: card.id))
             }
             .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 44)
