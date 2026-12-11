@@ -136,13 +136,19 @@ describe('miniprogram 纯逻辑库', () => {
     const storage = new Map<string, string>();
     const uploadedAuthHeaders: string[] = [];
     const compressedWidths: Array<number | undefined> = [];
+    const relaunchedUrls: string[] = [];
     let abortedCount = 0;
     let pendingUploadComplete: ((tokenUsed: string) => void) | null = null;
+    let pendingStale401: (() => void) | null = null;
 
     (globalThis as Record<string, unknown>).wx = {
       getStorageSync: (k: string) => storage.get(k) ?? '',
       setStorageSync: (k: string, v: string) => { storage.set(k, String(v)); },
       removeStorageSync: (k: string) => { storage.delete(k); },
+      reLaunch: (opts: { url: string; complete?: () => void }) => {
+        relaunchedUrls.push(opts.url);
+        opts.complete?.();
+      },
       getFileSystemManager: () => ({
         getFileInfo: ({ success }: { success: (r: { size: number }) => void }) => success({ size: 1024 }),
       }),
@@ -153,6 +159,10 @@ describe('miniprogram 纯逻辑库', () => {
         success({ tempFilePath: 'wxfile://compressed.jpg' });
       },
       request: (opts: { url: string; header?: Record<string, string>; success?: (r: { statusCode: number; data: unknown }) => void }) => {
+        if (opts.url.endsWith('/api/settings')) {
+          pendingStale401 = () => opts.success?.({ statusCode: 401, data: { error: { code: 'unauthorized' } } });
+          return;
+        }
         if (opts.url.endsWith('/api/upload')) {
           opts.success?.({ statusCode: 200, data: { mode: 'legacy' } });
           return;
@@ -182,9 +192,13 @@ describe('miniprogram 纯逻辑库', () => {
       const loadMpLib = (name: string) =>
         import(/* @vite-ignore */ new URL(`../../miniprogram/src/lib/${name}.ts`, import.meta.url).href);
       const auth = await loadMpLib('auth') as {
+        getToken: () => string;
         saveSession: (s: { token: string; serviceId: string; expiresAt: string; wechatBound?: boolean }) => void;
         logout: () => Promise<void>;
         isExplicitLogout: () => boolean;
+      };
+      const apiMod = await loadMpLib('api') as {
+        api: { settings: () => Promise<unknown> };
       };
       const up = await loadMpLib('uploader') as {
         prepareUploadImage: (filePath: string) => Promise<string>;
@@ -218,6 +232,10 @@ describe('miniprogram 纯逻辑库', () => {
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(pendingUploadComplete).toBeTypeOf('function');
 
+      // 学生 A 发起一个未决 API 请求，随后退出并切到学生 B
+      const staleReq = apiMod.api.settings().catch(() => 'rejected_401');
+      expect(pendingStale401).toBeTypeOf('function');
+
       // 学生 A 主动退出登录
       await auth.logout();
       expect(auth.isExplicitLogout()).toBe(true);
@@ -226,10 +244,14 @@ describe('miniprogram 纯逻辑库', () => {
       expect(up.uploader.entries).toHaveLength(0);
       expect(media.getCachedMedia('/s/img/item/1')).toBeNull();
 
-      // 紧接着学生 B 登录；即使旧上传底层回调滞后到达，也不得写入学生 B 的批次或继续传第二张
+      // 紧接着学生 B 登录；即使旧上传底层回调与旧 401 响应滞后到达，也不得污染或登出学生 B
       auth.saveSession({ token: 'tok_student_b', serviceId: 'svc_b', expiresAt: future });
       expect(auth.isExplicitLogout()).toBe(false);
       pendingUploadComplete!('late');
+      pendingStale401!();
+      expect(await staleReq).toBe('rejected_401');
+      expect(auth.getToken()).toBe('tok_student_b');
+      expect(relaunchedUrls).toEqual([]);
       await new Promise(resolve => setTimeout(resolve, 20));
       expect(up.uploader.batchIds).toHaveLength(0);
       expect(up.uploader.entries).toHaveLength(0);

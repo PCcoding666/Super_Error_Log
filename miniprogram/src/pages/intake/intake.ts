@@ -113,7 +113,15 @@ Page({
       const pending = uploader.entries.filter(e => !e.photoId);
       this.setData({ pendingUploads: pending });
       const data = (this as unknown as { _lastData?: IntakeResponse })._lastData;
-      if (data) this.applyData(data);
+      if (data) {
+        this.applyData(data);
+        const uploading = uploader.entries.some(e => e.state !== 'succeeded' && e.state !== 'failed');
+        const awaitingUpload = !this.data.filterDate
+          && uploader.entries.some(e => e.state === 'succeeded' && !!e.photoId && !data.photos.some(p => p.id === e.photoId));
+        if (uploading || awaitingUpload || data.busy) {
+          this.ensurePollScheduled();
+        }
+      }
     };
     syncUploads();
     self._unsubUpload = uploader.subscribe(syncUploads);
@@ -135,18 +143,36 @@ Page({
   },
 
   stopPoll() {
-    const self = this as unknown as { _pollTimer?: ReturnType<typeof setInterval>; _loadSeq?: number };
+    const self = this as unknown as {
+      _pollTimer?: ReturnType<typeof setTimeout>;
+      _loadSeq?: number;
+      _loadingIntake?: boolean;
+    };
     self._loadSeq = (self._loadSeq ?? 0) + 1;
-    if (self._pollTimer) { clearInterval(self._pollTimer); self._pollTimer = undefined; }
+    self._loadingIntake = false;
+    if (self._pollTimer) { clearTimeout(self._pollTimer); self._pollTimer = undefined; }
+  },
+
+  ensurePollScheduled() {
+    const self = this as unknown as { _pollTimer?: ReturnType<typeof setTimeout>; _loadingIntake?: boolean };
+    if (self._pollTimer || self._loadingIntake) return;
+    self._pollTimer = setTimeout(() => {
+      self._pollTimer = undefined;
+      void this.loadIntake(true);
+    }, 3000);
   },
 
   syncPoll(busy: boolean) {
-    const self = this as unknown as { _pollTimer?: ReturnType<typeof setInterval> };
-    if (busy && !self._pollTimer) {
-      self._pollTimer = setInterval(() => void this.loadIntake(true), 3000);
-    } else if (!busy && self._pollTimer) {
-      clearInterval(self._pollTimer);
+    const self = this as unknown as { _pollTimer?: ReturnType<typeof setTimeout> };
+    if (self._pollTimer) {
+      clearTimeout(self._pollTimer);
       self._pollTimer = undefined;
+    }
+    if (busy) {
+      self._pollTimer = setTimeout(() => {
+        self._pollTimer = undefined;
+        void this.loadIntake(true);
+      }, 3000);
     }
   },
 
@@ -154,9 +180,16 @@ Page({
     const self = this as unknown as {
       _lastData?: IntakeResponse;
       _loadSeq?: number;
+      _pollTimer?: ReturnType<typeof setTimeout>;
+      _loadingIntake?: boolean;
     };
+    if (self._pollTimer) {
+      clearTimeout(self._pollTimer);
+      self._pollTimer = undefined;
+    }
     const seq = (self._loadSeq ?? 0) + 1;
     self._loadSeq = seq;
+    self._loadingIntake = true;
     const filterDate = this.data.filterDate;
     const maxPage = filterDate ? Math.max(0, this.data.page) : 0;
     try {
@@ -195,6 +228,7 @@ Page({
         };
       }
       if (self._loadSeq !== seq) return;
+      self._loadingIntake = false;
       self._lastData = res;
       uploader.setMode(
         res.mode === 'materials' && res.draftNamespace
@@ -208,12 +242,17 @@ Page({
       this.syncPoll(res.busy || uploading || awaitingUpload);
     } catch (caught) {
       if (self._loadSeq !== seq) return;
+      self._loadingIntake = false;
       if (caught instanceof RequestError && caught.code === 'stage_required') {
         this.stopPoll();
         this.setData({ stageRequired: true });
         return;
       }
-      if (!silent) {
+      if (silent) {
+        const prev = self._lastData;
+        const uploading = uploader.entries.some(e => e.state !== 'succeeded' && e.state !== 'failed');
+        this.syncPoll(Boolean(prev?.busy) || uploading);
+      } else {
         this.setData({
           errorMsg: caught instanceof Error ? caught.message : '暂时连不上，稍后再试。',
           errorRid: caught instanceof RequestError && caught.requestId ? caught.requestId : '',

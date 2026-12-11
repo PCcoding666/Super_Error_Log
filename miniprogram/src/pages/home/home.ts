@@ -95,27 +95,35 @@ Page({
   stopTimers() {
     const self = this as unknown as {
       _loadSeq?: number;
-      _pollTimer?: ReturnType<typeof setInterval>;
+      _pollTimer?: ReturnType<typeof setTimeout>;
       _undoTimer?: ReturnType<typeof setTimeout>;
     };
     self._loadSeq = (self._loadSeq ?? 0) + 1;
-    if (self._pollTimer) { clearInterval(self._pollTimer); self._pollTimer = undefined; }
+    if (self._pollTimer) { clearTimeout(self._pollTimer); self._pollTimer = undefined; }
     this.clearSearchTimer();
     if (self._undoTimer) { clearTimeout(self._undoTimer); self._undoTimer = undefined; }
   },
 
   syncPoll(finding: number) {
-    const self = this as unknown as { _pollTimer?: ReturnType<typeof setInterval> };
-    if (finding > 0 && !self._pollTimer) {
-      self._pollTimer = setInterval(() => void this.loadNotebook(true), 3000);
-    } else if (finding <= 0 && self._pollTimer) {
-      clearInterval(self._pollTimer);
+    const self = this as unknown as { _pollTimer?: ReturnType<typeof setTimeout> };
+    if (self._pollTimer) {
+      clearTimeout(self._pollTimer);
       self._pollTimer = undefined;
+    }
+    if (finding > 0) {
+      self._pollTimer = setTimeout(() => {
+        self._pollTimer = undefined;
+        void this.loadNotebook(true);
+      }, 3000);
     }
   },
 
   async loadNotebook(silent = false) {
-    const self = this as unknown as { _loadSeq?: number };
+    const self = this as unknown as { _loadSeq?: number; _pollTimer?: ReturnType<typeof setTimeout> };
+    if (self._pollTimer) {
+      clearTimeout(self._pollTimer);
+      self._pollTimer = undefined;
+    }
     const seq = (self._loadSeq ?? 0) + 1;
     self._loadSeq = seq;
     const reqQuery = { ...this.data.query };
@@ -163,7 +171,9 @@ Page({
         this.setData({ loading: false, stageRequired: true });
         return;
       }
-      if (!silent) {
+      if (silent) {
+        this.syncPoll(this.data.data?.finding ?? 0);
+      } else {
         this.setData({
           loading: false,
           errorMsg: caught instanceof Error ? caught.message : '暂时连不上，稍后再试。',

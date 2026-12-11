@@ -119,7 +119,7 @@ function requestRaw<T>(
       success: res => {
         const rid = (res.header?.['x-sel-request-id'] ?? res.header?.['X-Sel-Request-Id'] ?? null) as string | null;
         if (res.statusCode === 401) {
-          if (!options.skipAuthRedirect) redirectToLogin();
+          if (!options.skipAuthRedirect && getToken() === token) redirectToLogin();
           const body = res.data as ApiError | undefined;
           reject(new RequestError(401, body?.error?.code ?? 'unauthorized', body?.error?.message ?? '登录已失效，请重新登录。', body?.error?.requestId ?? rid));
           return;
@@ -132,13 +132,15 @@ function requestRaw<T>(
         const code = body?.error?.code ?? `http_${res.statusCode}`;
         const message = body?.error?.message ?? '暂时连不上，稍后再试。';
         const requestId = body?.error?.requestId ?? rid;
-        if (res.statusCode >= 500) {
+        if (res.statusCode >= 500 && getToken() === token) {
           reportClientError('api_server_error', { code, status: res.statusCode, rid: requestId, route: fullUrl.replace(API_ORIGIN, '') });
         }
         reject(new RequestError(res.statusCode, code, message, requestId));
       },
       fail: () => {
-        reportClientError('api_network_error', { code: 'network', route: fullUrl.replace(API_ORIGIN, '') });
+        if (getToken() === token) {
+          reportClientError('api_network_error', { code: 'network', route: fullUrl.replace(API_ORIGIN, '') });
+        }
         reject(new RequestError(0, 'network', '暂时连不上，检查网络后再试。'));
       },
     });
