@@ -167,6 +167,12 @@ export class Uploader {
   entries: UploadEntry[] = [];
   /** 本批次传好的照片 id：录入态据此决定展开哪几张；存在本标签页的 sessionStorage，刷新不丢。 */
   batchIds: string[] = [];
+  /** #288: 自动预选资格与展开分开。只有「当前未结束批次」里成功回执确认的新照片才有资格被默认勾选。
+   * 这份记录只活在本次应用内存里：硬刷新、新标签、拷贝来的 sessionStorage 都拿不到它，旧题因此不会被重新预选。 */
+  private preselectIds: ReadonlySet<string> = new Set();
+  /** 每入队一张照片绑定一个批次标识；旧批的迟到回执 / 重试拿的是旧标识，不会给新批带来预选资格。 */
+  private batchToken = 0;
+  private readonly entryBatch = new Map<string, number>();
   private batchClosed = false;
   private listeners = new Set<Listener>();
   private active = 0;
@@ -183,9 +189,20 @@ export class Uploader {
   constructor(private readonly deps: UploaderDeps = {}) { try { this.batchIds = JSON.parse(sessionStorage.getItem(BATCH_KEY) ?? '[]') as string[]; } catch { this.batchIds = []; } }
   subscribe(listener: Listener): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   private saveBatch(): void { try { sessionStorage.setItem(BATCH_KEY, JSON.stringify(this.batchIds)); } catch { /* 隐私模式 */ } }
-  /** 点了「完成」：这一批结束，下次选照片开新的一批。 */
+  /** #288: 当前批次里获得自动预选资格的照片 id（只读快照，内存态，不持久化）。 */
+  get preselectPhotoIds(): ReadonlySet<string> { return this.preselectIds; }
+  /** #288: 某张照片的提交已成功（部分失败时只保留未完成部分）：撤销它的预选资格，剩下的勾选不再被自动勾回。 */
+  revokePreselect(photoId: string): void {
+    if (!this.preselectIds.has(photoId)) return;
+    const next = new Set(this.preselectIds);
+    next.delete(photoId);
+    this.preselectIds = next;
+    this.emit();
+  }
+  /** 点了「完成」：这一批结束（含零题完成），立即撤销本批预选资格；下次选照片开新的一批。 */
   finishBatch(): void {
     this.batchClosed = true;
+    this.preselectIds = new Set();
     this.releaseFinished(true);
     this.emit();
   }
@@ -197,6 +214,7 @@ export class Uploader {
       if (unfinished(entry) || (entry.setId && openSets.has(entry.setId)) || (keepFailed && entry.state === 'failed')) return true;
       if (entry.previewUrl) URL.revokeObjectURL(entry.previewUrl);
       this.attempts.delete(entry.key);
+      this.entryBatch.delete(entry.key);
       if (entry.setId) this.captureSlots.delete(entry.setId);
       return false;
     });
@@ -206,6 +224,8 @@ export class Uploader {
     const same = this.mode !== null && mode.kind === this.mode.kind && (mode.kind !== 'materials' || this.mode.kind !== 'materials' || mode.namespace === this.mode.namespace);
     if (same) return;
     this.mode = mode; this.materialsCaptureRequestId = uuid(); this.captureSlots.delete('ambient');
+    // #288: 换了学生 / 命名空间就是另一回事：旧批的资格与在途回执一律作废，不能给新学生带来旧题建议。
+    this.batchToken += 1; this.preselectIds = new Set();
   }
   /** 拍摄条据此决定要不要显示「多页」。生产邀请码空间是 materials；旧单学生演示才是 legacy。 */
   route(): Promise<UploadMode> { return this.resolveMode(); }
@@ -233,6 +253,9 @@ export class Uploader {
   add(files: File[], detail?: { hints?: CaptureUploadHints | CaptureUploadHints[]; setId?: string | null }): void {
     if (this.batchClosed) {
       this.batchClosed = false;
+      // #288: 新的一批开始：上一批的预选资格作废，新入队的照片绑定新批次标识。
+      this.batchToken += 1;
+      this.preselectIds = new Set();
       this.releaseFinished(false);
       this.batchIds = this.entries.flatMap(entry => entry.photoId ? [entry.photoId] : []);
       this.saveBatch();
@@ -241,7 +264,9 @@ export class Uploader {
       let previewUrl: string | null = null;
       try { previewUrl = URL.createObjectURL(file); } catch { previewUrl = null; }
       const hints = Array.isArray(detail?.hints) ? (detail.hints[index] ?? { captureMode: 'single' as const }) : (detail?.hints ?? { captureMode: 'single' as const });
-      this.entries.push({ key: uuid(), name: file.name || '照片', state: 'queued', progress: 0, message: '等待上传', retryable: false, previewUrl, photoId: null, file, blob: null, hints, setId: detail?.setId ?? null });
+      const key = uuid();
+      this.entryBatch.set(key, this.batchToken);
+      this.entries.push({ key, name: file.name || '照片', state: 'queued', progress: 0, message: '等待上传', retryable: false, previewUrl, photoId: null, file, blob: null, hints, setId: detail?.setId ?? null });
     });
     this.emit();
     this.pump();
@@ -275,6 +300,10 @@ export class Uploader {
       entry.photoId = photoId; entry.state = 'succeeded'; entry.progress = 100; entry.message = '已上传 · AI 正在找题'; entry.blob = null; entry.file = null;
       this.attempts.delete(entry.key);
       if (!this.batchIds.includes(photoId)) { this.batchIds = [...this.batchIds, photoId]; this.saveBatch(); }
+      // #288: 只有当前未结束批次里、绑定本批标识的成功回执才带来预选资格；重复回执去重，旧批迟到回执不算。
+      if (!this.batchClosed && this.entryBatch.get(entry.key) === this.batchToken && !this.preselectIds.has(photoId)) {
+        this.preselectIds = new Set([...this.preselectIds, photoId]);
+      }
     } catch (error) {
       const failure = failureFrom(error, entry);
       try { report('upload_failed', { code: failure.kind, message: failure.message, retryable: failure.retryable, rid: failure.requestId, status: failure.status || undefined }); } catch { /* 上报失败不影响这张照片还在不在 */ }

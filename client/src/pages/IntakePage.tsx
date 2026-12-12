@@ -8,8 +8,10 @@ import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, sel
 import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
 import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
-import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, otherGroupTitle, processLabel, readVerdict, shouldPreselect, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
+import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, otherGroupTitle, processLabel, readVerdict, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
+import { migratePhotoPicks, preselectBatchPicks, stablePickKey, uniqueSourceKeys } from '../lib/intakePreselect';
+import { intakePickMemory } from '../lib/intakePickMemory';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
@@ -81,7 +83,8 @@ export function IntakePage(): ReactNode {
   const [filter, dispatchFilter] = useReducer(reduceUploadDayFilter, undefined, () => initialUploadDayFilter());
   const listParams = intakeListParams(filter);
   const { data, error, reload } = useLoad(() => api.intake(listParams), [listParams.date ?? '', listParams.page ?? '']);
-  const [picked, setPicked] = useState<Record<string, Set<string>>>({});
+  // #288: 重进录入页沿用本次应用内存里学生自己的勾选；硬刷新 / 新标签从空开始，旧题不会被自动勾回。
+  const [picked, setPicked] = useState<Record<string, Set<string>>>(() => intakePickMemory.picksSnapshot());
   const [hiddenCandidates, setHiddenCandidates] = useState<Set<string>>(() => new Set());
   const [hiddenQuestions, setHiddenQuestions] = useState<Set<string>>(() => new Set());
   const [deletePending, setDeletePending] = useState(0);
@@ -93,6 +96,8 @@ export function IntakePage(): ReactNode {
   hiddenQuestionsRef.current = hiddenQuestions;
   picksRef.current = picked;
   dataRef.current = data;
+  // #288: 把学生自己的勾选写回本次应用内存，重进时沿用；主动操作记录在 intakePickMemory 里跨挂载保留。
+  useEffect(() => { intakePickMemory.replacePicks(picked); }, [picked]);
   const inFlightCandidateIds = useRef(new Set<string>());
   const inFlightQuestionIds = useRef(new Set<string>());
   const deleteQueue = useRef(createDeleteQueue());
@@ -119,8 +124,9 @@ export function IntakePage(): ReactNode {
   const headerCollapsed = useHeaderCollapse(headerContent, headerTitle);
   const bottomRef = useRef<HTMLDivElement>(null);
   const [dockPad, setDockPad] = useState(0);
-  const touched = useRef(new Set<string>());
   const seenFocus = useRef(new Set<string>());
+  // #288: 拆分 / 合并导致无法一一对应时，提示重新选择；同一来源只提示一次。
+  const ambiguousNotified = useRef(new Set<string>());
   const scrollerRef = useRef<HTMLElement | null>(null);
   const liveScroll = useRef(0);
   const savedScroll = useRef(0);
@@ -145,8 +151,26 @@ export function IntakePage(): ReactNode {
   }, []);
   const uploading = uploads.some(entry => entry.state !== 'succeeded' && entry.state !== 'failed');
   const uploadedIds = useMemo(() => new Set(uploader.batchIds), [uploads]);
+  // #288: 展开仍用 uploader.batchIds；自动预选另用上传队列持有的「当前活动批次」资格（内存态）。
+  // 回执 / 完成 / 重试都会换这份快照的标识，配合 useUploads 的重渲染让预选效应跟着跑。
+  const preselectIds = uploader.preselectPhotoIds;
+  // 每张照片上「来源 → 唯一候选」的映射：主动勾选 / 取消按稳定来源记录，跨预览、正式与版本变更沿用。
+  const sourceKeys = useMemo(() => {
+    const map = new Map<string, Map<string, string>>();
+    for (const photo of data?.photos ?? []) map.set(photo.id, uniqueSourceKeys(photo.candidates));
+    return map;
+  }, [data]);
+  const pickKeyOf = (photoId: string, candidate: { id: string; sourceKey?: string }): string => stablePickKey(photoId, candidate, sourceKeys.get(photoId));
 
-  useEffect(() => { if (data) uploader.setMode(data.mode === 'materials' && data.draftNamespace ? { kind: 'materials', namespace: data.draftNamespace } : { kind: 'legacy' }); }, [data]);
+  const namespaceRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    uploader.setMode(data.mode === 'materials' && data.draftNamespace ? { kind: 'materials', namespace: data.draftNamespace } : { kind: 'legacy' });
+    // 换了学生 / 命名空间：本次内存里的主动选择与操作记录作废，不能带给另一个学生。
+    const namespace = data.mode === 'materials' ? data.draftNamespace : 'legacy';
+    if (namespaceRef.current !== null && namespaceRef.current !== namespace) intakePickMemory.reset();
+    namespaceRef.current = namespace;
+  }, [data]);
   // 还在找题、还在上传、或刚传完还没登记：每 3 秒取一次，只换数据不整页刷新。
   // 传完的照片会留在队列里直到点「完成」。只有全部列表或今天的第一页一定会收录它。
   const awaitingUpload = intakeWaitsForUpload(filter) && uploads.some(entry => entry.state === 'succeeded' && !!entry.photoId && !data?.photos.some(photo => photo.id === entry.photoId));
@@ -194,8 +218,9 @@ export function IntakePage(): ReactNode {
   });
   const capture = useCaptureSession();
   const selectLimit = data?.mode === 'legacy' ? INTAKE_SELECT_LIMIT.legacy : INTAKE_SELECT_LIMIT.materials;
-  const renderedPhotos = listReady ? (filter.enabled ? current : [...current, ...earlier]) : [];
-  const visibleKeys = new Set(renderedPhotos.flatMap(photo => photo.candidates.map(candidate => intakePickKey(photo.id, candidate.id))));
+  // #288: 只有展开的照片算「在当前列表」。折叠在「更早」里、或被日期筛选藏起的勾选都计入隐藏数，
+  // 底栏提示行据此说明「其中 N 题不在当前列表，仍会保留」；数量与主按钮用的是同一份提交计划。
+  const visibleKeys = new Set((listReady ? current : []).flatMap(photo => photo.candidates.map(candidate => intakePickKey(photo.id, candidate.id))));
   // 「已选 N 题」和主按钮数的是同一份未提交勾选：已提交的在卡片上已有状态，不再计入；
   // 换日期筛选后看不见的照片上的勾选仍在计划里，仍会保留并提交。
   const finishPlan = intakeFinishPlan(picked, listReady ? data?.photos ?? [] : []);
@@ -206,39 +231,27 @@ export function IntakePage(): ReactNode {
   const selectedText = selectedLine.text;
 
   // 只丢掉这份列表里已经对不上的勾选。换筛选时看不见的照片留着，避免把别的页悄悄取消。
+  // #288: 候选 id 变了（预览 → 正式、版本刷新）先把勾选按一一对应的来源迁过去；拆分 / 合并迁不动的提示重新勾选。
   useEffect(() => {
     if (!listReady || !data) return;
-    setPicked(currentPicks => {
-      const flat = Object.fromEntries(Object.entries(currentPicks).map(([id, set]) => [id, [...set]]));
-      const result = prunePhotoPicks(flat, data.photos.map(photo => ({ id: photo.id, candidateIds: photo.candidates.map(candidate => candidate.id) })), !data.filter);
-      if (!result.changed) return currentPicks;
-      return Object.fromEntries(Object.entries(result.picks).map(([id, ids]) => [id, new Set(ids)]));
-    });
+    const migrated = migratePhotoPicks(picksRef.current, data.photos);
+    for (const { photoId, key } of migrated.ambiguous) {
+      const token = `${photoId}\u0000${key}`;
+      if (ambiguousNotified.current.has(token)) continue;
+      ambiguousNotified.current.add(token);
+      notify('这道题有更新，请重新勾选。');
+    }
+    const flat = Object.fromEntries(Object.entries(migrated.picks).map(([id, set]) => [id, [...set]]));
+    const result = prunePhotoPicks(flat, data.photos.map(photo => ({ id: photo.id, candidateIds: photo.candidates.map(candidate => candidate.id) })), !data.filter);
+    if (!migrated.changed && !result.changed) return;
+    setPicked(Object.fromEntries(Object.entries(result.picks).map(([id, ids]) => [id, new Set(ids)])));
   }, [data, listReady]);
 
+  // #288: 默认建议只作用于当前未结束批次里成功回执确认的新照片；学生主动取消过的来源不再勾回。
   useEffect(() => {
     if (!listReady || !data) return;
-    setPicked(currentPicks => {
-      let changed = false;
-      const next: Record<string, Set<string>> = { ...currentPicks };
-      for (const photo of data.photos) {
-        const set = new Set(next[photo.id] ?? []);
-        let photoChanged = false;
-        for (const row of orderCandidates(photo.candidates)) {
-          if (hiddenCandidates.has(row.candidate.id)) continue;
-          if (!shouldPreselect(row.candidate, touched.current.has(intakePickKey(photo.id, row.candidate.id)))) continue;
-          if (set.has(row.candidate.id) || set.size >= selectLimit) continue;
-          set.add(row.candidate.id);
-          photoChanged = true;
-        }
-        if (photoChanged) {
-          next[photo.id] = set;
-          changed = true;
-        }
-      }
-      return changed ? next : currentPicks;
-    });
-  }, [data, hiddenCandidates, listReady, selectLimit]);
+    setPicked(currentPicks => preselectBatchPicks(currentPicks, data.photos, preselectIds, intakePickMemory.touchedKeys(), hiddenCandidates, selectLimit));
+  }, [data, hiddenCandidates, listReady, selectLimit, preselectIds]);
 
   // A reload that still lists an id shows it again, except while that id's delete is in flight.
   // Ids the server dropped stay hidden so a slow list cannot paint them back.
@@ -452,6 +465,8 @@ export function IntakePage(): ReactNode {
         // 校验什么时候结束由最新列表说了算：运行中刚校验完的照片要用「暂未收录」的文案，不能用按下按钮那一刻的旧状态。
         isTerminal: terminalLookup(() => dataRef.current?.photos),
         clearPicks: (photoId, ids) => {
+          // #288: 这张已成功提交：撤销它的预选资格。部分失败时只保留未完成部分的建议，成功的不会又被勾回。
+          uploader.revokePreselect(photoId);
           setPicked(currentPicks => {
             const gone = new Set(ids);
             return { ...currentPicks, [photoId]: new Set([...(currentPicks[photoId] ?? [])].filter(id => !gone.has(id))) };
@@ -467,7 +482,8 @@ export function IntakePage(): ReactNode {
     }
   };
   const setPick = guard((photoId: string, id: string, selected: boolean): void => {
-    touched.current.add(intakePickKey(photoId, id));
+    const candidate = dataRef.current?.photos.find(photo => photo.id === photoId)?.candidates.find(item => item.id === id);
+    intakePickMemory.touch(pickKeyOf(photoId, candidate ?? { id }));
     const prev = picked[photoId] ?? new Set<string>();
     if (selected && !prev.has(id) && prev.size >= selectLimit) {
       notify(`一次最多加入 ${selectLimit} 道，多出来的请分批加入。`);
@@ -483,8 +499,9 @@ export function IntakePage(): ReactNode {
     });
   });
   const togglePage = guard((photo: IntakePhoto): void => {
-    const displayed = orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id);
-    for (const id of displayed) touched.current.add(intakePickKey(photo.id, id));
+    const rows = orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted);
+    const displayed = rows.map(row => row.candidate.id);
+    for (const row of rows) intakePickMemory.touch(pickKeyOf(photo.id, row.candidate));
     const selected = [...(picked[photo.id] ?? [])];
     const result = selectDisplayedPage(selected, displayed, selectLimit, pagePickState(selected, displayed) === 'all' ? 'none' : 'all');
     if (result.truncated) notify(`一次最多加入 ${selectLimit} 道，多出来的请分批加入。`);
@@ -653,7 +670,7 @@ export function IntakePage(): ReactNode {
       const byPhoto = new Map<string, string[]>();
       for (const candidate of addable) {
         if (!candidate.photoId) continue;
-        touched.current.add(intakePickKey(candidate.photoId, candidate.id));
+        intakePickMemory.touch(pickKeyOf(candidate.photoId, candidate));
         byPhoto.set(candidate.photoId, [...(byPhoto.get(candidate.photoId) ?? []), candidate.id]);
       }
       setPicked(currentPicks => {

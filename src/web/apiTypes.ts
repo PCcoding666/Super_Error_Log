@@ -192,6 +192,11 @@ export interface IntakeCandidate {
   preselected?: boolean;
   /** Photo that owns the row when it is shown on a question card. */
   photoId?: string;
+  /** #288: stable source association (source photo + primary stem fragment) that survives the
+   * candidate id changing across preview → formal and revision bumps. Absent for legacy rows,
+   * whose ids are already stable. Used only to carry the student's own pick decisions; the
+   * submitted id is always the current full version id. */
+  sourceKey?: string;
 }
 
 export interface IntakeGroupThumb {
