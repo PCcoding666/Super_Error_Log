@@ -163,13 +163,15 @@ export function HomePage(): ReactNode {
     query.tag ? { key: 'tag', label: `知识点：${query.tag}`, clear: () => patch({ tag: '' }) } : null,
     query.q ? { key: 'search', label: `搜索：${query.q}`, clear: () => { setSearchOpen(false); patch({ q: '' }); } } : null,
   ].filter((chip): chip is { key: string; label: string; clear: () => void } => chip !== null);
+  // 每次渲染按列表顺序跨日期组编号，避免为每一行重新扫描整个列表。
+  let ordinal = 0;
   const renderRow = (item: NotebookItem): ReactNode => {
     // #294: 题干做主信息（两行截断），章节降为辅助行；浏览与多选共用同一份文字。
     // 题干不用 <p> 也不放 h2：iOS 模式下 ion-label 自带样式会盖掉两行截断，露出第三行的半截。
-    const row = notebookRowText(item, items.indexOf(item) + 1);
+    const row = notebookRowText(item, ++ordinal);
     const body = <IonLabel className="ion-text-wrap">
       <span className="row-excerpt">{row.primary}</span>
-      <h2 className="row-chapter">{row.chapter}</h2>
+      <span className="row-chapter">{row.chapter}</span>
     </IonLabel>;
     if (selecting) {
       return <IonItem key={item.id} className="notebook-row" button detail={false} onClick={() => toggle(item.id)} data-testid="item-card">
