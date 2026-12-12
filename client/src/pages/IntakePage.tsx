@@ -534,7 +534,7 @@ export function IntakePage(): ReactNode {
     if (result.truncated) notify(`一次最多加入 ${selectLimit} 道，多出来的请分批加入。`);
     setPicked(currentPicks => ({ ...currentPicks, [photo.id]: new Set(result.ids) }));
   });
-  const openDetail = (photo: IntakePhoto, candidate: IntakeCandidate, addable = true): void => {
+  const openDetail = guard((photo: IntakePhoto, candidate: IntakeCandidate, addable = true): void => {
     if (scrollerRef.current) liveScroll.current = scrollerRef.current.scrollTop;
     savedScroll.current = liveScroll.current;
     scrollFrozen.current = true;
@@ -559,7 +559,7 @@ export function IntakePage(): ReactNode {
           setDetailLoading(false);
         }
       })();
-  };
+  });
   const requestCloseDetail = (): void => {
     detailToken.current += 1;
     setDetailRequest(null);
@@ -617,7 +617,7 @@ export function IntakePage(): ReactNode {
         {process ? <p>{process}</p> : null}
         {candidate.submitted ? <p>{(photo?.progress?.stage === 'done' || photo?.state === 'failed') && candidate.status !== 'verified' ? '已选，暂未收录；请重试或补拍清楚的照片。' : '已选，校验通过后加入'}</p> : null}
       </div>
-      <button type="button" className="intake-detail-button" data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} onClick={() => { if (photo) openDetail(photo, candidate, addableRow); }}>查看详情</button>
+      <button type="button" className="intake-detail-button" disabled={finishing} data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} onClick={() => { if (photo) openDetail(photo, candidate, addableRow); }}>查看详情</button>
       <button type="button" className="intake-delete-button" data-testid="candidate-delete" aria-label={`删除${candidate.label}，不加入错题本`} onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId, ids: [candidate.id] }] })}>删除</button>
     </div>;
   };
@@ -660,6 +660,7 @@ export function IntakePage(): ReactNode {
             slot="end"
             type="button"
             className="intake-page-toggle"
+            disabled={finishing}
             data-testid="pick-page"
             aria-pressed={pickState === 'all' ? 'true' : pickState === 'some' ? 'mixed' : 'false'}
             aria-label={pickState === 'all' ? `取消全选第 ${shownNumber} 张` : `全选第 ${shownNumber} 张`}
@@ -748,6 +749,7 @@ export function IntakePage(): ReactNode {
             slot="end"
             type="button"
             className="intake-page-toggle"
+            disabled={finishing}
             data-testid="pick-page"
             aria-pressed={pickState === 'all' ? 'true' : pickState === 'some' ? 'mixed' : 'false'}
             aria-label={pickState === 'all' ? `取消全选${group.title}` : `全选${group.title}`}

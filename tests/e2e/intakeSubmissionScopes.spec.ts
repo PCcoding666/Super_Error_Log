@@ -59,12 +59,24 @@ test('two independent photos: local save locks Finish, stays here and leaves onl
     await expect.poll(() => calls.length).toBe(1);
     await expect(done).toHaveJSProperty('disabled', true);
     await expect(local).toHaveJSProperty('disabled', true);
+    // A detail checkbox used to animate a change during this delay, even though setPick ignored it.
+    const other = page.locator('[data-candidate-id="' + second + '"]');
+    const inspect = other.getByTestId('candidate-detail');
+    await expect(inspect).toBeDisabled();
+    await expect(page.getByTestId('pick-page').last()).toBeDisabled();
+    await inspect.dispatchEvent('click');
     await done.dispatchEvent('click');
+    await expect(page.getByTestId('candidate-detail-sheet')).not.toBeVisible();
     resume();
     await expect(page.getByTestId('intake-question')).toHaveCount(1);
     await expect(done).toHaveJSProperty('disabled', false);
     await expect(page).toHaveURL(/\/s\/new/);
     expect(calls).toEqual([[first]]);
+    await expect(inspect).toBeEnabled();
+    await inspect.click();
+    await expect(page.getByTestId('detail-select')).toBeChecked();
+    await page.getByTestId('candidate-detail-close').click();
+    await expect(page.getByTestId('candidate-detail-sheet')).not.toBeVisible();
     await expect(done).toHaveText('加入已选 1 道并完成');
     await done.click();
     await expect(page).toHaveURL(/\/s\/?$/);
