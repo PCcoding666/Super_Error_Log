@@ -15,10 +15,21 @@ set -euo pipefail
 [[ "$SEL_DEPLOY_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
 run_id="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 [[ "$run_id" =~ ^[0-9]{1,16}-[0-9]{1,4}$ ]]
+
+# 发布结论只输出固定分类（#312），供发布后核对步骤与发布机器人读取。
+# 绝不写响应正文、服务器原始状态或任意字符串；本地没有 GITHUB_OUTPUT 时静默跳过，
+# 写入失败也不改变发布本身的退出码。分类：superseded/deployed/rolled_back/failed/timeout。
+publish_state() {
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+    printf 'sel_publish_state=%s\n' "$1" >> "$GITHUB_OUTPUT" || true
+  fi
+}
+
 head_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq .object.sha)"
 if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
   echo 'Newer commit is on the integration branch; skip this superseded release.'
   echo 'Skipped: a newer integration commit will run CI and deploy.' >> "$GITHUB_STEP_SUMMARY"
+  publish_state superseded
   exit 0
 fi
 
@@ -52,10 +63,18 @@ while ((SECONDS < deploy_deadline)); do
     fi
     if [[ "$phase" == succeeded ]]; then
       printf '### Production deployed\n\nCommit: %s\n\nRelease: ci-%s\n\n[Open student app](https://study.pccoding666.com/s/)\n' "$GITHUB_SHA" "$run_id" >> "$GITHUB_STEP_SUMMARY"
+      publish_state deployed
       exit 0
     fi
     if [[ "$phase" == failed ]]; then
       printf '%s' "$status" | python3 -c 'import json,sys; s=json.load(sys.stdin); print("Deployment failed; rollback:",s.get("rollback","unknown"))'
+      # 回退成功与未回退都保留失败退出码；分类只取服务器回退字段里的固定值。
+      rollback="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("rollback","unknown"))')"
+      if [[ "$rollback" == succeeded ]]; then
+        publish_state rolled_back
+      else
+        publish_state failed
+      fi
       echo 'Deployment failed. See restricted server status; student data and secrets are not uploaded to Actions.' >> "$GITHUB_STEP_SUMMARY"
       exit 1
     fi
@@ -63,4 +82,5 @@ while ((SECONDS < deploy_deadline)); do
   sleep 10
 done
 echo "Timed out waiting. The server job is independent; check status ${run_id} before retrying."
+publish_state timeout
 exit 1

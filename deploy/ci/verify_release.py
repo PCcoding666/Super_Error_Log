@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+"""发布后证据核对（#312）：学生入口与线上版本。
+
+独立、无凭证、只读、限时的后续步骤：复用 publish.sh 的固定分类输出，对固定公网域名
+做匿名 GET 探测，区分已上线、已接替、已回退、等待核实、未上线与线上探测异常。
+
+边界（务必保持）：
+- 只访问固定 HTTPS 域名，不接受环境覆盖主机；只发 GET，绝不提交/写入/重启/回滚。
+- 不跟随重定向、不带 cookie/凭证/Authorization；严格校验证书。
+- 限制单请求时长、总时长与响应读取大小。
+- 日志与摘要只出现固定原因码和校验过的 commit/run；响应正文、任意字符串、异常消息
+  一律不进入输出。探测不可用记为「等待核实」，绝不解释为发布失败或服务宕机。
+- 发布失败/超时保留原始发布结论（工作流仍失败）；接替不误报。
+
+真实识别、登录后操作与真机体验不在本探测范围内，单列为未测。
+"""
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+# 固定公网入口（与固定发布器一致）；不允许用环境变量改成别的主机。
+PUBLIC_ORIGIN = 'https://study.pccoding666.com'
+REQUEST_TIMEOUT = 10      # 单请求秒数上限
+PROBE_DEADLINE = 90       # 整个探测的秒数上限（步骤另有 timeout-minutes 兜底）
+VERSION_GAP = 2           # 两次 /s/version 读取的间隔秒数
+MAX_BODY = 1024 * 1024    # 每个响应最多读取的字节数
+
+COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
+RUN_RE = re.compile(r'^[0-9]{1,16}-[0-9]{1,4}$')
+# 登录页引用的同源静态资源白名单：只认 /s/assets/ 或 /s/app/assets/ 下的 js/css，
+# 拒绝查询串、编码字符与穿越；数量上限与固定发布器一致（1–4 个）。
+ASSET_RE = re.compile(rb'(?:src|href)="(/s/[^"?]+\.(?:js|css))"')
+ASSET_PATH_RE = re.compile(r'^/s/(?:app/)?assets/[A-Za-z0-9][A-Za-z0-9._-]*\.(js|css)$')
+
+# 传输层失败原因码（拿不到任何 HTTP 响应）。
+TRANSPORT_CODES = frozenset({'probe_timeout', 'probe_network', 'probe_tls'})
+# 内容层异常原因码（拿到了响应但不符合合同）——这些才构成「线上探测异常」。
+CONTENT_FAIL_CODES = frozenset({
+    'login_bad', 'entry_bad', 'asset_missing', 'asset_bad', 'asset_html',
+    'notebook_leak', 'notebook_bad', 'manifest_bad', 'help_bad',
+    'guard_open', 'guard_bad', 'redirect_blocked', 'response_too_large',
+})
+# 允许出现在输出里的全部固定原因码（白名单之外的字符串一律不进日志）。
+REASON_CODES = TRANSPORT_CODES | CONTENT_FAIL_CODES | frozenset({
+    'version_match', 'version_mismatch', 'version_unstable', 'version_invalid',
+    'version_unavailable', 'probe_unavailable', 'identity_invalid', 'collector_error',
+    'publish_superseded', 'publish_deployed', 'publish_failed',
+    'publish_rolled_back', 'publish_timeout', 'publish_unknown',
+})
+
+# 固定分类 → 中文结论 / 学生影响 / 行动建议。全部是常量，绝不拼接响应内容。
+STATE_TEXT = {
+    'verified': ('已上线，核对通过',
+                 '学生可以打开登录页并使用本次发布的新版本。',
+                 '无需处理。真实识别、登录后操作与真机体验仍属未测。'),
+    'superseded': ('已接替（本次未发布）',
+                   '学生继续使用当前线上版本；本次改动由后续成功发布包含。',
+                   '无需处理。以后续运行的发布回执为准，不要为本次单独重发。'),
+    'rolled_back': ('已回退，发布失败',
+                    '新版启动检查失败，学生继续使用旧版。',
+                    '需处理。查看服务器私有 failure.log，修复后重新提交；不要自动重发或回滚数据。'),
+    'failed': ('发布失败，未上线',
+               '学生继续使用旧版（若探测确认旧版入口正常）。',
+               '需处理。按 README「失败与恢复」排查；先查询服务器状态，再决定是否重跑。'),
+    'timeout': ('等待核实（发布等待超时）',
+                '服务器任务独立运行，可能已完成；学生入口以探测证据为准。',
+                '待核实。先查询 status RUN，再决定是否 Re-run；不要连续重启或反复上传。'),
+    'unknown': ('等待核实（证据不足）',
+                '无法确认线上版本或入口；探测不可用不等于服务宕机。',
+                '待核实。交由机器人 30 分钟复查或人工打开学生入口确认。'),
+    'drift': ('线上版本与本次不符',
+              '线上正在服务的是另一版本；本次发布是否生效无法确认。',
+              '需处理。先对照最新 main 运行回执确认是否被后续成功发布接替；若不是，按线上故障处理。'),
+    'probe_failed': ('线上探测异常',
+                     '学生入口或匿名拒绝合同出现异常，可能影响登录/录入或暴露受保护接口。',
+                     '需处理。按异常项检查登录页、静态资源与匿名拒绝；不得把探测失败直接解释为服务宕机。'),
+}
+# 探测项 → 中文名（用于摘要证据列表）。
+CHECK_LABELS = {
+    'version': '线上版本 /s/version（两次）',
+    'login': '学生登录页 /s/',
+    'assets': '登录页静态资源（JS/CSS）',
+    'entry_new': '录入入口 /s/new（未登录）',
+    'entry_me': '个人入口 /s/me（未登录）',
+    'notebook': '错题本接口 /s/api/notebook（匿名）',
+    'manifest': '安装清单 /s/manifest.webmanifest',
+    'help': '帮助页 /help/',
+    'guard_health': '受保护接口 /v1/health（匿名须 401）',
+    'guard_week': '受保护接口 /v2/week（匿名须 401）',
+}
+CODE_LABELS = {
+    'ok': '通过',
+    'version_match': 'commit 与 run 均与本次一致',
+    'version_mismatch': 'commit/run 与本次不符',
+    'version_unstable': '两次读取不一致',
+    'version_invalid': '响应非法或字段缺失',
+    'version_unavailable': '请求失败',
+    'probe_timeout': '超时', 'probe_network': '网络不可达', 'probe_tls': '证书校验失败',
+    'response_too_large': '响应超出大小上限', 'redirect_blocked': '出现重定向（已拒绝跟随）',
+    'login_bad': '登录页内容异常', 'entry_bad': '入口未显示登录页',
+    'asset_missing': '资源缺失', 'asset_bad': '资源类型/内容异常', 'asset_html': '资源被登录页顶替',
+    'notebook_leak': '匿名 200 非登录页（疑似泄露）', 'notebook_bad': '匿名响应异常',
+    'manifest_bad': '安装清单异常', 'help_bad': '帮助页异常',
+    'guard_open': '匿名意外放行（须 401）', 'guard_bad': '匿名拒绝异常',
+}
+
+
+class Response:
+    """只保留判定所需的最小字段；正文仅在进程内用于校验，绝不外泄。"""
+
+    def __init__(self, status, content_type, body):
+        self.status = status
+        self.content_type = content_type or ''
+        self.body = body or b''
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """拒绝一切重定向：返回 None 让 urllib 把 3xx 当作 HTTPError 抛出，绝不跟随。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def build_opener():
+    """无凭证只读 opener：严格证书校验、无 cookie 处理器、无重定向、固定 UA。"""
+    context = ssl.create_default_context()  # 默认 check_hostname=True、CERT_REQUIRED
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=context), _NoRedirect())
+    opener.addheaders = [('User-Agent', 'sel-release-evidence/1')]
+    return opener
+
+
+def fetch(opener, path, deadline):
+    """GET 固定路径，返回 (Response, None) 或 (None, 固定原因码)。
+
+    只取状态码/内容类型/受限正文；任何异常都映射成固定原因码，异常消息不外泄。
+    """
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None, 'probe_timeout'
+    request = urllib.request.Request(PUBLIC_ORIGIN + path, method='GET')
+    try:
+        with opener.open(request, timeout=min(REQUEST_TIMEOUT, remaining)) as resp:
+            body = resp.read(MAX_BODY + 1)
+            status = resp.status
+            content_type = resp.headers.get('Content-Type', '')
+    except urllib.error.HTTPError as error:
+        # 4xx/5xx/3xx：只读状态码，不读正文（避免把错误页内容带进进程）。
+        return Response(error.code, '', b''), None
+    except urllib.error.URLError as error:
+        reason = error.reason
+        if isinstance(reason, ssl.SSLError):
+            return None, 'probe_tls'
+        if isinstance(reason, TimeoutError):
+            return None, 'probe_timeout'
+        return None, 'probe_network'
+    except ssl.SSLError:
+        return None, 'probe_tls'
+    except TimeoutError:
+        return None, 'probe_timeout'
+    except OSError:
+        return None, 'probe_network'
+    if len(body) > MAX_BODY:
+        return None, 'response_too_large'
+    return Response(status, content_type, body), None
+
+
+def is_login_html(resp):
+    """登录页合同：200 + text/html + 邀请码文案 + 登录表单。任意 200 不算通过。"""
+    if resp is None or resp.status != 200:
+        return False
+    if 'text/html' not in resp.content_type.lower():
+        return False
+    text = resp.body.decode('utf-8', 'replace')
+    return '邀请码' in text and 'action="/s/login"' in text
+
+
+def looks_html(body):
+    head = body[:512].lstrip().lower()
+    return head.startswith(b'<!doctype') or head.startswith(b'<html') or b'<html' in head
+
+
+def login_assets(body):
+    """从登录页提取白名单内的同源 JS/CSS 路径（去重、限量）；只返回校验过的路径。"""
+    paths = []
+    for raw in ASSET_RE.findall(body)[:8]:
+        path = raw.decode('ascii', 'ignore')
+        if ASSET_PATH_RE.fullmatch(path) and path not in paths:
+            paths.append(path)
+    return paths[:4]
+
+
+def asset_ok(path, resp):
+    """资源必须是真实的 JS/CSS：200、内容类型匹配、非空、且不是被登录页顶替的 HTML。"""
+    if resp is None or resp.status != 200 or not resp.body:
+        return False
+    ctype = resp.content_type.lower()
+    if path.endswith('.js'):
+        if 'javascript' not in ctype:
+            return False
+    elif 'text/css' not in ctype:
+        return False
+    return not looks_html(resp.body)
+
+
+def parse_version(resp):
+    """严格解析 /s/version：只保留校验过的 commit/run，丢弃其余一切字段。"""
+    if resp is None or resp.status != 200:
+        return None
+    try:
+        data = json.loads(resp.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    commit = data.get('commit')
+    run = data.get('run')
+    commit = commit if isinstance(commit, str) and COMMIT_RE.fullmatch(commit) else None
+    run = run if isinstance(run, str) and RUN_RE.fullmatch(run) else None
+    return {'commit': commit, 'run': run}
+
+
+def manifest_ok(resp):
+    if resp is None or resp.status != 200:
+        return False
+    if 'manifest+json' not in resp.content_type.lower() and 'json' not in resp.content_type.lower():
+        return False
+    try:
+        data = json.loads(resp.body.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    return (isinstance(data, dict) and data.get('start_url') == '/s/'
+            and isinstance(data.get('icons'), list) and len(data['icons']) > 0)
+
+
+def help_ok(resp):
+    if resp is None or resp.status != 200 or 'text/html' not in resp.content_type.lower():
+        return False
+    return '超级错题本'.encode('utf-8') in resp.body
+
+
+def _status_code(resp, err, bad_code):
+    """把一次请求映射成固定原因码：传输失败原样保留；3xx 记重定向；其余按合同判定。"""
+    if err is not None:
+        return err
+    if 300 <= resp.status < 400:
+        return 'redirect_blocked'
+    return bad_code
+
+
+def probe_surface(fetcher):
+    """学生入口与匿名拒绝合同探测。返回 (checks, 是否拿到过任何 HTTP 响应)。
+
+    checks 为有序的 (项名, 'ok'|固定原因码) 列表；绝不包含响应正文。
+    """
+    checks = []
+    # 登录页 + 其引用的真实静态资源。
+    login_resp, login_err = fetcher('/s/')
+    if login_err is not None:
+        # 传输失败：登录页与资源都不可用，记传输码，不算内容缺失。
+        checks.append(('login', login_err))
+        checks.append(('assets', login_err))
+    elif is_login_html(login_resp):
+        checks.append(('login', 'ok'))
+        paths = login_assets(login_resp.body)
+        if not paths:
+            checks.append(('assets', 'asset_missing'))
+        else:
+            asset_code = 'ok'
+            for path in paths:
+                resp, err = fetcher(path)
+                if err is not None:
+                    asset_code = err
+                    break
+                if resp.status != 200:
+                    asset_code = 'asset_missing'
+                    break
+                if not asset_ok(path, resp):
+                    asset_code = 'asset_html' if looks_html(resp.body) else 'asset_bad'
+                    break
+            checks.append(('assets', asset_code))
+    else:
+        checks.append(('login', _status_code(login_resp, None, 'login_bad')))
+        checks.append(('assets', 'asset_missing'))
+    # 录入与个人入口：未登录都应看到登录页。
+    for name, path in (('entry_new', '/s/new'), ('entry_me', '/s/me')):
+        resp, err = fetcher(path)
+        if err is None and is_login_html(resp):
+            checks.append((name, 'ok'))
+        else:
+            checks.append((name, _status_code(resp, err, 'entry_bad')))
+    # 错题本接口：真实合同是匿名 200 登录页（或 401）；任意 200（如 JSON）算疑似泄露。
+    resp, err = fetcher('/s/api/notebook')
+    if err is None and (resp.status == 401 or is_login_html(resp)):
+        checks.append(('notebook', 'ok'))
+    elif err is None and resp.status == 200:
+        checks.append(('notebook', 'notebook_leak'))
+    else:
+        checks.append(('notebook', _status_code(resp, err, 'notebook_bad')))
+    # 安装清单与帮助页。
+    resp, err = fetcher('/s/manifest.webmanifest')
+    checks.append(('manifest', 'ok' if err is None and manifest_ok(resp)
+                   else _status_code(resp, err, 'manifest_bad')))
+    resp, err = fetcher('/help/')
+    checks.append(('help', 'ok' if err is None and help_ok(resp)
+                   else _status_code(resp, err, 'help_bad')))
+    # 受保护接口：匿名必须 401；200 是意外放行。
+    for name, path in (('guard_health', '/v1/health'), ('guard_week', '/v2/week')):
+        resp, err = fetcher(path)
+        if err is None and resp.status == 401:
+            checks.append((name, 'ok'))
+        elif err is None and resp.status == 200:
+            checks.append((name, 'guard_open'))
+        else:
+            checks.append((name, _status_code(resp, err, 'guard_bad')))
+    http_seen = any(code not in TRANSPORT_CODES for _, code in checks)
+    return checks, http_seen
+
+
+def collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher,
+            sleep=time.sleep):
+    """纯判定逻辑（便于离线测试）：返回固定分类结果，不做任何 I/O 输出。
+
+    fetcher(path) -> (Response|None, 原因码|None)。sleep 可注入以免测试等待。
+    """
+    online = {'commit': None, 'run': None}
+    checks = []
+    reasons = []
+    version_verdict = 'skipped'
+
+    def finish(state):
+        if publish_outcome == 'failure':
+            code = 1
+        elif state in ('drift', 'probe_failed') or 'identity_invalid' in reasons:
+            code = 1
+        else:
+            code = 0
+        return {'state': state, 'publish': publish_state, 'outcome': publish_outcome,
+                'online': online, 'checks': checks, 'reasons': reasons,
+                'version': version_verdict, 'exit_code': code}
+
+    # 接替：不探测、不误报；后续运行会发布新提交。
+    if publish_state == 'superseded':
+        reasons.append('publish_superseded')
+        return finish('superseded')
+    # 未知/缺失分类：不探测，保留发布结论。
+    if publish_state not in ('deployed', 'failed', 'rolled_back', 'timeout'):
+        reasons.append('publish_unknown')
+        return finish('unknown')
+    if not (COMMIT_RE.fullmatch(expected_commit or '') and RUN_RE.fullmatch(expected_run or '')):
+        reasons.append('identity_invalid')
+        return finish('unknown')
+
+    # 版本核对：两次读取，区分一致/不符/漂移/非法/不可用。与 HTTP 健康分开判定。
+    resp1, err1 = fetcher('/s/version')
+    sleep(VERSION_GAP)
+    resp2, err2 = fetcher('/s/version')
+    ver1 = parse_version(resp1) if err1 is None else None
+    ver2 = parse_version(resp2) if err2 is None else None
+    if err1 is not None and err2 is not None:
+        version_verdict = 'unavailable'
+        reasons.append('version_unavailable')
+    elif ver1 is None and ver2 is None:
+        version_verdict = 'invalid'
+        reasons.append('version_invalid')
+    elif ver1 is None or ver2 is None or ver1 != ver2:
+        version_verdict = 'unstable'
+        reasons.append('version_unstable')
+        online = ver1 or ver2 or online
+    else:
+        online = ver1
+        if ver1['commit'] == expected_commit and ver1['run'] == expected_run:
+            version_verdict = 'match'
+            reasons.append('version_match')
+        else:
+            version_verdict = 'mismatch'
+            reasons.append('version_mismatch')
+    checks.append(('version', 'ok' if version_verdict == 'match' else 'version_' + version_verdict))
+
+    surface_checks, surface_http = probe_surface(fetcher)
+    checks.extend(surface_checks)
+    codes = [code for _, code in checks]
+    http_seen = (err1 is None or err2 is None) or surface_http
+
+    if publish_state in ('failed', 'rolled_back', 'timeout'):
+        # 失败/回退/超时：保留原始发布结论（工作流仍失败）；探测只作补充证据。
+        reasons.append('publish_' + publish_state)
+        reasons.extend(code for code in codes if code != 'ok')
+        return finish(publish_state)
+
+    # deployed：综合版本与入口判定最终分类。
+    reasons.extend(code for code in codes if code != 'ok' and code not in reasons)
+    if not http_seen:
+        reasons.append('probe_unavailable')
+        return finish('unknown')  # 探测整体不可用：等待核实，绝非发布失败
+    if any(code in CONTENT_FAIL_CODES for code in codes):
+        return finish('probe_failed')
+    if version_verdict == 'mismatch':
+        return finish('drift')
+    if version_verdict != 'match' or any(code in TRANSPORT_CODES for code in codes):
+        return finish('unknown')
+    return finish('verified')
+
+
+def _clean_reasons(reasons):
+    """只保留白名单内的固定原因码，去重保序；任何意外字符串都被丢弃。"""
+    seen = []
+    for code in reasons:
+        if code in REASON_CODES and code not in seen:
+            seen.append(code)
+    return seen
+
+
+def render(result, expected_commit, expected_run):
+    """生成机器可读单行状态 + 中文结论（日志）+ 中文摘要（Markdown）。
+
+    只使用固定常量与校验过的 commit/run；绝不拼接响应正文或任意字符串。
+    """
+    state = result['state']
+    reasons = _clean_reasons(result['reasons'])
+    online = result['online']
+    # 只输出校验过的版本标识；任何意外字符串（含环境注入）都降级为 none。
+    commit = expected_commit if COMMIT_RE.fullmatch(expected_commit or '') else 'none'
+    run = expected_run if RUN_RE.fullmatch(expected_run or '') else 'none'
+    online_commit = online['commit'] if COMMIT_RE.fullmatch(online['commit'] or '') else 'none'
+    online_run = online['run'] if RUN_RE.fullmatch(online['run'] or '') else 'none'
+    publish = result['publish'] if result['publish'] in (
+        'superseded', 'deployed', 'rolled_back', 'failed', 'timeout') else 'unknown'
+    line = ('SEL_RELEASE_EVIDENCE v1 state=%s publish=%s commit=%s run=%s '
+            'online_commit=%s online_run=%s reasons=%s'
+            % (state, publish, commit, run,
+               online_commit, online_run, ','.join(reasons) or 'none'))
+    title, impact, action = STATE_TEXT[state]
+    log_lines = [line,
+                 '结论：%s' % title,
+                 '学生影响：%s' % impact,
+                 '行动建议：%s' % action]
+    summary = ['### 发布后核对：学生入口与线上版本', '',
+               '- 结论：**%s**' % title,
+               '- 本次发布：commit `%s`，run `%s`' % (commit, run),
+               '- 线上版本：commit `%s`，run `%s`' % (online_commit, online_run),
+               '- 学生影响：%s' % impact,
+               '- 行动建议：%s' % action, '', '| 探测项 | 结果 |', '| --- | --- |']
+    for name, code in result['checks']:
+        label = CHECK_LABELS.get(name, name)
+        summary.append('| %s | %s（%s） |' % (label, CODE_LABELS.get(code, code), code))
+    if not result['checks']:
+        summary.append('| （未探测） | %s |' % ('接替跳过' if state == 'superseded' else '证据不足'))
+    summary.extend(['', '原因码：`%s`' % ('`, `'.join(reasons) or 'none'), '',
+                    '未测：真实识别、登录后操作、真机体验。探测不可用不代表服务宕机；'
+                    '本步骤不重新提交归档、不访问数据、不迁移、不重启、不回滚。'])
+    return line, '\n'.join(log_lines), '\n'.join(summary) + '\n'
+
+
+def main():
+    publish_state = os.environ.get('SEL_PUBLISH_STATE', '')
+    publish_outcome = os.environ.get('SEL_PUBLISH_OUTCOME', '')
+    expected_commit = os.environ.get('GITHUB_SHA', '')
+    expected_run = '%s-%s' % (os.environ.get('GITHUB_RUN_ID', ''),
+                              os.environ.get('GITHUB_RUN_ATTEMPT', ''))
+    try:
+        opener = build_opener()
+        deadline = time.monotonic() + PROBE_DEADLINE
+
+        def fetcher(path):
+            return fetch(opener, path, deadline)
+
+        result = collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher)
+    except Exception:
+        # 任何意外都记为等待核实，异常消息绝不进入日志。
+        result = {'state': 'unknown', 'publish': publish_state or 'unknown',
+                  'outcome': publish_outcome, 'online': {'commit': None, 'run': None},
+                  'checks': [], 'reasons': ['collector_error'], 'version': 'skipped',
+                  'exit_code': 1 if publish_outcome == 'failure' else 0}
+    line, log_text, summary = render(result, expected_commit, expected_run)
+    print(log_text)
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary_path:
+        try:
+            with open(summary_path, 'a', encoding='utf-8') as handle:
+                handle.write(summary)
+        except OSError:
+            pass
+    output_path = os.environ.get('GITHUB_OUTPUT')
+    if output_path:
+        try:
+            with open(output_path, 'a', encoding='utf-8') as handle:
+                handle.write('sel_release_state=%s\n' % result['state'])
+        except OSError:
+            pass
+    sys.exit(result['exit_code'])
+
+
+if __name__ == '__main__':
+    main()
