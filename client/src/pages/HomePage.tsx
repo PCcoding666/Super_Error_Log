@@ -15,6 +15,7 @@ import { presentActionSheet } from '../lib/sheets';
 import { useRemovalTarget } from '../lib/useRemovalTarget';
 import { restoreRemoved } from '../lib/detailRemoval';
 import { useLoad, useLocalPreference } from '../lib/hooks';
+import { notebookRowText } from '../lib/notebookRow';
 
 function dateLabel(day: string | null, groupKey: string): string {
   if (groupKey === 'today') return '今天';
@@ -163,16 +164,18 @@ export function HomePage(): ReactNode {
     query.q ? { key: 'search', label: `搜索：${query.q}`, clear: () => { setSearchOpen(false); patch({ q: '' }); } } : null,
   ].filter((chip): chip is { key: string; label: string; clear: () => void } => chip !== null);
   const renderRow = (item: NotebookItem): ReactNode => {
-    // 摘要不用 <p>：iOS 模式下 ion-label 自带的 p 样式会盖掉两行截断，露出第三行的半截。
+    // #294: 题干做主信息（两行截断），章节降为辅助行；浏览与多选共用同一份文字。
+    // 题干不用 <p> 也不放 h2：iOS 模式下 ion-label 自带样式会盖掉两行截断，露出第三行的半截。
+    const row = notebookRowText(item, items.indexOf(item) + 1);
     const body = <IonLabel className="ion-text-wrap">
-      <h2>{item.chapter}</h2>
-      <span className="row-excerpt">{item.excerpt || '题目文字暂不可用，可查看原图。'}</span>
+      <span className="row-excerpt">{row.primary}</span>
+      <h2 className="row-chapter">{row.chapter}</h2>
     </IonLabel>;
     if (selecting) {
       return <IonItem key={item.id} className="notebook-row" button detail={false} onClick={() => toggle(item.id)} data-testid="item-card">
         {/* 圆圈经 ionChange 切换一次（点按、空格、读屏都走它）；同一手势的 click 还会冒到行上再切一次，
             两下抵消等于没选。在圆圈上挡住冒泡，正文仍走行点击，一次手势只切换一次。 */}
-        <IonCheckbox slot="start" checked={selected.has(item.id)} aria-label={`选择 ${item.chapter}`} onIonChange={() => toggle(item.id)} onClick={event => event.stopPropagation()} />
+        <IonCheckbox slot="start" checked={selected.has(item.id)} aria-label={row.selectLabel} onIonChange={() => toggle(item.id)} onClick={event => event.stopPropagation()} />
         {body}
       </IonItem>;
     }
