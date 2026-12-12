@@ -227,14 +227,13 @@ def public_get(url, timeout):
 def _domain_identity(urlopen, pinned_reader=None):
     """Only a failed opening may select the fixed origin, never the body phase."""
     try:
-        with _ORIGIN.wall_limit(10, TimeoutError):
-            with _ORIGIN.open_version(urlopen, PUBLIC_VERSION_URL, 10) as response:
-                if getattr(response, 'status', 200) != 200:
-                    raise PreflightError('version-unavailable')
-                value = _ORIGIN.decode(response.read(MAX_VERSION_BYTES + 1))
-                if value is None or not _ORIGIN.complete(response):
-                    raise PreflightError('version-unavailable')
-                return value, 'public-domain'
+        with _ORIGIN.open_version(urlopen, PUBLIC_VERSION_URL, 10) as response:
+            if getattr(response, 'status', 200) != 200:
+                raise PreflightError('version-unavailable')
+            value = _ORIGIN.decode(response.read(MAX_VERSION_BYTES + 1))
+            if value is None or not _ORIGIN.complete(response):
+                raise PreflightError('version-unavailable')
+            return value, 'public-domain'
     except Exception as error:
         if pinned_reader is None or not _ORIGIN.transport_failure(error):
             if isinstance(error, urllib.error.HTTPError):

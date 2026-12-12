@@ -16,6 +16,7 @@ import tempfile
 import unittest
 import urllib.error
 import urllib.response
+from contextlib import contextmanager
 from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -110,6 +111,15 @@ def read_pinned_packet(packet):
             return origin.read_pinned_version()
 
 
+@contextmanager
+def alarm_during_exit(_seconds, timeout):
+    """Force exactly the instant after response close but before timer disarm."""
+    try:
+        yield
+    finally:
+        raise timeout()
+
+
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -141,6 +151,22 @@ class Preflight(unittest.TestCase):
                     self.assertIsNone(report['baseline'])
                     self.assertEqual(report['status'], 'unknown')
                     self.assertNotEqual(result['origin']['status'], 'verified')
+
+    def test_preflight_timer_exit_cannot_select_a_different_baseline(self):
+        cases = [(domain_body(), 'unchanged'), (http_error(), 'unknown'),
+                 (ssl.SSLCertVerificationError(), 'unknown')]
+        for item, status in cases:
+            with self.subTest(status=status, input=type(item).__name__):
+                reader = Reader(OTHER)
+                with patch.object(legacy.preflight._ORIGIN, 'wall_limit', alarm_during_exit):
+                    report = self.report(Probe(item, item), reader)
+                self.assertEqual(reader.calls, 0)
+                self.assertEqual(report['status'], status)
+                if status == 'unchanged':
+                    self.assertEqual(report['baselineSource'], 'public-domain')
+                    self.assertEqual(report['baseline']['commit'], COMMIT)
+                else:
+                    self.assertIsNone(report['baseline'])
 
     def assert_unknown_without_pinned(self, *items):
         reader = Reader()
@@ -375,6 +401,26 @@ class PublicTransport(unittest.TestCase):
         self.assertIn('学生入口仍待核实', before)
         self.assertIn(COMMIT, after)
         self.assertIn(RUN, after)
+
+    def test_release_timer_exit_preserves_the_first_http_result(self):
+        ev = release.ev
+        for status in (200, 503):
+            with self.subTest(status=status):
+                reply = Body(domain_body())
+                reply.headers = Message()
+                opener = Mock()
+                opener.open.side_effect = [reply if status == 200 else http_error(status)]
+                with patch.object(ev._ORIGIN, 'wall_limit', alarm_during_exit), \
+                        patch.object(ev, 'wall_limit', alarm_during_exit):
+                    result = ev.fetch(opener, '/s/version', time.monotonic() + 3)
+                reader = Reader(OTHER)
+                collect_evidence({'/s/version': result}, reader)
+                self.assertEqual(reader.calls, 0)
+                response, reason = result
+                self.assertIsNone(reason)
+                self.assertEqual(response.status, status)
+                if status == 200:
+                    self.assertEqual(ev.parse_version(response), IDENTITY)
 
     def test_valid_complete_http_body_keeps_the_domain_authoritative(self):
         body = domain_body()

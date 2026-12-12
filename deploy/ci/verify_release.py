@@ -14,6 +14,7 @@
 
 真实识别、登录后操作与真机体验不在本探测范围内，单列为未测。
 """
+from contextlib import nullcontext
 import http.client
 import importlib.util
 import json
@@ -181,7 +182,7 @@ def fetch(opener, path, deadline):
     version = path == '/s/version'
     budget = min(REQUEST_TIMEOUT, remaining)
     try:
-        with wall_limit(budget, RequestDeadline), (
+        with (nullcontext() if version else wall_limit(budget, RequestDeadline)), (
                 _ORIGIN.open_version(opener.open, request, budget) if version
                 else opener.open(request, timeout=budget)) as resp:
             body = resp.read(MAX_BODY + 1)

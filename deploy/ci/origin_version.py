@@ -122,15 +122,42 @@ class IncompleteResponse(http.client.HTTPException):
 _http_started = ContextVar('version_http_started', default=False)
 
 
+class _VersionDeadline(TimeoutError):
+    """Single request budget, distinct from the enclosing probe deadline."""
+
+
+@contextmanager
+def _version_limit(timeout):
+    # A SIGALRM at disarm must not change a completed response, HTTP status
+    # or certificate error into a pre-response transport failure.
+    finished = False
+    failure = None
+    try:
+        with wall_limit(timeout, _VersionDeadline):
+            try:
+                yield
+            except Exception as error:
+                failure = error
+                raise
+            finished = True
+    except _VersionDeadline as deadline:
+        if failure is not None and failure is not deadline:
+            raise failure from None
+        if not finished:
+            raise
+
+
 @contextmanager
 def open_version(opener, target, timeout):
     """Guard header parsing, handoff from urllib, body and context exit together."""
     token = _http_started.set(False)
     try:
-        response = opener(target, timeout=timeout)
-        _http_started.set(True)
-        with response as opened:
-            yield opened
+        # Keep the first-byte latch until the single-request clock is off.
+        with _version_limit(timeout):
+            response = opener(target, timeout=timeout)
+            _http_started.set(True)
+            with response as opened:
+                yield opened
     except urllib.error.HTTPError:
         raise  # Keep the real status for the consumer.
     except OSError as error:
