@@ -12,7 +12,7 @@ import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, or
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { migratePhotoPicks, preselectBatchPicks, stablePickKey, uniqueSourceKeys } from '../lib/intakePreselect';
 import { intakePickMemory } from '../lib/intakePickMemory';
-import { rowVisual } from '../lib/intakeRow';
+import { listedCandidate, rowVisual } from '../lib/intakeRow';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
 import { useCaptureSession } from '../lib/captureSession';
@@ -524,7 +524,7 @@ export function IntakePage(): ReactNode {
     if (!outcome.finished) await reload();
   });
   const setPick = guard((photoId: string, id: string, selected: boolean): void => {
-    const candidate = dataRef.current?.photos.find(photo => photo.id === photoId)?.candidates.find(item => item.id === id);
+    const candidate = listedCandidate(dataRef.current, photoId, id);
     intakePickMemory.touch(pickKeyOf(photoId, candidate ?? { id }));
     const prev = picked[photoId] ?? new Set<string>();
     if (selected && !prev.has(id) && prev.size >= selectLimit) {
@@ -549,13 +549,13 @@ export function IntakePage(): ReactNode {
     if (result.truncated) notify(`一次最多加入 ${selectLimit} 道，多出来的请分批加入。`);
     setPicked(currentPicks => ({ ...currentPicks, [photo.id]: new Set(result.ids) }));
   });
-  const openDetail = guard((photo: IntakePhoto, candidate: IntakeCandidate, addable: boolean = true): void => {
+  const openDetail = guard((photoId: string, candidate: IntakeCandidate, addable: boolean, source: string | null): void => {
     if (scrollerRef.current) liveScroll.current = scrollerRef.current.scrollTop;
     savedScroll.current = liveScroll.current;
     scrollFrozen.current = true;
     const token = ++detailToken.current;
     const mode = data?.mode === 'legacy' ? 'legacy' : 'materials';
-    setDetailRequest({ photoId: photo.id, candidateId: candidate.id, label: candidate.label, mode, crop: candidate.crop, source: photo.full, addable });
+    setDetailRequest({ photoId, candidateId: candidate.id, label: candidate.label, mode, crop: candidate.crop, source, addable });
     setDetailBody(null);
     setDetailError(null);
     if (mode === 'legacy') { setDetailLoading(false); return; }
@@ -581,15 +581,14 @@ export function IntakePage(): ReactNode {
     setDetailRequest(null);
     setDetailLoading(false);
   };
+  const detailCandidate = detailRequest ? listedCandidate(data, detailRequest.photoId, detailRequest.candidateId) : undefined;
+  const detailSubmitted = detailCandidate?.submitted === true;
   // An already-open sheet must never apply the old version's toggle to a different row.
   useEffect(() => {
-    if (!detailRequest || !listReady || !data) return;
-    const current = data.photos.find(photo => photo.id === detailRequest.photoId);
-    if (current?.candidates.some(candidate => candidate.id === detailRequest.candidateId)) return;
-    if (data.groups?.some(group => group.candidates.some(candidate => candidate.id === detailRequest.candidateId))) return;
+    if (!detailRequest || !listReady || !data || detailCandidate) return;
     requestCloseDetail();
     notify('题目已更新，请重新打开查看。');
-  }, [data, detailRequest, listReady]);
+  }, [data, detailRequest, detailCandidate, listReady]);
   const closeDetail = (): void => {
     requestCloseDetail();
     const top = savedScroll.current;
@@ -602,7 +601,7 @@ export function IntakePage(): ReactNode {
   // 加载中、加载失败或行已不在列表时禁止删除；关闭始终可用。确认后回列表，仍走原队列的乐观隐藏与失败恢复。
   const detailDeleteReady = !!detailRequest && !detailLoading && !detailError
     && (detailRequest.mode === 'legacy' || !!detailBody)
-    && !!data?.photos.some(photo => photo.id === detailRequest.photoId && photo.candidates.some(candidate => candidate.id === detailRequest.candidateId));
+    && !!detailCandidate;
   const deleteDetailCandidate = guard((): void => {
     if (!detailRequest || !detailDeleteReady) return;
     const { photoId, candidateId } = detailRequest;
@@ -643,7 +642,7 @@ export function IntakePage(): ReactNode {
           <span className="intake-number" data-testid="intake-number">{candidate.label}</span>
           {row.focus ? <span className="intake-tag intake-tag-wrong" data-testid="intake-tag-wrong">错题</span> : null}
           {row.verdict === 'right' ? <span className="intake-tag intake-tag-right" data-testid="intake-tag-right">判为对</span> : null}
-          <button type="button" className="intake-detail-button" data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} onClick={() => { if (photo) openDetail(photo, candidate, addableRow); }}>查看详情</button>
+          <button type="button" className="intake-detail-button" data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} disabled={finishing || !photoId} onClick={() => openDetail(photoId, candidate, addableRow, photo?.full ?? null)}>查看详情</button>
         </div>
         {excerpt ? <p className="intake-candidate-excerpt" data-testid="intake-excerpt">{excerpt}</p> : null}
         {process ? <p className="intake-candidate-note">{process}</p> : null}
@@ -897,9 +896,9 @@ export function IntakePage(): ReactNode {
         detail={detailBody}
         previewCrop={detailRequest?.mode === 'materials' ? detailRequest.crop : null}
         legacy={detailRequest?.mode === 'legacy' ? { crop: detailRequest.crop, source: detailRequest.source } : null}
-        selected={detailRequest ? (picked[detailRequest.photoId]?.has(detailRequest.candidateId) || photos.some(p => p.id === detailRequest.photoId && p.candidates.some(c => c.id === detailRequest.candidateId && c.submitted))) : false}
+        selected={detailSubmitted || !!(detailRequest && picked[detailRequest.photoId]?.has(detailRequest.candidateId))}
         terminal={!!detailRequest && photos.some(p => p.id === detailRequest.photoId && (p.progress?.stage === 'done' || p.state === 'failed'))}
-        submitted={!!detailRequest && photos.some(p => p.id === detailRequest.photoId && p.candidates.some(c => c.id === detailRequest.candidateId && c.submitted))}
+        submitted={detailSubmitted}
         addable={detailRequest?.addable !== false}
         onToggleSelected={selected => { if (detailRequest) setPick(detailRequest.photoId, detailRequest.candidateId, selected); }}
         onDelete={deleteDetailCandidate}

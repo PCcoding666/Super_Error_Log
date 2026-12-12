@@ -2,6 +2,7 @@
  * A grouped card that spans photos dismisses every selected row, one request per photo. */
 import sharp from 'sharp';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import type { IntakeResponse } from '../../src/web/apiTypes.js';
 import { materialGateway } from '../helpers/materialGateway.js';
 
 test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
@@ -476,7 +477,7 @@ test('filtered page 1 can inspect and dismiss a grouped stem on page 2 without d
 
     const filtered = page.waitForResponse(response => /\/s\/api\/intake\?.*date=/.test(response.url()));
     await page.getByTestId('day-filter-toggle').click();
-    const first = await (await filtered).json() as import('../../src/web/apiTypes.js').IntakeResponse;
+    const first = await (await filtered).json() as IntakeResponse;
     expect(first.photos).toHaveLength(8);
     expect(first.photos.some(photo => photo.id === stem.photoId)).toBe(false);
     const grouped = first.groups?.flatMap(group => group.candidates).find(candidate => candidate.excerpt.includes('PAGED-DROP'));
@@ -500,8 +501,12 @@ test('filtered page 1 can inspect and dismiss a grouped stem on page 2 without d
     await expect(drop).toHaveCount(0);
     await expect.poll(() => posts).toEqual([{ path: '/s/api/intake/photos/' + stem.photoId + '/dismiss-candidates', ids: [grouped!.id] }]);
     await expect(page.getByTestId('intake-delete-progress')).toHaveCount(0);
+    const next = page.waitForResponse(response => /\/s\/api\/intake\?.*page=1\b/.test(response.url()));
     await page.getByTestId('day-filter-next').click();
-    await expect(page.getByTestId('day-filter-prev')).not.toHaveAttribute('aria-disabled', 'true');
+    const second = await (await next).json() as IntakeResponse;
+    expect(second.photos.map(photo => photo.id)).toEqual([stem.photoId]);
+    expect(second.groups?.flatMap(group => group.candidates.map(row => row.excerpt))).toEqual(['PAGED-KEEP 求角 B。']);
+    await expect(page.getByTestId('day-filter-prev')).toBeVisible();
     await expect(card.getByTestId('pick-candidate')).toHaveCount(1);
     await expect(card).toContainText('PAGED-KEEP');
     await expect(drop).toHaveCount(0);
