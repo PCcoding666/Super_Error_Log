@@ -3,20 +3,39 @@ import { expect, test as base, type Page } from '@playwright/test';
 import sharp from 'sharp';
 import { materialGateway } from '../helpers/materialGateway.js';
 
-const test = base.extend<{ detail: string }>({
-  detail: async ({ page }, use) => {
-    const gateway = await materialGateway({ pages: [{ parts: [
-      { role: 'question', number: '1', text: '已入本：计算 12 + 5。' },
-      { role: 'question', number: '2', text: '待加入：计算 24 + 6。' },
-    ] }] });
+const test = base.extend<{ detail: string; multi: boolean }>({
+  multi: [false, { option: true }],
+  detail: async ({ page, multi }, use) => {
+    const first = { role: 'question', number: '1', text: '已入本：计算 12 + 5。' } as const;
+    const second = { role: 'question', number: '2', text: '待加入：计算 24 + 6。' } as const;
+    const gateway = await materialGateway({ pages: multi ? [
+      { parts: [{ ...first, subpart: '(1)' }] },
+      { parts: [{ ...second, number: '1', subpart: '(2)' }] },
+    ] : [{ parts: [first, second] }] });
     try {
       await page.goto(gateway.base + '/s/');
       await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
       await page.getByRole('button', { name: '进入我的错题本' }).tap();
       await page.getByRole('button', { name: '初中', exact: true }).tap();
       await expect(page.getByTestId('empty-notebook')).toBeVisible();
-      const buffer = await sharp({ create: { width: 240, height: 320, channels: 3, background: '#efe9dd' } }).jpeg().toBuffer();
-      await page.locator('#home-capture-input').setInputFiles({ name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer });
+      const jpeg = async (background: string) => ({
+        name: 'synthetic.jpg', mimeType: 'image/jpeg',
+        buffer: await sharp({ create: { width: 240, height: 320, channels: 3, background } }).jpeg().toBuffer(),
+      });
+      if (multi) {
+        await page.locator('[data-testid="capture-mode-control"]:visible').last().tap();
+        await page.getByTestId('capture-mode-multi').tap();
+        await page.locator('#capture-start-input').setInputFiles(await jpeg('#efe9dd'));
+        await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
+        await page.locator('#camera-input').setInputFiles(await jpeg('#cadaef'));
+        await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
+        await page.getByTestId('capture-page').nth(0).getByRole('button', { name: '试卷', exact: true }).tap();
+        await page.getByTestId('capture-page').nth(1).getByRole('button', { name: '答题卡', exact: true }).tap();
+        await page.getByTestId('capture-set-done').tap();
+        await expect(page.getByTestId('intake-question-card')).toHaveCount(1, { timeout: 30_000 });
+      } else {
+        await page.locator('#home-capture-input').setInputFiles(await jpeg('#efe9dd'));
+      }
       const rows = page.getByTestId('pick-candidate');
       await expect(rows).toHaveCount(2, { timeout: 30_000 });
       await rows.filter({ hasText: '12 + 5' }).getByTestId('pick-checkbox').tap();
@@ -120,4 +139,37 @@ test('详情移除返回 HTTP 200 但未移出该题时，显示原因并留在�
   await expect(page).toHaveURL(detail);
   await expect(undo(page)).toHaveCount(0);
   await expect(page.getByTestId('discard')).toBeEnabled();
+});
+
+test.describe('同卷多页', () => {
+  test.use({ multi: true });
+
+  test('移除尚未返回就手动后退，成功后留在录入页并能撤销一次', async ({ page, detail }) => {
+    let release!: () => void;
+    const pendingDiscard = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/s/api/items/discard', async route => {
+      await pendingDiscard;
+      await route.continue();
+    }, { times: 1 });
+    const filed = page.getByTestId('intake-question').filter({ hasText: '12 + 5' });
+    const response = page.waitForResponse('**/s/api/items/discard');
+    try {
+      await Promise.all([page.waitForRequest('**/s/api/items/discard'), remove(page, 'bottom')]);
+      await expect(page.locator('ion-action-sheet:not(.overlay-hidden)')).toHaveCount(0);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/s\/new$/);
+      await expect(page.getByTestId('question-text')).toBeHidden();
+      await expect(filed).toBeVisible();
+      await expect(pending(page)).toBeChecked();
+    } finally { release(); }
+    expect((await (await response).json()).removed).toEqual([new URL(detail).pathname.split('/').pop()]);
+    await expect(undo(page)).toBeVisible();
+    await expect(page).toHaveURL(/\/s\/new$/);
+    await expect(filed).toHaveCount(0);
+    await expect(pending(page)).toBeChecked();
+    await undo(page).tap();
+    await expect(filed).toBeVisible();
+    await expect(pending(page)).toBeChecked();
+    await expect(undo(page)).toHaveCount(0);
+  });
 });
