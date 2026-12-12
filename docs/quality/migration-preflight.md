@@ -10,7 +10,7 @@ Issue #313。让保护触发的原因尽早可见：同一处历史迁移影响�
 ## CI 中的位置与权限
 
 1. PR 构建后，`server` 用本地合并结果和第一父提交比较源文件范围。检出两层历史，关闭凭证留存。PR 的脚本只收集两处产物指纹、范围和身份，生成 `fingerprints.json`，不向 PR 代码注入 `GH_TOKEN`。上传以这次 CI run 和 attempt 命名的小型清单，保留三天。
-2. 该 CI 成功后，默认分支的 [Migration advisory](../../.github/workflows/migration-advisory.yml) 在独立 runner 上运行。仅检出默认分支的比对脚本，不检出 PR，不运行依赖安装、不复用构建缓存。按事件中的 run、attempt、PR head 核对候选身份，按 GitHub 元数据校验 ZIP 大小和 SHA-256。只在内存里读一个名称固定、解压后不超过 64 KiB 的 JSON 文件。路径、摘要、键集合与类型都要通过检查，重复键或身份不符时报告未知。PR 提交的指纹和范围仍属外部输入，可靠性受 PR 构建本身限制。可参考 [GitHub 的工作流安全指南](https://docs.github.com/en/actions/reference/security/secure-use)。
+2. 该 CI 成功后，默认分支的 [Migration advisory](../../.github/workflows/migration-advisory.yml) 在独立 runner 上运行。仅检出默认分支的三个可信文件（比对脚本 `scripts/ci-migration-preflight.py`、共享固定源站读取器 `deploy/ci/origin_version.py`、仓库固定的公开 IP 证书 `iOS/StudentApp/Resources/cloud-ip-cert.pem`），不检出 PR，不运行依赖安装、不复用构建缓存。按事件中的 run、attempt、PR head 核对候选身份，按 GitHub 元数据校验 ZIP 大小和 SHA-256。只在内存里读一个名称固定、解压后不超过 64 KiB 的 JSON 文件。路径、摘要、键集合与类型都要通过检查，重复键或身份不符时报告未知。PR 提交的指纹和范围仍属外部输入，可靠性受 PR 构建本身限制。可参考 [GitHub 的工作流安全指南](https://docs.github.com/en/actions/reference/security/secure-use)。
 3. 合并后，`main` push 在服务器构建后直接复算。生产发布不依赖 PR 清单或预检结论。默认分支首次安装该流程前的 PR 没有独立比对结果，重跑未生成当次清单也会得到未知。
 4. 仅在独立比对步骤和已合入主干的 push 比对步骤使用临时只读令牌，权限为 `contents: read` 与 `actions: read`。只执行固定的 `gh api` 和 `gh run download` 读取，不传给站点。服务器发布密钥仍限定在 `deploy`。预检限定四分钟，失败或超时不修改发布条件。缺失回执按未知处理。
 5. 比对步骤在 `GITHUB_STEP_SUMMARY` 写摘要，在日志中以 `SEL_MIGRATION_PREFLIGHT ` 开头输出单行 JSON，含受保护文件与集合摘要。只输出固定失败码。查 PR 看独立流程的 CI 编号与 head，查主干看 `server` 的 `Migration preflight (advisory)` 步骤。
@@ -34,6 +34,31 @@ Issue #313。让保护触发的原因尽早可见：同一处历史迁移影响�
 手工版无对应包）、`archive-unsafe`（不安全或畸形归档）、`manifest-mismatch`（包内清单
 不符或缺必需文件）、`dist-missing`、`internal-error`。重跑导致产物缺失、push 父提交
 不可确定等，都按未知处理。
+
+### 域名不可达时的固定源站旁证（#319）
+
+正常学生域名仍是首选。只有**域名传输失败、拿不到任何可信 HTTP 响应**（DNS/超时/握手
+中断/EOF）时，才允许用共享读取器 `deploy/ci/origin_version.py` 额外只读核对同一个服务的
+固定入口 `GET /s/version`，作为「服务端是否切到这个包」的旁证：
+
+- 目标主机、端口、路径全部固定，不接受环境或调用方传入的 URL/证书参数；只信任仓库里
+  早已固定的公开证书 `iOS/StudentApp/Resources/cloud-ip-cert.pem`，先核对其 DER 的 SHA-256
+  等于已复核摘要，再以它（且仅以它）为唯一信任根建立 TLS（`CERT_REQUIRED` + 主机名校验，
+  按 IP 连接不发 SNI，靠 IP SAN 校验）。握手后、发 GET 前逐字节核对叶子证书 DER 并校验
+  IP SAN。不走代理、不跟随重定向、只读 `/s/version`、不发凭证，限量且总时长受限（慢响应
+  也受限）。两个脚本都用绝对 `__file__` 路径 + importlib 加载该模块，不注入 `sys.path`，
+  并在隔离的 `python3 -I` 下运行。
+- **证书校验失败、HTTP 错误响应、非法正文、字段缺失或观测冲突都不触发兜底**，一律未知。
+- 首次采样选定来源后，归档前后两次读取**必须用同一来源**且身份一致；绝不因第二次读取
+  失败而切换来源。两次一致后再核对 GitHub 主干 push、工作流、attempt、归档与包内身份。
+- 兜底成功时报告含稳定字段 `baselineSource: "pinned-origin"`，并把公开域名不可达单列为
+  `domainVersion: "unavailable"`；摘要写明源站版本已核对、**学生域名可访问性仍待核实**。
+  域名健康时 `baselineSource` 为 `public-domain`。状态词汇与 `reviewKey` 不变：同一线上
+  身份 + 同一受保护产物差异，无论来源都得到同一个 `reviewKey`。
+- 不允许从最近一次 CI 成功推测线上基准。PR 作业不拿生产密钥，独立可信预检不执行 PR
+  内容；PR 导出路径永远拿不到固定源站读取器，也不获得任何额外访问。
+
+固定源站旁证只回答源站版本，绝不回答「学生能否通过正常域名访问」；后者仍以域名探测为准。
 
 ## 结论分类与处理路由
 
@@ -92,3 +117,8 @@ python3 -m unittest discover -s tests/deploy -p 'test_*.py'
 `check_migrations` 的口径一致性、工作流权限与非阻断约束。
 `test_registry_rehearsal.py`：合成替身全量核对 + 破坏捕获；本地有 tsc 与完整 git 历史时
 另用 #277 前后真实构建产物复演（浅克隆 CI 自动跳过）。全部合成数据，不触网、不读令牌。
+`test_origin_version.py`（#319）：固定证书摘要与仅信任固定证书、叶子 DER/IP SAN 校验、
+固定目标/路径、无代理/重定向、限量与慢响应总时长、各类失败原因码；预检仅在域名传输失败
+才兜底、证书/HTTP/正文异常不兜底、前后同一来源、`baselineSource` 与域名失败单列、
+`reviewKey` 不变、PR 导出路径不获得读取器；发布跟进独立 `origin` 字段不擦掉原判；以及
+工作流稀疏检出仅可信文件与隔离调用的安全约束。全部假连接/合成数据，不触网。

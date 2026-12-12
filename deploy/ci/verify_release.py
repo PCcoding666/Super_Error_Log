@@ -14,9 +14,11 @@
 
 真实识别、登录后操作与真机体验不在本探测范围内，单列为未测。
 """
+import importlib.util
 import json
 import os
 from contextlib import contextmanager
+from pathlib import Path
 import re
 import signal
 import ssl
@@ -24,6 +26,29 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+
+def _load_shared_origin():
+    """用绝对 __file__ 路径加载共享固定源站读取器；不注入 sys.path、不改环境。
+
+    加载失败时返回 None，发布跟进退回「仅域名」口径，绝不触网兜底。
+    """
+    try:
+        path = Path(__file__).resolve().parent / 'origin_version.py'
+        spec = importlib.util.spec_from_file_location('sel_origin_version', str(path))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    except Exception:
+        return None
+
+
+_ORIGIN = _load_shared_origin()
+
+
+def _origin_reader():
+    """真实固定源站读取器；模块不可用时返回 None（不补充源站证据）。"""
+    return _ORIGIN.read_pinned_version if _ORIGIN is not None else None
 
 # 固定公网入口（与固定发布器一致）；不允许用环境变量改成别的主机。
 PUBLIC_ORIGIN = 'https://study.pccoding666.com'
@@ -273,6 +298,45 @@ def parse_version(resp):
     return {'commit': commit, 'run': run} if commit and run else None
 
 
+# 固定源站证据的稳定状态：两次一致才算 verified；其余都不构成「学生已可用」。
+ORIGIN_STATUSES = frozenset({'verified', 'unstable', 'invalid', 'unavailable'})
+
+
+def _origin_identity(value):
+    """防御性校验固定源站读取器返回的身份形状；非法返回 None。"""
+    if not isinstance(value, dict):
+        return None
+    commit, run = value.get('commit'), value.get('run')
+    if isinstance(commit, str) and COMMIT_RE.fullmatch(commit) and isinstance(run, str) and RUN_RE.fullmatch(run):
+        return {'commit': commit, 'run': run}
+    return None
+
+
+def collect_origin(origin_reader, sleep=time.sleep):
+    """两次固定源站只读核对，返回稳定状态的源站证据（绝不声称学生域名已可用）。
+
+    仅在域名版本传输失败后作为补充证据调用；任何失败都收敛为固定状态，不外泄异常。
+    两次读取一致才给 verified 并附校验过的 commit/run；总时长受读取器自身预算与外层
+    墙钟闹钟双重约束。
+    """
+    try:
+        first = _origin_identity(origin_reader())
+    except Exception:
+        return {'status': 'unavailable'}
+    if first is None:
+        return {'status': 'invalid'}
+    sleep(VERSION_GAP)
+    try:
+        second = _origin_identity(origin_reader())
+    except Exception:
+        return {'status': 'unavailable'}
+    if second is None:
+        return {'status': 'invalid'}
+    if first != second:
+        return {'status': 'unstable'}
+    return {'status': 'verified', 'commit': first['commit'], 'run': first['run']}
+
+
 def manifest_ok(resp, display):
     if resp is None or resp.status != 200:
         return False
@@ -378,7 +442,7 @@ def validated_publish(state, outcome):
 def _new_progress():
     """一次核对的可恢复局部状态（绝不使用全局可变状态）。每完成一项即时写入。"""
     return {'online': {'commit': None, 'run': None}, 'checks': [], 'reasons': [],
-            'version': 'skipped', 'version_http': False, 'identity_invalid': False}
+            'version': 'skipped', 'version_http': False, 'identity_invalid': False, 'origin': None}
 
 
 def _classify(progress, publish_state, publish_outcome, interrupt_code=None):
@@ -408,7 +472,7 @@ def _classify(progress, publish_state, publish_outcome, interrupt_code=None):
             code = 0
         return {'state': state, 'publish': published, 'outcome': publish_outcome,
                 'online': online, 'checks': checks, 'reasons': reasons,
-                'version': version_verdict, 'exit_code': code}
+                'version': version_verdict, 'exit_code': code, 'origin': progress.get('origin')}
 
     if identity_invalid:
         return finish('unknown')
@@ -435,11 +499,13 @@ def _classify(progress, publish_state, publish_outcome, interrupt_code=None):
 
 
 def collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher,
-            sleep=time.sleep, progress=None):
+            sleep=time.sleep, progress=None, origin_reader=None):
     """纯判定逻辑（便于离线测试）：返回固定分类结果，不做任何 I/O 输出。
 
     fetcher(path) -> (Response|None, 原因码|None)。sleep 可注入以免测试等待。
     progress 为可选的可恢复局部状态：每完成一项即时写入，供上层在采集异常时恢复证据。
+    origin_reader 为可选的固定源站读取器：仅当域名版本两次都传输失败（网络/超时）时，
+    才补充独立的源站证据；绝不改变状态、退出码与已知观测，也不声称学生域名已可用。
     """
     if progress is None:
         progress = _new_progress()
@@ -494,6 +560,11 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
                                else 'version_' + version_verdict))
 
     probe_surface(fetcher, progress['checks'])
+    # 域名版本两次都因网络/超时拿不到响应时，补充独立固定源站证据（证书失败不触发）。
+    # 这只是「服务端是否切到这个包」的旁证；学生域名可访问性仍单列待核实，状态不变。
+    if origin_reader is not None and err1 in ('probe_network', 'probe_timeout') \
+            and err2 in ('probe_network', 'probe_timeout'):
+        progress['origin'] = collect_origin(origin_reader, sleep)
     return _classify(progress, publish_state, publish_outcome)
 
 
@@ -539,9 +610,22 @@ def render(result, expected_commit, expected_run):
     surface_codes = [checks.get(name) for name in CHECK_LABELS if name != 'version']
     surface = ('bad' if any(code in CONTENT_FAIL_CODES for code in surface_codes) else
                'ok' if all(code == 'ok' for code in surface_codes) else 'unknown')
+    # 源站旁证单独成字段：只保留固定状态与校验过的 commit/run，绝不混入域名结论。
+    origin = result.get('origin')
+    origin_payload = None
+    if isinstance(origin, dict) and origin.get('status') in ORIGIN_STATUSES:
+        origin_payload = {'status': origin['status']}
+        if origin['status'] == 'verified':
+            oc, orun = origin.get('commit'), origin.get('run')
+            if isinstance(oc, str) and COMMIT_RE.fullmatch(oc) and isinstance(orun, str) and RUN_RE.fullmatch(orun):
+                origin_payload['commit'], origin_payload['run'] = oc, orun
+            else:
+                origin_payload = {'status': 'invalid'}
     payload = dict(schema=1, state=state, publish=publish, rollback=rollback,
                    commit=commit, run=run, online_commit=online_commit, online_run=online_run,
                    checks=checks, surface=surface, reasons=reasons)
+    if origin_payload is not None:
+        payload['origin'] = origin_payload
     line = 'SEL_RELEASE_EVIDENCE ' + json.dumps(payload, separators=(',', ':'), sort_keys=True)
     title, impact, action = STATE_TEXT[state]
     if surface == 'bad' and state not in ('rollback_failed', 'probe_failed'):
@@ -551,6 +635,12 @@ def render(result, expected_commit, expected_run):
                  '结论：%s' % title,
                  '学生影响：%s' % impact,
                  '行动建议：%s' % action]
+    if origin_payload is not None:
+        if origin_payload['status'] == 'verified':
+            log_lines.append('源站旁证：固定入口两次一致 commit `%s`，run `%s`；学生正常域名仍待核实，不代表已可用。'
+                             % (origin_payload['commit'], origin_payload['run']))
+        else:
+            log_lines.append('源站旁证：固定入口本次未取得一致版本（%s）；学生域名仍待核实。' % origin_payload['status'])
     summary = ['### 发布后核对：学生入口与线上版本', '',
                '- 结论：**%s**' % title,
                '- 本次发布：commit `%s`，run `%s`' % (commit, run),
@@ -562,6 +652,17 @@ def render(result, expected_commit, expected_run):
         summary.append('| %s | %s（%s） |' % (label, CODE_LABELS.get(code, code), code))
     if not checks:
         summary.append('| （未探测） | %s |' % '证据不足')
+    if origin_payload is not None:
+        summary.extend(['', '<details><summary>源站版本旁证（固定入口只读核对，技术依据）</summary>', ''])
+        if origin_payload['status'] == 'verified':
+            summary.append('- 固定源站入口两次读取一致：commit `%s`，run `%s`。'
+                           % (origin_payload['commit'], origin_payload['run']))
+            summary.append('- 仅证明源站服务返回该版本（服务端是否切到这个包）。学生正常域名本次不可达，'
+                           '可访问性仍单列待核实；源站一致不代表学生已可用，也不据此重复要求人工发布。')
+        else:
+            summary.append('- 固定源站入口本次未能给出一致版本（状态：`%s`）。学生域名可访问性仍待核实。'
+                           % origin_payload['status'])
+        summary.extend(['', '</details>'])
     summary.extend(['', '原因码：`%s`' % ('`, `'.join(reasons) or 'none'), '',
                     '未测：真实识别、登录后操作、真机体验。探测不可用不代表服务宕机；'
                     '本步骤不重新提交归档、不访问数据、不迁移、不重启、不回滚。'])
@@ -585,7 +686,7 @@ def main():
                 return fetch(opener, path, deadline)
 
             result = collect(publish_state, publish_outcome, expected_commit, expected_run,
-                             fetcher, progress=progress)
+                             fetcher, progress=progress, origin_reader=_origin_reader())
     except Exception as error:
         # 公网采集异常不能掩盖回退失败等已知结论，也不凭成功退出码声称线上已验证。
         # 用同一套判定优先级恢复已完成的 checks 与校验过的版本身份；只输出固定原因码。
