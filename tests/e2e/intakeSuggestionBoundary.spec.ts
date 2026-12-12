@@ -67,7 +67,7 @@ for (const recoverHistory of [false, true]) {
         await expect(old).not.toBeChecked();
         await old.click();
         expected.push(await row(page, 'FIRST').getAttribute('data-candidate-id'));
-        await expect(done).toContainText('加入 2 道');
+        await expect(done).toContainText('加入已选 2 道');
         await expect.soft(page.getByTestId('intake-selected')).not.toContainText('不在当前列表');
         await history.locator('summary').click();
         await expect(history).toHaveJSProperty('open', false);
@@ -83,7 +83,7 @@ for (const recoverHistory of [false, true]) {
       }
       // Keep going on a count mismatch to expose the actual request and database result.
       const count = expected.length;
-      expect.soft(await done.innerText()).toContain('加入 ' + count + ' 道');
+      expect.soft(await done.innerText()).toContain('加入已选 ' + count + ' 道');
       await done.click();
       await expect(page).toHaveURL(/\/s\/?$/);
       expect.soft(submitted.sort()).toEqual(expected.sort());
@@ -150,7 +150,7 @@ test('an upload acknowledged after its batch ended is ineligible for suggestions
     release();
     await expect(checkbox(page, 'ACTIVE')).toBeChecked({ timeout: 30_000 });
     await expect(checkbox(page, 'LATE')).not.toBeChecked();
-    await expect(done).toContainText('加入 1 道');
+    await expect(done).toContainText('加入已选 1 道');
   } finally {
     release();
     await g.close();

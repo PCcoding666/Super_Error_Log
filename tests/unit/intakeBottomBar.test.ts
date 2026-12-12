@@ -4,7 +4,7 @@ import { selectionCountText } from '../../src/web/intakeSelection.js';
 
 describe('intake bottom bar selected line (#128)', () => {
   it('hides the redundant count line when every pick is on screen', () => {
-    // The main button already says 「加入 N 道并完成」, so a plain count earns no row.
+    // The main button already says 「加入已选 N 道并完成」, so a plain count earns no row.
     expect(intakeSelectedLine(0, 0)).toEqual({ visible: false, text: '已选 0 题' });
     expect(intakeSelectedLine(1, 0)).toEqual({ visible: false, text: '已选 1 题' });
     expect(intakeSelectedLine(3, 0)).toEqual({ visible: false, text: '已选 3 题' });

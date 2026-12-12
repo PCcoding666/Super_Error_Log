@@ -244,6 +244,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
   flex: none; margin: 0; border: 0; background: transparent; color: var(--ion-color-danger);
   font: inherit; font-size: 14px; font-weight: 600; min-width: 44px; min-height: 44px; padding: 0 6px; border-radius: 8px;
 }
+.intake-page-toggle:disabled, .intake-detail-button:disabled { opacity: .45; cursor: default; }
 .intake-page-toggle:focus-visible, .intake-detail-button:focus-visible, .intake-delete-button:focus-visible, .intake-candidate ion-checkbox:focus-visible {
   outline: 3px solid var(--ion-color-primary); outline-offset: 2px;
 }
@@ -251,6 +252,10 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
   padding: 4px 8px 8px; background: var(--ion-item-background);
 }
+/* #293: the in-card submit is low-emphasis text (fill=clear, no solid bottom); the bottom bar keeps
+   the only solid CTA. 14px keeps 「仅加入本页 12 道」 beside 删除所选 on one row at 320px; the explicit
+   min-height keeps the ≥44px hit area (Ionic's 3.1em at 14px would be only 43.4px). */
+.intake-actions .intake-local-submit { min-height: 44px; margin: 0; font-size: 14px; --padding-start: 8px; --padding-end: 8px; }
 .intake-candidates { background: var(--ion-item-background); }
 .intake-thumbs { display: flex; gap: 4px; }
 .intake-thumbs img { width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: #e5e5ea; }
@@ -321,8 +326,13 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-bottom { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-direction: column; gap: 6px; padding: 8px 16px calc(8px + env(safe-area-inset-bottom)); background: var(--ion-background-color); border-top: 1px solid var(--sel-line); }
 .intake-bar { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
 /* Override Ionic's large-button min-height (3.1em) so the CTA really is 44px; narrower padding keeps
-   「加入 12 道并完成」 on one line at 320px. */
+   「加入已选 12 道并完成」 on one line at 320px. */
 .intake-bar > ion-button { flex: 1 1 160px; height: 44px; min-height: 44px; margin: 0; --border-radius: 999px; --padding-start: 14px; --padding-end: 14px; font-size: 17px; white-space: nowrap; }
+/* #293: 两位数的文字需与真实拍摄入口同排，窄屏先省掉重复的对勾。 */
+@media (max-width: 359px) {
+  .intake-bar > .intake-done { --padding-start: 8px; --padding-end: 8px; font-size: 16px; }
+  .intake-done > ion-icon { display: none; }
+}
 /* The inline capture entry: a 44×44 icon button over the same real combined file input (#111). */
 .intake-capture-button { flex: none; width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 12px; background: var(--ion-item-background); color: var(--ion-color-primary); box-shadow: inset 0 0 0 1px var(--sel-line); }
 .intake-capture-button ion-icon { font-size: 22px; }

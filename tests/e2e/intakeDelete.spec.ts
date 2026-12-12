@@ -53,7 +53,7 @@ test('select-all still only adds, candidates delete without filing, filed questi
     // #216: the two crosses no longer file themselves — they are offered, preselected. File them
     // explicitly so the filed-question delete/swipe flows below still have their rows.
     await expect(photo.getByTestId('pick-candidate')).toHaveCount(4, { timeout: 20_000 });
-    await expect(photo.getByTestId('pick-submit')).toHaveText('加入 2 道');
+    await expect(photo.getByTestId('pick-submit')).toHaveText('仅加入本页 2 道');
     await photo.getByTestId('pick-submit').click();
     await expect(photo.getByTestId('intake-question')).toHaveCount(2, { timeout: 20_000 });
     posts.length = 0;
@@ -63,12 +63,12 @@ test('select-all still only adds, candidates delete without filing, filed questi
 
     await photo.getByTestId('pick-page').click();
     await expect(photo.getByTestId('pick-page')).toHaveText('取消全选');
-    await expect(photo.getByTestId('pick-submit')).toHaveText('加入 2 道');
+    await expect(photo.getByTestId('pick-submit')).toHaveText('仅加入本页 2 道');
     await expect(photo.getByTestId('candidate-delete-selected')).toHaveText('删除所选');
     for (const box of await photo.getByTestId('pick-checkbox').all()) await expect(box).toBeChecked();
     expect(posts).toEqual([]);
     await photo.getByTestId('pick-page').click();
-    await expect(photo.getByTestId('pick-submit')).toHaveText('加入');
+    await expect(photo.getByTestId('pick-submit')).toHaveText('仅加入本页');
     await expect(photo.getByTestId('pick-submit')).toHaveAttribute('aria-disabled', 'true');
     expect(posts).toEqual([]);
 
@@ -92,7 +92,7 @@ test('select-all still only adds, candidates delete without filing, filed questi
 
     const keep = (await g.snapshot()).material_question!.find(question => question.number === '1')!;
     await photo.getByTestId('pick-page').click();
-    await expect(photo.getByTestId('pick-submit')).toHaveText('加入 1 道');
+    await expect(photo.getByTestId('pick-submit')).toHaveText('仅加入本页 1 道');
     await photo.getByTestId('pick-submit').click();
     await expect.poll(() => posts.filter(entry => entry.path.endsWith('/select')).length).toBe(1);
     expect(posts.find(entry => entry.path.endsWith('/select'))!.body).toContain(String(keep.id));
@@ -153,7 +153,7 @@ test('selected candidates can be deleted together, and cancelling the confirm sh
     await expect(photo.getByTestId('pick-candidate')).toHaveCount(2, { timeout: 20_000 });
     await photo.getByTestId('pick-page').click();
     await expect(photo.getByTestId('pick-page')).toHaveText('取消全选');
-    await expect(photo.getByTestId('pick-submit')).toHaveText('加入 2 道');
+    await expect(photo.getByTestId('pick-submit')).toHaveText('仅加入本页 2 道');
     expect(posts).toEqual([]);
     await photo.getByTestId('candidate-delete-selected').click();
     await expect(openSheet(page)).toContainText('不会加入错题本');
@@ -235,7 +235,7 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
 
     await card.getByTestId('pick-page').click();
     await expect(card.getByTestId('pick-page')).toHaveText('取消全选');
-    await expect(card.getByTestId('pick-submit')).toHaveText('加入 3 道');
+    await expect(card.getByTestId('pick-submit')).toHaveText('仅加入本组 3 道');
     expect(posts).toEqual([]);
     await card.getByTestId('candidate-delete-selected').click();
     await expect(openSheet(page)).toContainText('去掉这 3 道还没加入的题');
@@ -267,7 +267,7 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
     expect(posts.some(entry => entry.path.endsWith('/select'))).toBe(false);
 
     // Select-all from the cancel step is still on. Another click would clear the two rows that remain.
-    await expect(card.getByTestId('pick-submit')).toHaveText('加入 2 道');
+    await expect(card.getByTestId('pick-submit')).toHaveText('仅加入本组 2 道');
     await card.getByTestId('candidate-delete-selected').click();
     await expect(openSheet(page)).toContainText('去掉这 2 道还没加入的题');
     // Hold the first bulk write so the UI check runs before either photo can be updated.

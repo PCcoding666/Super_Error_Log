@@ -73,7 +73,7 @@ test('wrong/right/undecided split into two groups; unchecking wrong and checking
     await wrong.getByTestId('pick-checkbox').click();
     await right.getByTestId('pick-checkbox').click();
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 1 题');
-    await expect(page.getByTestId('intake-done')).toHaveText('加入 1 道并完成');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入已选 1 道并完成');
     await page.getByTestId('intake-done').click();
 
     // The notebook contains exactly the right question — the wrong one stayed out.
@@ -139,7 +139,7 @@ test('a grouped card spanning two photos shows the same two groups and files onl
     // Uncheck wrong, check right, file exactly one through the card button.
     await wrong.getByTestId('pick-checkbox').click();
     await right.getByTestId('pick-checkbox').click();
-    await expect(card.getByTestId('pick-submit')).toHaveText('加入 1 道');
+    await expect(card.getByTestId('pick-submit')).toHaveText('仅加入本组 1 道');
     await card.getByTestId('pick-submit').click();
     await expect(card.getByTestId('intake-question')).toHaveCount(1, { timeout: 20_000 });
     await expect(card.getByTestId('intake-question')).toContainText('CARD-RIGHT');

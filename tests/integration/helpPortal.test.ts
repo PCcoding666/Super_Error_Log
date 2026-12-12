@@ -102,7 +102,8 @@ describe('产品说明页文案', () => {
     expect(html).not.toContain('查看或换邀请码');
     expect(html).not.toContain('在「设置 → 我的邀请码」可以查看、复制，或重新生成');
     expect(html).not.toContain('会自动收进来');
-    expect(html).toContain('加入 N 道并完成');
+    expect(html).toContain('加入已选 N 道并完成');
+    expect(html).toContain('仅加入本页 N 道');
     expect(html).toContain('生成讲解视频');
     expect(html).toContain('播放讲解视频');
     expect(html).toContain('/help/img/item-explainer.webp');

@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  finishIntake, intakeFinishPlan, lockedWhileFinishing, photoIsTerminal, terminalLookup,
+  createSubmitGate, finishIntake, intakeFinishPlan, lockedWhileFinishing, photoIsTerminal, terminalLookup,
   type IntakeSelectResult,
 } from '../../client/src/lib/intakeFinish.js';
 
@@ -188,5 +188,59 @@ describe('terminal lookup from the latest data (point 2)', () => {
     gate.resolve({ pending: 1, skipped: 0 });
     expect(await outcome).toEqual({ finished: true });
     expect(home).toEqual(['已保存 1 道选择，校验通过后会加入错题本。']);
+  });
+});
+
+/**
+ * Issue #293: the in-card 加入 and the bottom 完成 share one synchronous gate, so a second press
+ * while either is in flight cannot fire a duplicate request. The gate must release on failure too.
+ */
+describe('shared submit gate (#293)', () => {
+  it('a second press in the same tick is a no-op, not a duplicate request', async () => {
+    const gate = createSubmitGate();
+    const started: string[] = [];
+    const hold = pending<string>();
+    const first = gate.run(async () => { started.push('local:photo-a'); return hold.promise; });
+    const second = gate.run(async () => { started.push('finish:all'); return 'finished'; });
+    await settleMicrotasks();
+    expect(started).toEqual(['local:photo-a']);
+    expect(await second).toBeUndefined();
+    hold.resolve('saved-a');
+    expect(await first).toBe('saved-a');
+  });
+
+  it('the bottom finish cannot start while a local submit is in flight, and runs once it ends', async () => {
+    const gate = createSubmitGate();
+    const started: string[] = [];
+    const hold = pending<string>();
+    const local = gate.run(async () => { started.push('local:photo-b'); return hold.promise; });
+    await settleMicrotasks();
+    expect(await gate.run(async () => { started.push('finish:all'); return 'finished'; })).toBeUndefined();
+    expect(started).toEqual(['local:photo-b']);
+    hold.resolve('saved-b');
+    expect(await local).toBe('saved-b');
+    expect(await gate.run(async () => { started.push('finish:all'); return 'finished'; })).toBe('finished');
+    expect(started).toEqual(['local:photo-b', 'finish:all']);
+  });
+
+  it('a local submit cannot start while the bottom finish is in flight', async () => {
+    const gate = createSubmitGate();
+    const started: string[] = [];
+    const hold = pending<string>();
+    const finish = gate.run(async () => { started.push('finish:all'); return hold.promise; });
+    await settleMicrotasks();
+    expect(await gate.run(async () => { started.push('local:photo-c'); return 'saved-c'; })).toBeUndefined();
+    expect(started).toEqual(['finish:all']);
+    hold.resolve('home');
+    expect(await finish).toBe('home');
+    expect(await gate.run(async () => { started.push('local:photo-c'); return 'saved-c'; })).toBe('saved-c');
+  });
+
+  it('a failed submit releases the gate for the next attempt', async () => {
+    const gate = createSubmitGate();
+    const started: string[] = [];
+    await expect(gate.run(async () => { started.push('local:photo-d'); throw new Error('这张照片暂时加不进去，请稍后再试。'); })).rejects.toThrow('这张照片暂时加不进去，请稍后再试。');
+    expect(await gate.run(async () => { started.push('finish:all'); return 'finished'; })).toBe('finished');
+    expect(started).toEqual(['local:photo-d', 'finish:all']);
   });
 });
