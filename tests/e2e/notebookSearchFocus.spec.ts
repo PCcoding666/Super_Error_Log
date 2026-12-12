@@ -148,10 +148,13 @@ test('长列表 30 题下滚 930px：列表与网格首次点即获焦、取消 
     await expect(page.getByTestId('item-card')).toHaveCount(30);
     await expect(page).not.toHaveURL(/q=/);
 
-    // ---- 重复点：已打开时再点只聚焦、保留词，且不叠第二条搜索历史 ----
+    // ---- 取消后立刻重开。上一轮延迟清空和失焦不得干扰下一轮输入。----
     await page.getByTestId('corner-search').tap();
     await expectSearchInViewport(page);
     await searchInput(page).fill('二次');
+    await page.waitForTimeout(110); // 跨过 Ionic 取消时的 64 ms 异步回调。
+    await expect(searchInput(page)).toBeFocused();
+    await expect(searchInput(page)).toHaveValue('二次');
     await expect(page.getByTestId('item-card')).toHaveCount(30);
     await page.getByTestId('corner-search').tap();
     await expect(searchInput(page)).toBeFocused();

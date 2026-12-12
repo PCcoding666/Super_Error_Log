@@ -43,6 +43,9 @@ export function HomePage(): ReactNode {
   const [searchOpen, setSearchOpen] = useState(!!query.q);
   // #300: 搜索会话守卫。退出搜索后，仍在防抖窗口里的旧 ionInput（以及取消按钮自身的清空回调）一律丢弃，
   // 不让旧词在取消 / 返回之后回填到地址栏。打开时置真，退出时置假。
+  // Ionic 取消会延时清空并 blur 自己的 input。退回时换一份预挂载输入，
+  // 防止紧接着的第二次搜索被上次的回调清掉文字和焦点。
+  const [searchSession, setSearchSession] = useState(0);
   const searchActive = useRef(!!query.q);
   const searchbarEl = useRef<HTMLIonSearchbarElement | null>(null);
   const searchInputEl = useRef<HTMLInputElement | null>(null);
@@ -180,6 +183,7 @@ export function HomePage(): ReactNode {
   const exitSearch = (): void => {
     if (!searchOpen && !query.q) return;
     searchActive.current = false;
+    setSearchSession(value => value + 1);
     setSearchOpen(false);
     if (searchMarked) navigate(-1);
     else patch({ q: '' });
@@ -202,6 +206,7 @@ export function HomePage(): ReactNode {
     const was = prevMarked.current;
     prevMarked.current = searchMarked;
     if (searchMarked === was) return;
+    if (!searchMarked && searchActive.current) setSearchSession(value => value + 1);
     searchActive.current = searchMarked;
     setSearchOpen(searchMarked);
   }, [searchMarked]);
@@ -311,8 +316,8 @@ export function HomePage(): ReactNode {
           <IonButton fill="clear" type="button" aria-label="设置" data-testid="settings-link" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} slot="icon-only" /></IonButton>
         </div>
         {/* #300: 等高搜索条替换吸顶胶囊，框和取消都在可见视口。无托盘时预挂载隐藏且不可聚焦，点击手势里同步显示并聚焦。 */}
-        {mountSearchbar ? <IonSearchbar ref={setSearchbar} value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
-          onIonInput={event => { if (searchActive.current) patch({ q: String(event.detail.value ?? '') }); }} onIonCancel={exitSearch}
+        {mountSearchbar ? <IonSearchbar key={searchSession} ref={setSearchbar} value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
+          onIonInput={event => { if (searchActive.current && event.target === searchbarEl.current) patch({ q: String(event.detail.value ?? '') }); }} onIonCancel={exitSearch}
           className={`home-search${searchVisible ? '' : ' search-premount'}`} /> : null}
       </div> : null}
       <IonPopover isOpen={menuEvent !== null} event={menuEvent ?? undefined} onDidDismiss={() => setMenuEvent(null)} dismissOnSelect side="bottom" alignment="end" className="filter-popover">
