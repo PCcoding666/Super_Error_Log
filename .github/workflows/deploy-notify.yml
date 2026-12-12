@@ -1,7 +1,7 @@
 name: Notify deploy
-# main 上由 push 触发的 CI 结束后（含重跑某个任务）通知 Grok Bot 跟进发布与生产健康（指令见 docs/agents/grok-bot-prompt.md）。
-# 不 checkout，不跑第三方 action，不执行仓库内容；只读查一次提交对应的 PR 编号。
-# URL 与 Authorization 头只来自 secrets，不入库、不打印。不改变 CI / 发布行为。
+# 只跟进本仓 main push。独立通知工作流不会占用发布锁，但每个送达的批次会多占一个 runner 约 30 分钟。
+# 首报后只复用公开的同一份 payload。接收端按 sha、run、attempt、完成时间更新原记录，不重发部署。
+# 关闭复查只需移除等待与第二个 POST，恢复 job 超时为 3 分钟。详见 deploy/ci/README.md。
 on:
   workflow_run:
     workflows: [CI]
@@ -14,12 +14,20 @@ jobs:
   notify:
     name: notify grok bot
     # 只认本仓库 main 上的 push：来自 PR 或 fork 的 CI 运行即使分支名叫 main 也不通知。
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository
+    if: >-
+      github.repository == 'PCcoding666/Super_Error_Log' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml'
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    # 3（首报）+ 31（sleep 1800 加余量）+ 3（延迟核验）= 37。
+    timeout-minutes: 37
     steps:
       - name: POST deploy result to webhook
+        id: first
         shell: bash
+        timeout-minutes: 3
         env:
           WEBHOOK_URL: ${{ secrets.GROKBOT_ISSUE_WEBHOOK_URL }}
           WEBHOOK_AUTH: ${{ secrets.GROKBOT_ISSUE_WEBHOOK_AUTH }}
@@ -29,26 +37,27 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           set -euo pipefail
           if [ -z "${WEBHOOK_URL}" ] || [ -z "${WEBHOOK_AUTH}" ]; then
             echo "::warning::GROKBOT_ISSUE_WEBHOOK_URL or GROKBOT_ISSUE_WEBHOOK_AUTH is empty; skipping deploy notification"
             exit 0
           fi
-          if ! [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${RUN_ID}" =~ ^[0-9]+$ ]] || ! [[ "${RUN_ATTEMPT}" =~ ^[0-9]+$ ]]; then
-            echo "::error::Refusing to notify: unexpected sha, run id or attempt"
+          if [[ "${REPO}" != "PCcoding666/Super_Error_Log" ]] || ! [[ "${SHA}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${RUN_ID}" =~ ^[1-9][0-9]{0,14}$ ]] || ! [[ "${RUN_ATTEMPT}" =~ ^[1-9][0-9]{0,3}$ ]]; then
+            echo "::error::Refusing to notify: unexpected repo, sha, run id or attempt"
             exit 1
           fi
           case "${CONCLUSION}" in
             success|failure|cancelled|timed_out|action_required|neutral|skipped|stale|startup_failure) ;;
             *) echo "::error::Refusing to notify: unexpected conclusion"; exit 1 ;;
           esac
-          # The merged PR for this commit, if any; a lookup failure only drops the number.
-          pr_number="$(gh api "repos/${REPO}/commits/${SHA}/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null || true)"
-          if ! [[ "${pr_number}" =~ ^[0-9]+$ ]]; then
+          # 查询失败时丢弃部分输出，仍能核验提交。
+          pr_number="$(gh api "repos/${REPO}/commits/${SHA}/pulls" --jq '[.[] | select(.merged_at != null)][0].number // empty' 2>/dev/null)" || pr_number=""
+          if ! [[ "${pr_number}" =~ ^[1-9][0-9]{0,9}$ ]]; then
             pr_number=""
           fi
+          # run_url 用经校验的本仓 repo/run_id 拼固定 GitHub URL，不取事件里的 html_url，防止伪造。
+          run_url="https://github.com/${REPO}/actions/runs/${RUN_ID}"
           payload="$(jq -nc \
             --arg repo "${REPO}" \
             --arg sha "${SHA}" \
@@ -56,16 +65,84 @@ jobs:
             --argjson run_attempt "${RUN_ATTEMPT}" \
             --arg conclusion "${CONCLUSION}" \
             --arg pr "${pr_number}" \
-            --arg run_url "${RUN_URL}" \
+            --arg run_url "${run_url}" \
             '{event: "deploy", repo: $repo, sha: $sha, run_id: $run_id, run_attempt: $run_attempt, conclusion: $conclusion,
               pr_number: (if $pr == "" then null else ($pr | tonumber) end), run_url: $run_url}')"
+          # 单行换行注入防御：所有输入已按白名单校验，这里再拒绝任何 CR/LF，保证写入 GITHUB_OUTPUT 的只有一行。
+          if [[ "${payload}" == *$'\n'* || "${payload}" == *$'\r'* ]]; then
+            echo "::error::Refusing to notify: payload is not single-line"
+            exit 1
+          fi
           echo "Posting deploy notification."
-          curl --fail-with-body --max-time 20 --retry 2 \
-            --silent --show-error \
+          # 不跟随重定向（curl 默认即不跟随）；3xx 时 curl 也返回 0，所以必须显式校验 2xx。
+          # stderr 丢弃，避免错误文本带出 webhook URL；响应体只落临时文件，从不打印。
+          http_code="$(curl -q --globoff --proto '=https' --fail --max-time 20 --retry 2 \
+            --silent \
             --request POST \
             --header "Authorization: ${WEBHOOK_AUTH}" \
             --header "Content-Type: application/json" \
             --data "${payload}" \
-            --output /tmp/grokbot-deploy-webhook-body \
-            "${WEBHOOK_URL}"
+            --output /dev/null \
+            --write-out '%{http_code}' \
+            "${WEBHOOK_URL}" 2>/dev/null)" || {
+              echo "::error::Deploy notification POST failed; no delayed re-verification"
+              exit 1
+            }
+          if ! [[ "${http_code}" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::Deploy notification not accepted (non-2xx); no delayed re-verification"
+            exit 1
+          fi
+          # 首报明确成功后，才把这份不含敏感值的已验证公开 payload 传给本 job 后续步骤。
+          printf 'payload=%s\n' "${payload}" >> "${GITHUB_OUTPUT}"
           echo "Deploy notification delivered."
+      - name: Wait 30 minutes before delayed re-verification
+        # 仅首报成功（有 payload 输出）且 conclusion 属于 success/failure/timed_out 才等待；本步骤无任何秘密 env、无 GH_TOKEN。
+        if: >-
+          steps.first.outputs.payload != '' &&
+          (github.event.workflow_run.conclusion == 'success' ||
+           github.event.workflow_run.conclusion == 'failure' ||
+           github.event.workflow_run.conclusion == 'timed_out')
+        shell: bash
+        timeout-minutes: 31
+        run: sleep 1800
+      - name: POST delayed re-verification to webhook
+        # 一次性后续核验：只收原 webhook URL/AUTH 与同一份已验证 payload，原样再 POST 一次；不查 API、不重发部署。
+        if: >-
+          steps.first.outputs.payload != '' &&
+          (github.event.workflow_run.conclusion == 'success' ||
+           github.event.workflow_run.conclusion == 'failure' ||
+           github.event.workflow_run.conclusion == 'timed_out')
+        shell: bash
+        timeout-minutes: 3
+        env:
+          WEBHOOK_URL: ${{ secrets.GROKBOT_ISSUE_WEBHOOK_URL }}
+          WEBHOOK_AUTH: ${{ secrets.GROKBOT_ISSUE_WEBHOOK_AUTH }}
+          PAYLOAD: ${{ steps.first.outputs.payload }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_URL}" ] || [ -z "${WEBHOOK_AUTH}" ] || [ -z "${PAYLOAD}" ]; then
+            echo "::error::Delayed re-verification missing webhook config or payload"
+            exit 1
+          fi
+          if [[ "${PAYLOAD}" == *$'\n'* || "${PAYLOAD}" == *$'\r'* ]]; then
+            echo "::error::Refusing delayed re-verification: payload is not single-line"
+            exit 1
+          fi
+          echo "Posting delayed re-verification."
+          http_code="$(curl -q --globoff --proto '=https' --fail --max-time 20 --retry 2 \
+            --silent \
+            --request POST \
+            --header "Authorization: ${WEBHOOK_AUTH}" \
+            --header "Content-Type: application/json" \
+            --data "${PAYLOAD}" \
+            --output /dev/null \
+            --write-out '%{http_code}' \
+            "${WEBHOOK_URL}" 2>/dev/null)" || {
+              echo "::error::Delayed re-verification POST failed"
+              exit 1
+            }
+          if ! [[ "${http_code}" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::Delayed re-verification not accepted (non-2xx)"
+            exit 1
+          fi
+          echo "Delayed re-verification delivered."
