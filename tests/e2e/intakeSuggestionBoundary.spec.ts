@@ -39,6 +39,16 @@ function trackSubmittedIds(page: Page): string[] {
 const row = (page: Page, label: string) => page.getByTestId('pick-candidate').filter({ hasText: label });
 const checkbox = (page: Page, label: string) => row(page, label).getByTestId('pick-checkbox');
 
+// After zero picks the previous photo is still pending. Wait for the refreshed
+// home view and use its single corner add control, not the first-use prompt.
+async function pendingHomeInput(page: Page) {
+  await expect(page.getByTestId('intake-hint')).toContainText('照片里还有 1 道没收进错题本');
+  await expect(page.getByTestId('empty-notebook')).toHaveCount(0);
+  const add = page.locator('[data-testid="capture-dock"]:visible').getByTestId('capture-add');
+  await expect(add).toBeVisible();
+  return add.locator('input.file-hit');
+}
+
 for (const recoverHistory of [false, true]) {
   test(recoverHistory ? 'explicit picks survive collapsing history and changing dates' : 'finishing with zero picks never files a rejected question with the next upload', async ({ page }) => {
     const g = await materialGateway({ pages: [paper('1', 'FIRST'), paper('3', 'SECOND')] });
@@ -56,7 +66,7 @@ for (const recoverHistory of [false, true]) {
       expect(submitted).toEqual([]);
       expect((await g.snapshot()).error_item ?? []).toHaveLength(0);
 
-      await page.locator('#home-capture-input').setInputFiles(await image(150));
+      await (await pendingHomeInput(page)).setInputFiles(await image(150));
       await expect(checkbox(page, 'SECOND')).toBeChecked({ timeout: 30_000 });
       const history = page.locator('details.intake-earlier');
       await expect(history).toHaveJSProperty('open', false);
@@ -260,8 +270,9 @@ test('duplicate bytes in the next batch do not revive a rejected question', asyn
     await done.click();
     await expect(page).toHaveURL(/\/s\/?$/);
     const submitted = trackSubmittedIds(page);
+    const add = await pendingHomeInput(page);
     const second = page.waitForResponse(r => r.url().endsWith('/s/materials/uploads'));
-    await page.locator('#home-capture-input').setInputFiles(file);
+    await add.setInputFiles(file);
     expect(await (await second).json()).toMatchObject({ duplicate: true, created: false });
     await expect(old).toBeVisible();
     await expect(page.locator('[data-upload-state]')).toHaveCount(0);
