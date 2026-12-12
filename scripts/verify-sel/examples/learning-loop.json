@@ -90,7 +90,7 @@
   {"op": "click", "testid": "subject-switch"},
   {"op": "click", "role": "button", "name": "物理", "exact": true},
   {"op": "wait", "role": "button", "name": "物理", "exact": true, "state": "hidden", "timeout": 5000},
-  {"op": "wait", "text": "拍一张你的错题照片", "timeout": 10000},
+  {"op": "wait", "text": "这里还没有错题", "timeout": 10000},
   {"op": "shot", "feature": "notebook", "name": "subject-empty", "entry": "subject"},
   {"op": "click", "testid": "subject-switch"},
   {"op": "click", "role": "button", "name": "数学", "exact": true},

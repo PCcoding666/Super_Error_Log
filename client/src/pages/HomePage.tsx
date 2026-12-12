@@ -163,6 +163,11 @@ export function HomePage(): ReactNode {
     query.tag ? { key: 'tag', label: `知识点：${query.tag}`, clear: () => patch({ tag: '' }) } : null,
     query.q ? { key: 'search', label: `搜索：${query.q}`, clear: () => { setSearchOpen(false); patch({ q: '' }); } } : null,
   ].filter((chip): chip is { key: string; label: string; clear: () => void } => chip !== null);
+  // #307: 拍摄引导只给真正的空本——当前学科/学段 total=0，且没有找题、待收录或托盘进度。
+  // 有进度时让位给 intake-hint / 托盘（新增留在角落）；筛选无结果保留清除筛选，不引导重复拍摄。
+  const settledEmpty = data && !items.length && !loading ? data : null;
+  const noFilterMatch = settledEmpty !== null && settledEmpty.total > 0;
+  const freshEmpty = settledEmpty !== null && !settledEmpty.total && !settledEmpty.finding && !settledEmpty.pendingIntake && capture.pages.length === 0;
   // 每次渲染按列表顺序跨日期组编号，避免为每一行重新扫描整个列表。
   let ordinal = 0;
   const renderRow = (item: NotebookItem): ReactNode => {
@@ -250,11 +255,11 @@ export function HomePage(): ReactNode {
       {first ? <div className="sk-list" data-testid="home-skeleton" aria-hidden="true">
         {[0, 1, 2, 3].map(row => <div key={row} className="sk-row"><IonSkeletonText animated /><IonSkeletonText animated /></div>)}
       </div> : null}
-      {data && !items.length && !loading ? <div className="empty" data-testid="empty-notebook">
+      {noFilterMatch || freshEmpty ? <div className="empty" data-testid="empty-notebook">
         <IonIcon icon={cameraOutline} />
-        <b>{data.total ? '没有符合筛选的题' : '拍一张你的错题照片'}</b>
-        <p>{data.total ? '换个筛选条件或搜索词试试。' : 'AI 会找出错题，放进这里。'}</p>
-        {data.total ? <IonButton fill="clear" onClick={() => { setSearchOpen(false); patch({ grade: '', chapter: '', tag: '', q: '' }); }}>清除筛选</IonButton> : capture.pages.length ? null : <div className="empty-actions">
+        <b>{noFilterMatch ? '没有符合筛选的题' : '这里还没有错题'}</b>
+        <p>{noFilterMatch ? '换个筛选条件或搜索词试试。' : '拍下试卷，选出想收进错题本的题。'}</p>
+        {noFilterMatch ? <IonButton fill="clear" onClick={() => { setSearchOpen(false); patch({ grade: '', chapter: '', tag: '', q: '' }); }}>清除筛选</IonButton> : <div className="empty-actions">
           <CaptureEntry className="pick-button pick-solid" testId="capture-add" inputId="home-capture-input">新增</CaptureEntry>
         </div>}
       </div> : null}
@@ -268,7 +273,7 @@ export function HomePage(): ReactNode {
       {!selecting ? <>
         {/* #291: 托盘开着时「新增」占住左下角，搜索浮钮连同焦点入口一起让位（条件渲染，不是 CSS 隐藏），托盘收起后恢复。搜索条与筛选条件不受影响。 */}
         {capture.pages.length === 0 ? <IonFab vertical="bottom" horizontal="start" slot="fixed"><IonFabButton size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={() => setSearchOpen(open => !open)}><IonIcon icon={searchOutline} /></IonFabButton></IonFab> : null}
-        <CaptureDock placement="corner" showAdd={!(data && !items.length && !data.total && capture.pages.length === 0)} />
+        <CaptureDock placement="corner" showAdd={!freshEmpty} />
       </> : <IonFab vertical="bottom" horizontal="end" slot="fixed"><IonFabButton color="danger" className="corner" aria-label="移除所选" data-testid="discard-selected" disabled={!selected.size} onClick={() => setConfirming(true)}><IonIcon icon={trashOutline} /></IonFabButton></IonFab>}
       <IonActionSheet isOpen={confirming} onDidDismiss={() => setConfirming(false)} header={`把这 ${selected.size} 道移出错题本？`} subHeader="原图保留，移出后可以撤销。"
         buttons={[{ text: '移除', role: 'destructive', handler: () => { void discard([...selected]); } }, { text: '取消', role: 'cancel' }]} />
