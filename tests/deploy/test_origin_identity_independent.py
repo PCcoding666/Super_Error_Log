@@ -15,6 +15,7 @@ import ssl
 import tempfile
 import unittest
 import urllib.error
+import urllib.response
 from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -322,6 +323,26 @@ class PublicTransport(unittest.TestCase):
         response, error = self.fetch(raw)
         self.assertIsNone(error)
         self.assertEqual(release.ev.parse_version(response), IDENTITY)
+
+    def test_response_wrappers_must_not_hide_ambiguous_framing(self):
+        body = domain_body()
+        check = release.ev._ORIGIN.complete
+        for sizes, encodings, allowed in [
+            (['7'], [], True), ([], ['chunked'], True),
+            (['7', '7'], [], False), (['7'], ['chunked'], False),
+            (['7'], [''], False), ([], ['chunked', 'chunked'], False),
+            ([], ['identity'], False),
+        ]:
+            with self.subTest(sizes=sizes, encodings=encodings):
+                headers = Message()
+                for value in sizes:
+                    headers['Content-Length'] = value
+                for value in encodings:
+                    headers['Transfer-Encoding'] = value
+                # Use urllib's own wrapper as well as the direct socketpair path.
+                with urllib.response.addinfourl(io.BytesIO(body), headers,
+                                                legacy.preflight.PUBLIC_VERSION_URL, 200) as response:
+                    self.assertEqual(check(response), allowed)
 
     def test_no_response_differs_from_partial_status_headers_or_body(self):
         self.assertEqual(self.fetch(b'', partial=True), (None, 'probe_timeout'))

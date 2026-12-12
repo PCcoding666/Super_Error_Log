@@ -240,10 +240,16 @@ def complete(response):
     # though the Content-Length has not been satisfied.
     if getattr(response, 'length', None) not in (None, 0):
         return False
-    if isinstance(response, http.client.HTTPResponse):
-        sizes = response.headers.get_all('Content-Length', [])
+    # urllib handlers may wrap a response. Check its header interface,
+    # independent of the concrete class or whether the body has been read.
+    headers = getattr(response, 'headers', None)
+    if headers is not None:
+        sizes = headers.get_all('Content-Length', [])
+        transfers = headers.get_all('Transfer-Encoding', [])
+        if transfers and (len(transfers) != 1 or transfers[0].strip().lower() != 'chunked'):
+            return False
         if sizes and (len(sizes) != 1 or not sizes[0].strip().isascii()
-                      or not sizes[0].strip().isdigit() or response.headers.get('Transfer-Encoding')):
+                      or not sizes[0].strip().isdigit() or transfers):
             return False
     return True
 
