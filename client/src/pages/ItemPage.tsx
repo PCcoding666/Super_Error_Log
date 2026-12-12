@@ -201,11 +201,20 @@ export function ItemPage(): ReactNode {
   const remove = async (): Promise<void> => {
     if (removing.current) return;
     removing.current = true;
+    const from = detailOrigin();
+    const detailPath = window.location.pathname;
     try {
       const result = await api.discard([id]);
       if (!result.removed.includes(id)) { setToast(result.failed[0]?.message ?? '没有移除'); return; }
-      const from = detailOrigin();
-      stageRemoval(id, from ?? '/');
+      // A student may have gone back while the request was in flight. Never navigate a second time
+      // or leave a pending toast for a destination they have already left.
+      const here = window.location.pathname;
+      const target = from ?? '/';
+      if (here !== detailPath) {
+        if ((here.replace(/\/$/, '') || '/') === ('/s' + target.split('?')[0]).replace(/\/$/, '')) stageRemoval(id, target);
+        return;
+      }
+      stageRemoval(id, target);
       // 有可信站内来源就回到那一页（保留筛选 / 录入勾选）；直链没有站内上一页，用 replace 回错题本。
       if (from) navigate(-1);
       else navigate('/', { replace: true });

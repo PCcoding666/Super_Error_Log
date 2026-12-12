@@ -13,6 +13,13 @@ export interface RemovalHandoff {
   returnTo: string;
 }
 
+const listeners = new Set<() => void>();
+
+export function subscribeRemoval(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 let pending: RemovalHandoff | null = null;
 let sequence = 0;
 let origin: string | null = null;
@@ -31,6 +38,7 @@ export function detailOrigin(): string | null {
 export function stageRemoval(itemId: string, returnTo: string): number {
   const op = ++sequence;
   pending = { op, itemId, returnTo };
+  for (const listener of listeners) listener();
   return op;
 }
 

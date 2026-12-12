@@ -1,7 +1,7 @@
-import { IonButton, IonButtons, IonCheckbox, IonContent, IonHeader, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding, IonLabel, IonList, IonPage, IonSpinner, IonTitle, IonToast, IonToggle, IonToolbar, useIonViewDidEnter, useIonViewWillEnter } from '@ionic/react';
+import { IonButton, IonButtons, IonCheckbox, IonContent, IonHeader, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding, IonLabel, IonList, IonPage, IonSpinner, IonTitle, IonToast, IonToggle, IonToolbar } from '@ionic/react';
 import { checkmark, chevronBack } from 'ionicons/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useNavigate } from 'react-router-dom';
 import { initialUploadDayFilter, intakeListParams, intakeResponseMatches, intakeWaitsForUpload, reduceUploadDayFilter } from '../../../src/materials/dayFilter';
 import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, IntakeResponse } from '../../../src/web/apiTypes';
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionTotals } from '../../../src/web/intakeSelection';
@@ -17,7 +17,8 @@ import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { TraceBadge } from '../components/TraceBadge';
 import { api, RequestError } from '../lib/api';
-import { rememberDetailOrigin, restoreRemoved, takeRemoval } from '../lib/detailRemoval';
+import { useRemovalTarget } from '../lib/useRemovalTarget';
+import { restoreRemoved } from '../lib/detailRemoval';
 import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
@@ -115,15 +116,7 @@ export function IntakePage(): ReactNode {
   const [undoToast, setUndoToast] = useState<{ id: number; message: string; undo?: string[] } | null>(null);
   const showUndo = (message: string, undo?: string[]): void => setUndoToast({ id: ++undoSequence.current, message, undo });
   const undo = (ids: string[]): Promise<void> => restoreRemoved(ids, api.restore, showUndo, reload);
-  const location = useLocation();
-  // 录入页可见时登记站内来源，详情移出后据此返回这里（保留未提交勾选）。
-  useEffect(() => { if (location.pathname === '/new') rememberDetailOrigin('/new'); }, [location.pathname]);
-  // 回到录入页刷新已入本状态（移出的题不再显示「已加入」）；未提交勾选由既有 prune 逻辑保留。
-  useIonViewWillEnter(() => { void reload(); });
-  useIonViewDidEnter(() => {
-    const handoff = takeRemoval('/new');
-    if (handoff) showUndo('已移除 1 道', [handoff.itemId]);
-  });
+  useRemovalTarget('/new', showUndo, reload);
   const [detailRequest, setDetailRequest] = useState<DetailRequest | null>(null);
   const [detailBody, setDetailBody] = useState<IntakeCandidateDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
