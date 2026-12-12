@@ -203,3 +203,45 @@ test('a changed namespace invalidates hidden picks before finishing a filtered d
     expect(submitted).toEqual([]);
   } finally { await g.close(); }
 });
+
+// Simulate a worker updating the visible row on the next poll, without changing the real submission API.
+for (const split of [false, true]) {
+  test(split ? 'a split with one retained question ID requires a new choice' : 'an open detail and the list agree after a revision change', async ({ page }) => {
+    const g = await materialGateway({ pages: [paper('1', 'REVISION')] });
+    let refresh = false;
+    try {
+      await login(page, g);
+      await page.route(/\/s\/api\/intake$/, async route => {
+        const response = await route.fetch();
+        const data = await response.json();
+        const candidates = data.photos[0]?.candidates;
+        const item = candidates?.[0];
+        if (item && refresh) {
+          item.id = item.id.replace(/:\d+$/, ':999');
+          if (split) candidates.push({ ...item, id: 'other:1', label: '第 2 题' });
+        }
+        await route.fulfill({ response, json: { ...data, busy: !refresh } });
+      });
+      await page.locator('#home-capture-input').setInputFiles(await image(50));
+      const current = row(page, 'REVISION');
+      const checked = current.getByTestId('pick-checkbox');
+      await expect(checked).toBeChecked({ timeout: 30_000 });
+      await checked.click();
+      await checked.click();
+      if (split) {
+        refresh = true;
+        await expect(current).toHaveCount(2, { timeout: 15_000 });
+        await expect(page.getByTestId('intake-done')).toHaveText('完成');
+      } else {
+        await current.getByTestId('candidate-detail').click();
+        const sheet = page.getByTestId('candidate-detail-sheet');
+        await expect(sheet.getByTestId('detail-select')).toBeChecked();
+        refresh = true;
+        await expect(current).toHaveAttribute('data-candidate-id', /:999$/, { timeout: 15_000 });
+        await expect(checked).toBeChecked();
+        // Dismissing the stale detail is also safe. An open checkbox must reflect the live pick.
+        await expect.poll(async () => !await sheet.isVisible() || await sheet.getByTestId('detail-select').isChecked()).toBe(true);
+      }
+    } finally { await g.close(); }
+  });
+}
