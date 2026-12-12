@@ -302,12 +302,8 @@ def _status_code(resp, err, bad_code):
     return bad_code
 
 
-def probe_surface(fetcher):
-    """学生入口与匿名拒绝合同探测。返回 (checks, 是否拿到过任何 HTTP 响应)。
-
-    checks 为有序的 (项名, 'ok'|固定原因码) 列表；绝不包含响应正文。
-    """
-    checks = []
+def probe_surface(fetcher, checks):
+    """逐项追加固定原因码。即使后续超时，已完成的探测也能进入回执。"""
     # 登录页 + 其引用的真实静态资源。
     login_resp, login_err = fetcher('/s/')
     if login_err is not None:
@@ -369,8 +365,6 @@ def probe_surface(fetcher):
             checks.append((name, 'guard_open'))
         else:
             checks.append((name, _status_code(resp, err, 'guard_bad')))
-    http_seen = any(code not in TRANSPORT_CODES for _, code in checks)
-    return checks, http_seen
 
 
 def validated_publish(state, outcome):
@@ -381,78 +375,48 @@ def validated_publish(state, outcome):
     return 'unknown'
 
 
-def collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher,
-            sleep=time.sleep):
-    """纯判定逻辑（便于离线测试）：返回固定分类结果，不做任何 I/O 输出。
+def _new_progress():
+    """一次核对的可恢复局部状态（绝不使用全局可变状态）。每完成一项即时写入。"""
+    return {'online': {'commit': None, 'run': None}, 'checks': [], 'reasons': [],
+            'version': 'skipped', 'version_http': False, 'identity_invalid': False}
 
-    fetcher(path) -> (Response|None, 原因码|None)。sleep 可注入以免测试等待。
+
+def _classify(progress, publish_state, publish_outcome, interrupt_code=None):
+    """按固定优先级把（可能不完整的）证据归类。正常完成与采集中断共用同一套判定。
+
+    interrupt_code 为 'probe_timeout'/'collector_error' 时表示采集被异常打断：此时证据
+    不完整，绝不算已验证；但已确认的内容异常/版本不符/发布结论仍按原优先级保留。
     """
-    single_get = fetcher
-
-    def fetcher(path):
-        response, error = single_get(path)
-        if error in ('probe_network', 'probe_timeout'):
-            sleep(0.4)
-            return single_get(path)
-        return response, error
-
-    online = {'commit': None, 'run': None}
-    checks = []
-    reasons = []
-    version_verdict = 'skipped'
+    published = validated_publish(publish_state, publish_outcome)
+    online = progress['online']
+    checks = progress['checks']
+    reasons = list(progress['reasons'])
+    version_verdict = progress['version']
+    http_seen = progress['version_http'] or any(
+        name != 'version' and code not in TRANSPORT_CODES for name, code in checks)
+    identity_invalid = progress['identity_invalid']
+    if interrupt_code is not None:
+        reasons.append(interrupt_code)
+    codes = [code for _, code in checks]
 
     def finish(state):
         if publish_outcome == 'failure':
             code = 1
-        elif state in ('drift', 'probe_failed') or 'identity_invalid' in reasons:
+        elif state in ('drift', 'probe_failed') or identity_invalid:
             code = 1
         else:
             code = 0
-        return {'state': state, 'publish': publish_state, 'outcome': publish_outcome,
+        return {'state': state, 'publish': published, 'outcome': publish_outcome,
                 'online': online, 'checks': checks, 'reasons': reasons,
                 'version': version_verdict, 'exit_code': code}
 
-    publish_state = validated_publish(publish_state, publish_outcome)
-    if not (COMMIT_RE.fullmatch(expected_commit or '') and RUN_RE.fullmatch(expected_run or '')):
-        reasons.append('identity_invalid')
+    if identity_invalid:
         return finish('unknown')
-
-    # 版本核对：两次读取，区分一致/不符/漂移/非法/不可用。与 HTTP 健康分开判定。
-    resp1, err1 = fetcher('/s/version')
-    sleep(VERSION_GAP)
-    resp2, err2 = fetcher('/s/version')
-    ver1 = parse_version(resp1) if err1 is None else None
-    ver2 = parse_version(resp2) if err2 is None else None
-    if err1 is not None and err2 is not None:
-        version_verdict = 'unavailable'
-        reasons.append('version_unavailable')
-    elif ver1 is None and ver2 is None:
-        version_verdict = 'invalid'
-        reasons.append('version_invalid')
-    elif ver1 is None or ver2 is None or ver1 != ver2:
-        version_verdict = 'unstable'
-        reasons.append('version_unstable')
-        online = ver1 or ver2 or online
-    else:
-        online = ver1
-        if ver1['commit'] == expected_commit and ver1['run'] == expected_run:
-            version_verdict = 'match'
-            reasons.append('version_match')
-        else:
-            version_verdict = 'mismatch'
-            reasons.append('version_mismatch')
-    checks.append(('version', 'ok' if version_verdict == 'match' else 'version_' + version_verdict))
-
-    surface_checks, surface_http = probe_surface(fetcher)
-    checks.extend(surface_checks)
-    codes = [code for _, code in checks]
-    http_seen = (err1 is None or err2 is None) or surface_http
-
-    if publish_state != 'deployed':
-        # 失败/回退/超时：保留原始发布结论（工作流仍失败）；探测只作补充证据。
-        reasons.append('publish_' + publish_state)
+    if published != 'deployed':
+        # 失败/回退/超时/接替：保留原始发布结论（工作流仍失败）；探测只作补充证据。
+        reasons.append('publish_' + published)
         reasons.extend(code for code in codes if code != 'ok')
-        return finish(publish_state)
+        return finish(published)
 
     # deployed：综合版本与入口判定最终分类。
     reasons.extend(code for code in codes if code != 'ok' and code not in reasons)
@@ -463,9 +427,74 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
         return finish('probe_failed')
     if version_verdict == 'mismatch':
         return finish('drift')
-    if version_verdict != 'match' or any(code in TRANSPORT_CODES for code in codes):
+    # 采集中断（证据不完整）、版本未确认一致、或仍有传输失败：都不能声称已验证。
+    if interrupt_code is not None or version_verdict != 'match' or any(
+            code in TRANSPORT_CODES for code in codes):
         return finish('unknown')
     return finish('verified')
+
+
+def collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher,
+            sleep=time.sleep, progress=None):
+    """纯判定逻辑（便于离线测试）：返回固定分类结果，不做任何 I/O 输出。
+
+    fetcher(path) -> (Response|None, 原因码|None)。sleep 可注入以免测试等待。
+    progress 为可选的可恢复局部状态：每完成一项即时写入，供上层在采集异常时恢复证据。
+    """
+    if progress is None:
+        progress = _new_progress()
+    single_get = fetcher
+
+    def fetcher(path):
+        response, error = single_get(path)
+        if error in ('probe_network', 'probe_timeout'):
+            sleep(0.4)
+            return single_get(path)
+        return response, error
+
+    reasons = progress['reasons']
+    if not (COMMIT_RE.fullmatch(expected_commit or '') and RUN_RE.fullmatch(expected_run or '')):
+        progress['identity_invalid'] = True
+        reasons.append('identity_invalid')
+        return _classify(progress, publish_state, publish_outcome)
+
+    # 版本核对：两次读取，区分一致/不符/漂移/非法/不可用。与 HTTP 健康分开判定。
+    # 第一次读到校验过的版本就即时落入可恢复状态；但只有两次一致才谈得上 match/verified。
+    resp1, err1 = fetcher('/s/version')
+    if err1 is None:
+        progress['version_http'] = True
+    ver1 = parse_version(resp1) if err1 is None else None
+    if ver1 is not None:
+        progress['online'] = ver1
+    sleep(VERSION_GAP)
+    resp2, err2 = fetcher('/s/version')
+    if err2 is None:
+        progress['version_http'] = True
+    ver2 = parse_version(resp2) if err2 is None else None
+    if err1 is not None and err2 is not None:
+        version_verdict = 'unavailable'
+        reasons.append('version_unavailable')
+    elif ver1 is None and ver2 is None:
+        version_verdict = 'invalid'
+        reasons.append('version_invalid')
+    elif ver1 is None or ver2 is None or ver1 != ver2:
+        version_verdict = 'unstable'
+        reasons.append('version_unstable')
+        progress['online'] = ver1 or ver2 or progress['online']
+    else:
+        progress['online'] = ver1
+        if ver1['commit'] == expected_commit and ver1['run'] == expected_run:
+            version_verdict = 'match'
+            reasons.append('version_match')
+        else:
+            version_verdict = 'mismatch'
+            reasons.append('version_mismatch')
+    progress['version'] = version_verdict
+    progress['checks'].append(('version', 'ok' if version_verdict == 'match'
+                               else 'version_' + version_verdict))
+
+    probe_surface(fetcher, progress['checks'])
+    return _classify(progress, publish_state, publish_outcome)
 
 
 def follow_up(relation, successor, surface):
@@ -545,6 +574,8 @@ def main():
     expected_commit = os.environ.get('GITHUB_SHA', '')
     expected_run = '%s-%s' % (os.environ.get('GITHUB_RUN_ID', ''),
                               os.environ.get('GITHUB_RUN_ATTEMPT', ''))
+    # 可恢复局部状态：collect 每完成一项即时写入；即便中途异常也能保留已确认的证据。
+    progress = _new_progress()
     try:
         with wall_limit(PROBE_DEADLINE, ProbeDeadline):
             deadline = time.monotonic() + PROBE_DEADLINE
@@ -553,15 +584,13 @@ def main():
             def fetcher(path):
                 return fetch(opener, path, deadline)
 
-            result = collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher)
+            result = collect(publish_state, publish_outcome, expected_commit, expected_run,
+                             fetcher, progress=progress)
     except Exception as error:
         # 公网采集异常不能掩盖回退失败等已知结论，也不凭成功退出码声称线上已验证。
-        published = validated_publish(publish_state, publish_outcome)
+        # 用同一套判定优先级恢复已完成的 checks 与校验过的版本身份；只输出固定原因码。
         reason = 'probe_timeout' if isinstance(error, ProbeDeadline) else 'collector_error'
-        result = {'state': 'unknown' if published == 'deployed' else published, 'publish': published,
-                  'outcome': publish_outcome, 'online': {'commit': None, 'run': None},
-                  'checks': [], 'reasons': [reason, 'publish_' + published], 'version': 'skipped',
-                  'exit_code': 1 if publish_outcome == 'failure' else 0}
+        result = _classify(progress, publish_state, publish_outcome, interrupt_code=reason)
     line, log_text, summary = render(result, expected_commit, expected_run)
     print(log_text)
     summary_path = os.environ.get('GITHUB_STEP_SUMMARY')

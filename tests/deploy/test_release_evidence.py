@@ -488,6 +488,85 @@ class WallTimeAndFailureFallback(unittest.TestCase):
             self.assertEqual(result['state'], 'unknown')
 
 
+class InterruptedCollection(unittest.TestCase):
+    """A late network exception must never erase evidence from an earlier request."""
+
+    def invoke(self, routes, stop, *, publish='deployed', error=ev.ProbeDeadline, nth=1):
+        outcome = 'success' if publish in ('deployed', 'superseded') else 'failure'
+        env = {'SEL_PUBLISH_STATE': publish, 'SEL_PUBLISH_OUTCOME': outcome,
+               'GITHUB_SHA': COMMIT, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1'}
+        calls, fake, stdout = [], FakeFetcher(routes), io.StringIO()
+
+        def fetch(_opener, path, _deadline):
+            calls.append(path)
+            if path == stop and calls.count(path) == nth:
+                raise error('PRIVATE_FAILURE_MESSAGE')
+            return fake(path)
+
+        with patch.dict(os.environ, env, clear=True), patch.object(ev, 'build_opener', return_value=None), \
+                patch.object(ev, 'VERSION_GAP', 0), patch.object(ev, 'fetch', side_effect=fetch), \
+                redirect_stdout(stdout), self.assertRaises(SystemExit) as caught:
+            ev.main()
+        self.assertEqual(calls[-1], stop)
+        self.assertEqual(calls.count(stop), nth)
+        log = stdout.getvalue()
+        self.assertNotIn('PRIVATE_FAILURE_MESSAGE', log)
+        self.assertNotIn('SYNTHETIC_PRIVATE_TEXT', log)
+        receipt = json.loads(log.splitlines()[0].split(' ', 1)[1])
+        self.assertIn('probe_timeout' if error is ev.ProbeDeadline else 'collector_error', receipt['reasons'])
+        return caught.exception.code, receipt
+
+    def test_login_fault_survives_last_probe_deadline_or_exception(self):
+        for error in (ev.ProbeDeadline, ValueError):
+            with self.subTest(error=error):
+                routes = good_routes()
+                routes['/s/'] = ev.Response(503, 'text/html', b'SYNTHETIC_PRIVATE_TEXT')
+                code, row = self.invoke(routes, '/v2/week', error=error)
+                self.assertEqual((code, row['state'], row['surface']), (1, 'probe_failed', 'bad'))
+                self.assertEqual((row['online_commit'], row['online_run']), (COMMIT, RUN))
+                self.assertEqual(row['checks']['version'], 'ok')
+                self.assertEqual(row['checks']['login'], 'login_bad')
+                self.assertEqual(row['checks']['guard_health'], 'ok')
+                self.assertNotEqual(row['checks'].get('guard_week'), 'ok')
+                self.assertIn('login_bad', row['reasons'])
+
+    def test_failure_in_anonymous_guard_and_rollback_are_both_visible(self):
+        for publish in ('deployed', 'superseded', 'rolled_back', 'rollback_failed'):
+            with self.subTest(publish=publish):
+                routes = good_routes()
+                routes['/s/api/notebook'] = ev.Response(200, 'application/json', b'SYNTHETIC_PRIVATE_TEXT')
+                code, row = self.invoke(routes, '/help/', publish=publish)
+                self.assertEqual(row['publish'], publish)
+                self.assertEqual(row['surface'], 'bad')
+                self.assertEqual(row['state'], 'probe_failed' if publish == 'deployed' else publish)
+                self.assertEqual(row['checks']['notebook'], 'notebook_leak')
+                self.assertIn('notebook_leak', row['reasons'])
+                self.assertEqual(code, int(publish != 'superseded'))
+
+    def test_confirmed_version_mismatch_is_not_lost_on_surface_failure(self):
+        routes = good_routes()
+        routes['/s/version'] = [ev.Response(200, 'application/json', version_body(OTHER_COMMIT, OTHER_RUN))] * 2
+        code, row = self.invoke(routes, '/s/')
+        self.assertEqual((code, row['state'], row['surface']), (1, 'drift', 'unknown'))
+        self.assertEqual((row['online_commit'], row['online_run']), (OTHER_COMMIT, OTHER_RUN))
+        self.assertEqual(row['checks']['version'], 'version_mismatch')
+
+    def test_one_version_read_is_visible_but_cannot_verify_a_release(self):
+        code, row = self.invoke(good_routes(), '/s/version', nth=2)
+        self.assertEqual((code, row['state'], row['surface']), (0, 'unknown', 'unknown'))
+        self.assertEqual((row['online_commit'], row['online_run']), (COMMIT, RUN))
+        self.assertNotEqual(row['checks'].get('version'), 'ok')
+        self.assertNotIn('version_match', row['reasons'])
+
+    def test_partial_healthy_checks_remain_visible_without_claiming_success(self):
+        code, row = self.invoke(good_routes(), '/s/me')
+        self.assertEqual((code, row['state'], row['surface']), (0, 'unknown', 'unknown'))
+        self.assertEqual((row['online_commit'], row['online_run']), (COMMIT, RUN))
+        self.assertEqual(row['checks']['entry_new'], 'ok')
+        self.assertNotEqual(row['checks'].get('entry_me'), 'ok')
+
+
+
 class OutputSanitization(unittest.TestCase):
     def _render_with_sentinels(self, routes):
         result, _ = run_collect(routes)
