@@ -262,7 +262,8 @@ export function HomePage(): ReactNode {
       </section>)}
       <div className={capture.pages.length ? 'bottom-space tall' : 'bottom-space'} />
       {!selecting ? <>
-        <IonFab vertical="bottom" horizontal="start" slot="fixed"><IonFabButton size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={() => setSearchOpen(open => !open)}><IonIcon icon={searchOutline} /></IonFabButton></IonFab>
+        {/* #291: 托盘开着时「新增」占住左下角，搜索浮钮连同焦点入口一起让位（条件渲染，不是 CSS 隐藏），托盘收起后恢复。搜索条与筛选条件不受影响。 */}
+        {capture.pages.length === 0 ? <IonFab vertical="bottom" horizontal="start" slot="fixed"><IonFabButton size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={() => setSearchOpen(open => !open)}><IonIcon icon={searchOutline} /></IonFabButton></IonFab> : null}
         <CaptureDock placement="corner" showAdd={!(data && !items.length && !data.total && capture.pages.length === 0)} />
       </> : <IonFab vertical="bottom" horizontal="end" slot="fixed"><IonFabButton color="danger" className="corner" aria-label="移除所选" data-testid="discard-selected" disabled={!selected.size} onClick={() => setConfirming(true)}><IonIcon icon={trashOutline} /></IonFabButton></IonFab>}
       <IonActionSheet isOpen={confirming} onDidDismiss={() => setConfirming(false)} header={`把这 ${selected.size} 道移出错题本？`} subHeader="原图保留，移出后可以撤销。"
