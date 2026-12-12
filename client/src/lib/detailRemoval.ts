@@ -50,7 +50,7 @@ export function clearRemoval(): void {
   origin = null;
 }
 
-let restoreInFlight = false;
+const restoring = new Set<string>();
 
 /**
  * 复用首页的恢复与失败重试：逐题 restore，失败的题再给一次「撤销」入口。
@@ -62,16 +62,19 @@ export async function restoreRemoved(
   notify: (message: string, undo?: string[]) => void,
   reload: () => Promise<unknown>,
 ): Promise<void> {
-  if (restoreInFlight) return;
-  restoreInFlight = true;
+  // Skip duplicate requests for the same target, but do not block a different undo.
+  const targets = [...new Set(ids)].filter(id => !restoring.has(id));
+  if (!targets.length) return;
+  for (const id of targets) restoring.add(id);
+  const failed: string[] = [];
   try {
-    const failed: string[] = [];
-    for (const id of ids) {
+    for (const id of targets) {
       try { await restore(id); } catch { failed.push(id); }
     }
-    if (failed.length) notify(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
-    await reload();
   } finally {
-    restoreInFlight = false;
+    // The retry button must already work while the list refresh is pending.
+    for (const id of targets) restoring.delete(id);
   }
+  if (failed.length) notify(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
+  await reload();
 }
