@@ -186,7 +186,11 @@ export interface IntakeCandidate {
   submitted?: boolean;
   /** 裁图；材料流程没有裁图时为 null。 */
   crop: string | null;
-  /** 老师的批改优先于 AI。错和部分对会预先勾上；对的题仍可见，但不走加入错题本。 */
+  /** Separate diagram for the list. Keep the original stem crop for opening details. */
+  figureCrop?: string;
+  /** The stem references a figure, even if no separate diagram fragment was extracted. */
+  requiresDiagram?: boolean;
+  /** 老师的批改优先于 AI。错和部分对会预先勾上；对的题仍可见，由学生自行选择。 */
   verdict?: IntakeVerdict;
   /** Wrong and partial rows start checked until the student toggles them. */
   preselected?: boolean;

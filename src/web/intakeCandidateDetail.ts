@@ -2,7 +2,7 @@ import { contextQuestions, questionInPairedSet } from '../materials/answerSheet.
 import { intakeVerdict } from '../materials/grading.js';
 import { findPreview } from '../materials/intakeProgress.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
-import { previewCrop, previewStatus } from './intakeProgressView.js';
+import { previewCrop, previewDiagrams, previewStatus } from './intakeProgressView.js';
 import type { Fragment, QuestionBundle, ReferenceAnswer } from '../materials/contracts.js';
 import { learningObservationFragments } from '../materials/learning.js';
 import { readQuestion } from '../materials/queries.js';
@@ -32,20 +32,13 @@ export function readIntakeCandidateDetail(store: MaterialStore, questionId: stri
     return { ok: true, detail: { id: questionId, revision, label: questionLabel(fragment.number),
       subject: progress.extraction.document.subject, status: previewStatus(progress, fragment, q), ...intakeVerdict(q, store),
       stem: [{ role: 'question', text: fragment.text, number: fragment.number, check: fragment.check, uncertainties: fragment.uncertainties, requiresDiagram: fragment.requiresDiagram }],
-      crop: previewCrop(fragment, 'big'), figures: diagramFigures(fragment, progress.extraction.fragments, item => previewCrop(item, 'big')),
+      crop: previewCrop(fragment, 'big'), figures: previewDiagrams(fragment, progress.extraction.fragments).map(item => ({ crop: previewCrop(item, 'big') })),
       source: assetImageUrl(fragment.assetId, fragment.sourceHash, 'big'), work: [], marks: [], answers: [], grades: [] } };
   }
   const question = readQuestion(store, questionId);
   if (!question) return { ok: false, status: 404, code: 'not_found', message: '题目不存在。' };
   if (question.revision !== revision) return { ok: false, status: 409, code: 'revision_conflict', message: '材料已更新，请刷新后再试。' };
   return { ok: true, detail: toDetail(store, question) };
-}
-
-/** A diagram that already carries this question's printed number. The question crop is not widened. */
-function diagramFigures<T extends { fragmentId: string; role: string; number: string | null; subpart: string | null }>(question: { fragmentId: string; number: string | null; subpart: string | null }, fragments: T[], url: (fragment: T) => string): { crop: string }[] {
-  if (question.number === null) return [];
-  return fragments.filter(fragment => fragment.role === 'diagram' && fragment.fragmentId !== question.fragmentId && fragment.number === question.number && fragment.subpart === question.subpart)
-    .map(fragment => ({ crop: url(fragment) }));
 }
 
 function assembledStem(store: MaterialStore, question: QuestionBundle): Fragment[] {

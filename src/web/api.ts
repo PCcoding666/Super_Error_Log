@@ -1,5 +1,5 @@
 import { dismissPreviewCandidates, findPreview, progressQuestion, readIntakeProgress, selectPreviewCandidates } from '../materials/intakeProgress.js';
-import { photoProgress, previewCandidates } from './intakeProgressView.js';
+import { candidateDiagram, photoProgress, previewCandidates } from './intakeProgressView.js';
 import { applyImageCache, assetImageUrl, cropVersion, fragmentCropUrl, imageCacheControl, readCropDisplay } from '../materials/displayDerivatives.js';
 import { displaySize } from './images.js';
 /**
@@ -589,7 +589,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const processing = job?.state === 'queued' || job?.state === 'running';
       const failed = job?.state === 'failed' || job?.state === 'interrupted';
       const questions: IntakeQuestion[] = (included.get(asset.id) ?? []).map(q => ({ id: q.itemId!, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), chapter: (() => { try { return categoryForItem(q.itemId!).chapter || '未分类'; } catch { return q.subject ?? '未分类'; } })(), thumb: cropOf(q, 'thumb') ?? `/s/img/item/${q.itemId}?s=thumb` }));
-      const candidates: IntakeCandidate[] = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q)).map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store) }));
+      const candidates: IntakeCandidate[] = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q)).map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...candidateDiagram(q.stem), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store) }));
       if (preview) candidates.push(...previewCandidates(preview, all, intents, store));
       const state = processing ? (preview ? (preview.phase === 'located' ? 'located' : 'enriching') : 'finding') : failed ? 'failed' : other ? 'unsupported' : candidates.length ? 'needsPick' : 'done';
       const correct = all.filter(q => assetOf(q) === asset.id && markedRight(q)).length;

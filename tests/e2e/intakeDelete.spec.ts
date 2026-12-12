@@ -1,7 +1,7 @@
 /** Intake delete: select-all still only adds; candidates can be removed without filing; filed questions confirm before delete; swipe still deletes.
  * A grouped card that spans photos dismisses every selected row, one request per photo. */
 import sharp from 'sharp';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { materialGateway } from '../helpers/materialGateway.js';
 
 test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
@@ -27,6 +27,14 @@ async function uploadOne(page: Page, file: { name: string; mimeType: string; buf
 
 const openSheet = (page: Page) => page.locator('ion-action-sheet:not(.overlay-hidden)').last();
 const sheetButton = (page: Page, name: string) => openSheet(page).getByRole('button', { name, exact: true });
+
+async function openSingleDelete(page: Page, row: Locator): Promise<void> {
+  await row.getByTestId('candidate-detail').click();
+  const detail = page.getByTestId('candidate-detail-sheet');
+  await expect(detail.getByTestId('candidate-delete')).toHaveText('删除此题');
+  await expect(detail.locator('.candidate-delete-card')).toContainText(await row.getByTestId('intake-number').innerText());
+  await detail.getByTestId('candidate-delete').click();
+}
 
 test('select-all still only adds, candidates delete without filing, filed questions confirm, and swipe still deletes', async ({ page }) => {
   test.setTimeout(120_000);
@@ -73,14 +81,16 @@ test('select-all still only adds, candidates delete without filing, filed questi
     expect(posts).toEqual([]);
 
     const drop = photo.locator('[data-testid="pick-candidate"]', { hasText: 'DROP-CANDIDATE' });
-    await drop.getByTestId('candidate-delete').click();
+    await openSingleDelete(page, drop);
     await expect(openSheet(page)).toContainText('不会加入错题本');
     await sheetButton(page, '取消').click();
+    await page.getByTestId('candidate-detail-close').click();
+    await expect(page.getByTestId('candidate-detail-sheet')).toBeHidden();
     await expect(drop).toBeVisible();
     expect(posts).toEqual([]);
     expect(new URL(page.url()).pathname).toBe('/s/new');
 
-    await drop.getByTestId('candidate-delete').click();
+    await openSingleDelete(page, drop);
     await expect(openSheet(page)).toContainText('不会加入错题本');
     await sheetButton(page, '删除').click();
     await expect(drop).toHaveCount(0);
@@ -246,13 +256,15 @@ test('a grouped card dismisses selected rows on every photo, and per-row delete 
     expect((await g.snapshot()).error_item ?? []).toHaveLength(0);
 
     const drop = card.locator('[data-testid="pick-candidate"]', { hasText: 'CROSS-KEEP' });
-    await drop.getByTestId('candidate-delete').click();
+    await openSingleDelete(page, drop);
     await expect(openSheet(page)).toContainText('去掉这道还没加入的题');
     await expect(openSheet(page)).toContainText('不会加入错题本');
     await sheetButton(page, '取消').click();
+    await page.getByTestId('candidate-detail-close').click();
+    await expect(page.getByTestId('candidate-detail-sheet')).toBeHidden();
     await expect(drop).toBeVisible();
     expect(posts).toEqual([]);
-    await drop.getByTestId('candidate-delete').click();
+    await openSingleDelete(page, drop);
     await sheetButton(page, '删除').click();
     await expect(card.getByText('CROSS-KEEP')).toHaveCount(0);
     await expect(card.getByText('CROSS-ONE')).toBeVisible();
@@ -324,9 +336,10 @@ test('a dismiss response that removes nothing keeps the row and says so', async 
     const photo = page.locator('section.intake-photo');
     const row = photo.locator('[data-testid="pick-candidate"]', { hasText: 'STAY-CANDIDATE' });
     await expect(row).toBeVisible({ timeout: 20_000 });
-    await row.getByTestId('candidate-delete').click();
+    await openSingleDelete(page, row);
     await expect(openSheet(page)).toContainText('不会加入错题本');
     await sheetButton(page, '删除').click();
+    await expect(page.getByTestId('candidate-detail-sheet')).toBeHidden();
     await expect(row).toBeVisible();
     await expect.poll(() => posts.some(path => path.endsWith('/dismiss-candidates'))).toBe(true);
     expect(posts.some(path => path.endsWith('/select'))).toBe(false);
@@ -394,7 +407,7 @@ test('confirm hides selected rows immediately, shows progress, and a second conf
 
     await row('LAG-THREE').getByTestId('pick-checkbox').click();
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 1 题');
-    await row('LAG-THREE').getByTestId('candidate-delete').click();
+    await openSingleDelete(page, row('LAG-THREE'));
     await expect(openSheet(page)).toContainText('去掉这道还没加入的题');
     await sheetButton(page, '删除').click();
     await expect(row('LAG-THREE')).toHaveCount(0);

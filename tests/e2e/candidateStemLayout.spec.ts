@@ -13,8 +13,9 @@ const parts = [
   { role: 'question', number: '3', text: '已知等腰三角形的顶角为 40°，求它的底角。' },
   { role: 'teacher_mark', number: '3', text: '×' },
   { role: 'question', number: '4', text: '已知等腰三角形的顶角为 70°，求它的底角。' },
-  { role: 'question', number: '5', text: '已知等腰三角形的顶角为 80°，求它的底角。' },
+  { role: 'question', number: '5', requiresDiagram: true, text: '已知等腰三角形的顶角为 80°，求它的底角。' },
   { role: 'teacher_mark', number: '5', text: '√' },
+  { role: 'diagram', number: '5', text: '等腰三角形示意图' },
   { role: 'question', number: '6', text: '如图，已知等腰三角形的顶角为 100°，求它的底角。' },
 ] as const;
 
@@ -69,6 +70,16 @@ test('two-line preview distinguishes similar problems at mobile widths and keeps
     await crop.scrollIntoViewIfNeeded();
     await expect.poll(() => crop.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
     expect((await crop.boundingBox())!.width).toBeGreaterThan(100);
+
+    // The source has a separate figure for #5, without a textual “如图” hint.
+    const illustrated = rows.filter({ hasText: '80°' });
+    const listFigure = illustrated.locator('img').first();
+    await expect(listFigure).toBeVisible();
+    const listPath = await listFigure.evaluate((img: HTMLImageElement) => new URL(img.src).pathname);
+    await illustrated.getByTestId('candidate-detail').tap();
+    const detailFigure = page.getByTestId('candidate-detail-sheet').getByTestId('candidate-figure');
+    await expect(detailFigure).toBeVisible();
+    expect(await detailFigure.evaluate((img: HTMLImageElement) => new URL(img.src).pathname)).toBe(listPath);
   } finally { await g.close(); }
 });
 
@@ -131,11 +142,31 @@ test('an unavailable or stale detail cannot delete and still lets the student re
       }, { times: 1 });
       await row.getByTestId('candidate-detail').tap();
       await expect(modal.getByTestId('candidate-detail-error')).toBeVisible();
-      await expect(modal.getByTestId('candidate-delete').and(modal.locator(':enabled'))).toHaveCount(0);
+      await expect(modal.getByTestId('candidate-delete')).toHaveAttribute('aria-disabled', 'true');
+      await expect(modal.getByRole('button', { name: '删除此题' })).toBeDisabled();
       await modal.getByTestId('candidate-detail-close').tap();
       await expect(modal).toBeHidden();
       await expect(row.getByTestId('pick-checkbox')).not.toBeChecked();
       await expect(rows).toHaveCount(6);
     }
+  } finally { await g.close(); }
+});
+
+test('a failed list crop still offers the full image in details without changing the pick', async ({ page }) => {
+  const g = await materialGateway({ pages: [{ parts: [...parts] }] });
+  try {
+    await page.route(/\/crop\?.*\bs=list\b/, route => route.abort());
+    const rows = await upload(page, g);
+    const row = rows.filter({ hasText: '100°' });
+    await row.scrollIntoViewIfNeeded();
+    await expect(row.getByTestId('intake-crop-missing')).toContainText('查看详情');
+    await expect(row.locator('img')).toHaveCount(0);
+    await row.getByTestId('candidate-detail').tap();
+    const modal = page.getByTestId('candidate-detail-sheet');
+    const crop = modal.locator('img[alt="题目裁图"]');
+    await expect.poll(() => crop.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+    await modal.getByTestId('candidate-detail-close').tap();
+    await expect(modal).toBeHidden();
+    await expect(row.getByTestId('pick-checkbox')).not.toBeChecked();
   } finally { await g.close(); }
 });

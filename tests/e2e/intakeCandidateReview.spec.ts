@@ -94,12 +94,21 @@ test('students can select one source page and review an unsaved candidate withou
     await expect(saved.getByTestId('pick-candidate')).toHaveCount(0);
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 0 题');
 
+    // #292: at 360 the stem column is ≥250 CSS px, and the checkbox / 查看详情 hit areas are
+    // separate ≥44×44 targets that do not overlap.
+    const stemBox = await pageA.getByTestId('intake-excerpt').first().boundingBox();
+    expect(stemBox).toBeTruthy();
+    expect(stemBox!.width).toBeGreaterThanOrEqual(250);
     const checkbox = pageA.getByTestId('pick-checkbox').first().boundingBox();
     const detail = pageA.getByTestId('candidate-detail').first().boundingBox();
     const [checkBox, detailBox] = await Promise.all([checkbox, detail]);
-    expect(checkBox!.width).toBeGreaterThan(24);
+    expect(checkBox!.width).toBeGreaterThanOrEqual(44);
+    expect(checkBox!.height).toBeGreaterThanOrEqual(44);
+    expect(detailBox!.width).toBeGreaterThanOrEqual(44);
     expect(detailBox!.height).toBeGreaterThanOrEqual(44);
     expect(checkBox!.x + checkBox!.width).toBeLessThanOrEqual(detailBox!.x + 1);
+    // #292: single delete moved into the detail; no inline row delete remains.
+    await expect(pageA.getByTestId('candidate-delete')).toHaveCount(0);
 
     await pageA.getByTestId('pick-checkbox').first().focus();
     await page.keyboard.press('Tab');
@@ -319,6 +328,8 @@ test('a legacy candidate opens details from the crop it already has and does not
     await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
     const unmarked = page.locator('section.intake-photo[data-state="needsPick"]');
     await expect(unmarked.getByTestId('pick-candidate')).toHaveCount(3, { timeout: 40_000 });
+    // #292: legacy rows have no stem text — each offers its readable crop on its own line.
+    await expect(unmarked.getByTestId('intake-crop')).toHaveCount(3);
     const posts: string[] = [];
     page.on('request', request => { if (request.method() === 'POST') posts.push(new URL(request.url()).pathname); });
     await unmarked.getByRole('button', { name: '查看第 4 题的详情' }).click();

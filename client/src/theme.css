@@ -259,41 +259,34 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-candidates { background: var(--ion-item-background); }
 .intake-thumbs { display: flex; gap: 4px; }
 .intake-thumbs img { width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: #e5e5ea; }
+/* #292：题干优先的候选行。左侧复选框单独表达本次勾选；轻量首行放题号、判断标签和查看详情，
+   题干在下方用整个正文列、最多两行（大字允许增高）。无文字、明确提图或待复核的题另起一行可读裁图。 */
 .intake-candidate {
-  display: flex; align-items: center; gap: 8px; min-height: 64px;
-  padding: 8px 8px 8px 4px; background: var(--ion-item-background); border-top: 1px solid var(--sel-line);
+  display: flex; align-items: flex-start; gap: 8px; min-height: 64px;
+  padding: 0 10px 10px 4px; background: var(--ion-item-background); border-top: 1px solid var(--sel-line);
   scroll-margin-top: 12px; scroll-margin-bottom: var(--intake-dock, 320px);
 }
-.intake-candidate-focus { background: #fff1f1; box-shadow: inset 4px 0 0 #d7282f; }
-.intake-candidate-focus .intake-candidate-text h3 { color: #1c1c1e; }
-.intake-candidate-right .intake-candidate-text h3,
-.intake-candidate-right .intake-candidate-text p { color: var(--sel-muted); font-weight: 500; }
-.intake-check-spacer { flex: none; width: 44px; }
-@media (prefers-color-scheme: dark) {
-  .intake-candidate-focus { background: #3a171b; box-shadow: inset 4px 0 0 #ff6b6b; }
-  .intake-candidate-focus .intake-candidate-text h3 { color: #f5f5f7; }
+.intake-candidate-check { flex: none; width: 44px; display: flex; justify-content: center; }
+.intake-candidate-body { flex: 1; min-width: 0; }
+.intake-candidate-head { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+.intake-candidate-head .intake-number { margin: 0; color: inherit; font-size: .9375rem; font-weight: 600; overflow-wrap: anywhere; }
+.intake-candidate-head .intake-detail-button { margin-left: auto; padding-right: 0; font-weight: 500; }
+.intake-candidate-excerpt {
+  margin: 0; font-size: 1rem; font-weight: 400; line-height: 1.4; overflow-wrap: anywhere; text-wrap: pretty;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+.intake-candidate-note { margin: 2px 0 0; font-size: 14px; color: var(--sel-muted); }
+.intake-candidate-crop { display: block; width: 100%; height: auto; max-height: 160px; object-fit: contain; object-position: left center; margin: 6px 0 0; border-radius: 8px; background: var(--sel-line); }
+.intake-check-spacer { flex: none; width: 44px; }
 .intake-candidate ion-checkbox { flex: none; --size: 24px; padding: 10px; margin: 0; }
-.intake-candidate .row-thumb { margin: 0; flex: none; }
-.intake-candidate-text { flex: 1; min-width: 0; }
-.intake-candidate-text h3 { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.intake-candidate-text p { margin: 2px 0 0; font-size: 14px; color: var(--sel-muted); }
-/* #216：「识别为错题 / 其他题」两组。组标题、分隔线和行内小标签。
-   对比度按 WCAG AA 核过：红底白字 4.96:1；错题组标题浅色 #d7282f/白 4.96:1、深色 #ff6b6b/#1c1c1e 6.13:1；
-   灰标签用 --sel-muted，浅底 4.61:1、深底 >6:1。 */
-.intake-group-heading { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding: 10px 12px 6px; font-size: 14px; font-weight: 700; color: var(--sel-muted); background: var(--ion-item-background); }
-/* 错题组标题是一条红底白字的标签条，和下面的红底行连成一块。 */
-.intake-group-heading-wrong { color: #fff; background: #d7282f; padding: 8px 12px; }
-.intake-group-hint { font-size: 12px; font-weight: 500; opacity: .85; }
-/* 题号放在题目文字前面，一眼能对上纸上的题。 */
+/* #292: keep verdict colour on the label only. The checkbox carries selection. */
+.intake-group-heading { padding: 10px 14px 6px; font-size: 14px; font-weight: 600; color: var(--sel-muted); }
 .intake-number { display: inline-block; margin-right: 6px; font-weight: 700; color: var(--ion-color-primary); }
-.intake-candidate-focus .intake-number { color: #d7282f; }
-.intake-group-divider { height: 2px; margin: 4px 0; background: var(--sel-line); }
-.intake-candidate-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.intake-group-divider { height: 1px; margin: 4px 0; background: var(--sel-line); }
 .intake-tag { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
-.intake-tag-wrong { background: #d7282f; color: #fff; }
+.intake-tag-wrong { color: #bf2329; background: rgba(215, 40, 47, .08); }
 .intake-tag-right, .intake-tag-filed { background: rgba(120, 120, 128, .08); color: var(--sel-muted); }
-@media (prefers-color-scheme: dark) { .intake-group-heading-wrong { color: #fff; background: #b3262c; } .intake-candidate-focus .intake-number { color: #ff6b6b; } }
+@media (prefers-color-scheme: dark) { .intake-tag-wrong { color: #ff8585; background: rgba(255, 107, 107, .12); } }
 .intake-selected { margin: 0; text-align: center; font-size: 14px; line-height: 1.4; color: var(--sel-muted); }
 /* #128: the count is in the main button; a redundant 已选 line stays in the DOM (role=status,
    data-testid) but takes no space. Only hidden-pick info makes it visible again. */
@@ -313,6 +306,10 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .candidate-stem { margin: 0 0 8px; }
 .candidate-select { display: flex; align-items: flex-start; gap: 12px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--sel-line); }
 .candidate-select p { margin: 2px 0 0; }
+/* #292: single delete sits below the select card, separated by its own divider; the confirm sheet still guards it. */
+.candidate-delete-card { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--sel-line); }
+.candidate-delete-card ion-button { margin: 0; min-height: 44px; }
+.candidate-delete-card p { margin: 8px 0 0; font-size: 13px; }
 .candidate-stale { color: var(--sel-muted); }
 @media (max-width: 360px) {
   .intake-detail-button, .intake-page-toggle, .intake-delete-button { font-size: 13px; }
