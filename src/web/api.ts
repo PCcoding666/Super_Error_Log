@@ -27,7 +27,7 @@ import { ACCOUNT_ROLE_LABELS, isAccountRole, type AccountRole } from '../student
 import { getLearningWeek } from '../learning/queries.js';
 import type { Figure } from '../ai/evidence.js';
 import type { LearningCard } from '../learning/contracts.js';
-import { getLearningSource, learningCard, learningImageFragments, materialStoreForItem } from '../learning/sources.js';
+import { getLearningSource, learningCard, materialStoreForItem } from '../learning/sources.js';
 import { intakeDay } from '../learning/redoSchedule.js';
 import {
 addAnswerPhoto,ANSWER_TEXT_MAX_CHARS,answerPhotoImage,deleteAnswerPhoto,editAnswerPhoto,getItemRemarkView,insightState,listAnswerPhotos,NOTE_MAX_CHARS,
@@ -48,7 +48,7 @@ import { dayOrdinal, localDayText } from '../domain/calendarDay.js';
 import { COOKIE, readCookies, readPhotoMarks, setCookie, clearCookie, writePhotoMarks } from './session.js';
 import { matchesNotebook, resolveNotebookStage, stagesInScope } from './notebook.js';
 import { loadPhotos, type PhotoView, type WebContext } from './state.js';
-import { detailPhotos } from './detailPhotos.js';
+import { detailDisplay } from './detailDisplay.js';
 import { stemFirstSentence } from './views/materials.js';
 import { readIntakeCandidateDetail } from './intakeCandidateDetail.js';
 import { buildIntakeGroups } from './intakeGroups.js';
@@ -270,7 +270,6 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
   r.get('/items/:id', handler((request) => {
     const item = findItem(String(request.params.id));
     const evidence = getEvidenceView(item.id);
-    const images = detailPhotos(item.id, item.source.kind, learningImageFragments(item.id));
     const traces = groupTraces(evidence?.observations ?? []);
     const badge = evidence?.badge ?? item.badge;
     const category = categoryForItem(item.id);
@@ -294,7 +293,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const remarkView = getItemRemarkView(item.id, item.source);
     const body: ItemDetailResponse = {
       item: toNotebookItem(item), questionText: evidence?.questionText || item.questionExcerpt || '', badge, revision: evidence?.revision ?? null,
-      images, ...traces, answerPhotos: listAnswerPhotos(item.id).map(photo => toAnswerPhoto(item.id, photo)), editable: !!evidence,
+      ...detailDisplay(item, evidence?.questionText), ...traces, answerPhotos: listAnswerPhotos(item.id).map(photo => toAnswerPhoto(item.id, photo)), editable: !!evidence,
       insight: toItemInsight(insightState(item.id), badge === 'low', figureUrlFor(item.id), insightTrace), remark: remarkView.remark,
       intakeJudgment: remarkView.intakeJudgment, intakeJudgmentHistory: remarkView.intakeJudgmentHistory,
       canDiscard: item.source.kind === 'material' || canDiscardV2Item(item.status),

@@ -2,7 +2,7 @@ import {
   IonActionSheet, IonBackButton, IonButton, IonButtons, IonContent, IonHeader, IonIcon, IonInput, IonItem, IonLabel, IonList, IonModal, IonPage, IonPopover, IonSelect, IonSelectOption,
   IonSkeletonText, IonSpinner, IonTextarea, IonTitle, IonToast, IonToolbar,
 } from '@ionic/react';
-import { cameraOutline, chevronBack, ellipsisHorizontal } from 'ionicons/icons';
+import { cameraOutline, chevronBack, ellipsisHorizontal, expandOutline } from 'ionicons/icons';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
@@ -31,7 +31,8 @@ const WORK_HINT = '只能把认错的字改回纸上实际写的，不能改成�
 const TEXT_HINT = '对照照片，把认错的地方改过来。改完 AI 会按新的内容重新解。';
 
 /**
- * 题目详情：整张上传照片（点开是应用内大图，左上角返回）、题干（识别错了可以改），下面几块：
+ * 题目详情：可靠纯文字题（服务端 textOnly 正面确认）题干在前，原卷收成紧邻的小缩略入口，点一次进整页大图；
+ * 依赖图形、低置信、缺字或证据不足的题保持整张原图在前（点开是应用内大图，左上角返回），题干在后（识别错了可以改）。下面几块：
  * 你写的、批改痕迹（点开看转写、逐段改）；章节与知识点（点按修改分类）；
  * 正确答案（AI 在后台解好的答案、Markdown 解题过程、交互图；也可以拍照录入答案）；讲解视频；
  * AI 判断（收录批改的对错和理由，只读、仅供参考，没有结果时不显示，历史判断单独标注）；
@@ -232,6 +233,29 @@ export function ItemPage(): ReactNode {
     setEditing(true);
   };
   const item = data?.item;
+  // 旧响应没有 textOnly。即使收到展示提示，也不能收起存疑或空白题的原图。
+  const stemFirst = data?.textOnly === true && data.badge === 'ok' && !!data.questionText.trim();
+  const photos = data?.images ?? [];
+  const missingText = photos.length ? '还没有可读的识别文字，请打开原图查看。' : '还没有可读的识别文字。';
+  const stemBlock = data ? <div className="item-stem" data-testid="question-text">
+    <StemText text={data.questionText.trim() ? data.questionText : missingText} />
+    {data.editable ? <div className="item-stem-actions"><IonButton size="small" fill="clear" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">识别错了？改</IonButton></div> : null}
+  </div> : null;
+  const photoButtons = photos.map((image, index) => {
+    const number = photos.length > 1 ? `第 ${index + 1} 张` : '';
+    const label = number ? `原卷 · ${number}` : '查看原卷';
+    return <button key={image.url} type="button" className={stemFirst ? 'item-photo item-photo-thumb' : 'item-photo'}
+      onClick={() => view(image)} aria-label={stemFirst ? label : `${image.title}${number}，查看大图`} data-testid="item-photo">
+      <img src={image.url} alt={image.title} />
+      {stemFirst ? <>
+        <span>{label}{photos.length === 1 ? <span className="item-photo-note" data-testid="item-photo-note">你拍的整张照片</span> : null}</span>
+        <IonIcon aria-hidden="true" icon={expandOutline} />
+      </> : null}
+    </button>;
+  });
+  const photoNote = !photos.length ? '这道题没有保存的原图。'
+    : photos.length > 1 ? `共 ${photos.length} 张原图，点开可以放大。`
+    : photos[0]?.title === '原图' ? '这是你拍的整张照片，点开可以放大。' : '';
   const judgmentHistory = data?.intakeJudgmentHistory ?? [];
   const ready = insight?.state === 'ready' ? insight : null;
   const traceEntries = traceKind === 'work' ? data?.work ?? [] : traceKind === 'marking' ? data?.marking ?? [] : [];
@@ -272,13 +296,16 @@ export function ItemPage(): ReactNode {
       {data && item ? <>
         <h1 className="item-title" ref={setTitleEl}>{item.chapter}</h1>
         <p className="item-subtitle" data-testid="item-category">{[item.shortId, item.grade, item.subject].filter(Boolean).join(' · ')}</p>
-        {data.images.map(image => <button key={image.url} type="button" className="item-photo" onClick={() => view(image)} aria-label={`${image.title}，查看大图`} data-testid="item-photo"><img src={image.url} alt={image.title} /></button>)}
-        {data.images.some(image => image.title === '原图') ? <p className="item-photo-note" data-testid="item-photo-note">这是你拍的整张照片，点开可以放大。</p> : null}
-        <div className="item-stem" data-testid="question-text">
-          <StemText text={data.questionText || '还没有可读的识别文字，请打开上方原图查看。'} />
-          {data.editable ? <div className="item-stem-actions"><IonButton size="small" fill="clear" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">识别错了？改</IonButton></div> : null}
-        </div>
-        {data.badge === 'low' ? <p className="item-hint tone-orange">字可能认错了，以照片为准。</p> : null}
+        {data.badge === 'low' ? <p className="item-hint item-photo-warning tone-orange">{photos.length ? '字可能认错了，以照片为准。' : '识别结果可能不准确。'}</p> : null}
+        {stemFirst && photos.length ? <div className="item-source" data-testid="item-source">
+          {stemBlock}
+          {photoButtons}
+          {photos.length > 1 && photoNote ? <p className="item-photo-note" data-testid="item-photo-note">{photoNote}</p> : null}
+        </div> : <>
+          {photoButtons}
+          {photoNote ? <p className="item-photo-note" data-testid="item-photo-note">{photoNote}</p> : null}
+          {stemBlock}
+        </>}
 
         <IonList inset lines="full" className="item-rows">
           {traceRow('你写的', 'work', data.work, 'item-work')}

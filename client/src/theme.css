@@ -355,6 +355,15 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .item-photo img { display: block; width: 100%; height: auto; }
 .item-photo-note { margin: 0 20px 14px; color: var(--sel-muted); font-size: 13px; }
 .item-stem { margin: 0 20px; padding: 18px 20px; background: var(--ion-item-background); border-radius: 16px; font-size: 20px; line-height: 1.5; }
+/* #295 可靠的文字题把整页原卷作为题干内的一行入口。缩略图保留全页比例。 */
+.item-source { margin: 0 20px; border-radius: 16px; background: var(--ion-item-background); overflow: hidden; }
+.item-source .item-stem { margin: 0; }
+.item-photo-thumb { display: flex; align-items: center; gap: 12px; width: 100%; margin: 0; padding: 10px 20px; border-radius: 0; border-top: .5px solid var(--sel-line); color: var(--ion-text-color); text-align: start; font-size: 16px; line-height: 1.35; }
+.item-photo-thumb:active { background: var(--sel-line); }
+.item-photo-thumb img { width: 38px; height: 52px; border-radius: 4px; object-fit: contain; outline: .5px solid var(--sel-line); }
+.item-photo-thumb ion-icon { margin-inline-start: auto; color: var(--ion-color-primary); font-size: 20px; }
+.item-photo-thumb .item-photo-note { display: block; margin: 2px 0 0; }
+.item .item-photo-warning { margin: 0 20px 12px; }
 .stem-text { white-space: pre-wrap; }
 .stem-table-wrap { margin: 10px -8px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .stem-table { border-collapse: collapse; min-width: 100%; font-size: 15px; line-height: 1.3; text-align: center; font-variant-numeric: tabular-nums; }
