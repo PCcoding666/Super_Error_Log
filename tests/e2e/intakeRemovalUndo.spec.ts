@@ -6,7 +6,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 import { materialGateway, type MaterialGateway } from '../helpers/materialGateway.js';
 import type { FixturePage } from './materialFixture.js';
 
-test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 }, serviceWorkers: 'block', expect: { timeout: 10_000 } });
+test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
 
 const filed = (marker: string, n: number): FixturePage['parts'] => [
   { role: 'question', number: String(n), text: `${marker} 计算 ${n}${n}+${n}。` },

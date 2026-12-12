@@ -151,6 +151,7 @@ it('可重放的乱序序列：失败、过期、重复点击或切换学生都�
       if (expected.length) requests.push(expected);
     } else if (action < 11 && requests.length) {
       const [batch] = requests.splice(draw(requests.length), 1);
+      if (!batch) throw new Error('Missing pending request at step ' + step);
       const failed = batch.filter(() => draw(3) > 0);
       const ids = failed.map(e => e.itemId);
       const eligible = failed.filter(e => !e.retry && latest.get(e.itemId) === e.op);
