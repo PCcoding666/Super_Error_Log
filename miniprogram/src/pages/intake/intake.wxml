@@ -251,4 +251,5 @@
     bindclose="onCloseDetail"
     bindtoggle="onToggleDetailPick"
   />
+  <privacy-popup />
 </view>
