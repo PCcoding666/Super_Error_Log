@@ -402,6 +402,10 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 /* #301: 补拍答案行。相对定位容器让真实文件输入（.file-hit）盖住整行含左右内边距；
    IonItem 包在容器里后不再是 inset 列表的 :last-of-type，底边框在这里补掉。上传中沿用原来禁用行的淡化。 */
 .answer-photo-row { position: relative; }
+.answer-photo-row:has(.file-hit:focus-visible) { outline: 3px solid var(--ion-color-primary); outline-offset: -3px; }
+@supports not selector(:has(*)) {
+  .answer-photo-row:focus-within { outline: 3px solid var(--ion-color-primary); outline-offset: -3px; }
+}
 .answer-photo-row ion-item { --border-width: 0; --inner-border-width: 0; }
 .answer-photo-row:active ion-item { opacity: .72; }
 .answer-photo-row.is-uploading ion-item { opacity: .3; }

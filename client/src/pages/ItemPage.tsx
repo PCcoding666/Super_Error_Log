@@ -182,8 +182,9 @@ export function ItemPage(): ReactNode {
     try { await api.addAnswerPhoto(id, await prepare(file)); polls.current = 0; await reload(); setToast('答案照片收到了，稍后识别好'); }
     catch (caught) {
       // #301: 丢响应（断网等）时写入结果不明，服务器可能已经收下。提示先核对答案照片列表，不自动重传，免得重复登记。
-      if (caught instanceof RequestError && caught.status === 0) setToast('网络断了，这张可能已经传上去了。先核对答案照片列表，没有再重拍。');
-      else setToast(caught instanceof Error ? caught.message : '没传上去，再试一次。');
+      if (caught instanceof RequestError && (caught.status === 0 || caught.code === 'not_json' || caught.status >= 500)) {
+        setToast('这张可能已经传上去了。先核对答案照片列表，没有再重拍。');
+      } else setToast(caught instanceof Error ? caught.message : '没传上去，再试一次。');
     }
     finally { setUploadingAnswer(false); }
   };

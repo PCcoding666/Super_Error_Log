@@ -85,6 +85,12 @@ for (const width of [360, 390, 430]) {
     await expect(input).toHaveAttribute('aria-label', '拍照录入答案');
     expect(await input.evaluate(el => getComputedStyle(el).display)).not.toBe('none');
 
+    // 透明的原生输入获得键盘焦点时，整行应有可见反馈。
+    await page.keyboard.press('Tab');
+    await input.focus();
+    await expect(input).toBeFocused();
+    await expect(row).toHaveCSS('outline-style', 'solid');
+    await input.blur();
     const y = rowBox.y + rowBox.height / 2;
     const points = [
       { name: '左内缩 8px', x: rowBox.x + 8 },
@@ -166,30 +172,48 @@ test('上传中连点不新增请求：输入本身禁用，慢响应期间只�
   expect(await answerPhotos(page, detail)).toHaveLength(1);
 });
 
-test('已写入但丢响应：提示先核对答案照片列表，不自动补发，网络恢复后重读能看到照片', async ({ page, detail }) => {
-  const row = page.getByTestId('answer-photo-add');
-  const input = page.getByTestId('answer-photo-input');
+for (const failure of ['断网', '错误页', '网关异常']) {
+  test(`提交后遇到${failure}：先核对照片，不自动补发，重读可见`, async ({ page, detail }) => {
+    const row = page.getByTestId('answer-photo-add');
+    const input = page.getByTestId('answer-photo-input');
+    await page.route('**/s/api/items/*/answer-photos', async route => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      await route.fetch(); // 服务器已经写入
+      if (failure === '断网') await route.abort();
+      else if (failure === '错误页') await route.fulfill({ status: 502, contentType: 'text/html', body: '<html></html>' });
+      else await route.fulfill({ status: 503, json: { error: 'temporary' } });
+    });
+    await input.tap();
+    await expect.poll(() => detail.choosers.length).toBe(1);
+    await detail.choosers[0]!.setFiles(await jpeg('#e1e8f3'));
+    await expect(page.locator('ion-toast:not(.overlay-hidden)')).toContainText('先核对答案照片列表');
+    await expect(input).toBeEnabled();
+    expect(detail.posts).toHaveLength(1);
+    await page.waitForTimeout(1200);
+    expect(detail.posts).toHaveLength(1); // 不自动补发
+    await expect(row).not.toContainText('已录');
+
+    await page.unroute('**/s/api/items/*/answer-photos');
+    await page.reload(); // 网络恢复后重读这道题
+    await expect(row).toContainText('已录 1 张', { timeout: 20_000 });
+    expect(detail.posts).toHaveLength(1); // 重读也没有补发 POST
+    expect(await answerPhotos(page, detail)).toHaveLength(1);
+    await page.getByTestId('item-answer').scrollIntoViewIfNeeded();
+    await page.getByTestId('item-answer').tap();
+    await expect(page.getByTestId('answer-photo')).toHaveCount(1);
+  });
+}
+
+test('失效会话收到登录页时，沿用重新登录流程，不重放上传', async ({ page, detail }) => {
   await page.route('**/s/api/items/*/answer-photos', async route => {
     if (route.request().method() !== 'POST') return route.fallback();
-    await route.fetch(); // 服务器已经写入
-    await route.abort(); // 响应丢失，客户端不知道结果
+    await route.fulfill({ status: 200, contentType: 'text/html', body: '<html>重新登录</html>' });
   });
-  await input.tap();
+  await page.getByTestId('answer-photo-input').tap();
   await expect.poll(() => detail.choosers.length).toBe(1);
   await detail.choosers[0]!.setFiles(await jpeg('#e1e8f3'));
-  await expect(page.locator('ion-toast:not(.overlay-hidden)')).toContainText('先核对答案照片列表');
-  await expect(input).toBeEnabled();
+  await page.waitForURL(detail.gateway.base + '/s/');
+  await expect(page.getByTestId('item-card')).toHaveCount(1);
   expect(detail.posts).toHaveLength(1);
-  await page.waitForTimeout(1200);
-  expect(detail.posts).toHaveLength(1); // 不自动补发
-  await expect(row).not.toContainText('已录');
-
-  await page.unroute('**/s/api/items/*/answer-photos');
-  await page.reload(); // 网络恢复后重读这道题
-  await expect(row).toContainText('已录 1 张', { timeout: 20_000 });
-  expect(detail.posts).toHaveLength(1); // 重读也没有补发 POST
-  expect(await answerPhotos(page, detail)).toHaveLength(1);
-  await page.getByTestId('item-answer').scrollIntoViewIfNeeded();
-  await page.getByTestId('item-answer').tap();
-  await expect(page.getByTestId('answer-photo')).toHaveCount(1);
+  expect(await answerPhotos(page, detail)).toHaveLength(0);
 });
