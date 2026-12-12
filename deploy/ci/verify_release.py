@@ -179,11 +179,11 @@ def fetch(opener, path, deadline):
         path = '/s/manifest.webmanifest'
     request = urllib.request.Request(PUBLIC_ORIGIN + path, headers=headers, method='GET')
     version = path == '/s/version'
-    received = False
     budget = min(REQUEST_TIMEOUT, remaining)
     try:
-        with wall_limit(budget, RequestDeadline), opener.open(request, timeout=budget) as resp:
-            received = True
+        with wall_limit(budget, RequestDeadline), (
+                _ORIGIN.open_version(opener.open, request, budget) if version
+                else opener.open(request, timeout=budget)) as resp:
             body = resp.read(MAX_BODY + 1)
             if version and not _ORIGIN.complete(resp):
                 return None, 'incomplete_version'
@@ -200,7 +200,7 @@ def fetch(opener, path, deadline):
         # and ambiguous exceptions are never retried as connection failures.
         reason = error.reason if isinstance(error, urllib.error.URLError) else error
         if version:
-            if received or isinstance(error, _ORIGIN.IncompleteResponse):
+            if isinstance(error, _ORIGIN.IncompleteResponse):
                 return None, 'incomplete_version'
             if _ORIGIN.transport_failure(error):
                 if isinstance(reason, ssl.SSLEOFError):
@@ -511,12 +511,13 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
     progress['checks'].append(('version', 'ok' if version_verdict == 'match'
                                else 'version_' + version_verdict))
 
-    probe_surface(fetcher, progress['checks'])
     # 域名版本两次都因网络/超时拿不到响应时，补充独立固定源站证据（证书失败不触发）。
     # 这只是「服务端是否切到这个包」的旁证；学生域名可访问性仍单列待核实，状态不变。
     eligible = {'probe_network', 'probe_timeout', 'version_tls_eof'}
     if origin_reader is not None and err1 in eligible and err2 in eligible:
         progress['origin'] = collect_origin(origin_reader, sleep)
+    # Preserve identity even when later student-entry checks exhaust the budget.
+    probe_surface(fetcher, progress['checks'])
     return _classify(progress, publish_state, publish_outcome)
 
 
@@ -589,10 +590,10 @@ def render(result, expected_commit, expected_run):
                  '行动建议：%s' % action]
     if origin_payload is not None:
         if origin_payload['status'] == 'verified':
-            log_lines.append('源站旁证：固定入口两次一致 commit `%s`，run `%s`；学生正常域名仍待核实，不代表已可用。'
+            log_lines.append('源站旁证：固定入口两次一致 commit `%s`，run `%s`；公开域名版本仍待核实，入口见各项检查。'
                              % (origin_payload['commit'], origin_payload['run']))
         else:
-            log_lines.append('源站旁证：固定入口本次未取得一致版本（%s）；学生域名仍待核实。' % origin_payload['status'])
+            log_lines.append('源站旁证：固定入口本次未取得一致版本（%s）；公开域名版本仍待核实。' % origin_payload['status'])
     summary = ['### 发布后核对：学生入口与线上版本', '',
                '- 结论：**%s**' % title,
                '- 本次发布：commit `%s`，run `%s`' % (commit, run),
@@ -609,10 +610,10 @@ def render(result, expected_commit, expected_run):
         if origin_payload['status'] == 'verified':
             summary.append('- 固定源站入口两次读取一致：commit `%s`，run `%s`。'
                            % (origin_payload['commit'], origin_payload['run']))
-            summary.append('- 仅证明源站服务返回该版本（服务端是否切到这个包）。学生正常域名本次不可达，'
-                           '可访问性仍单列待核实；源站一致不代表学生已可用，也不据此重复要求人工发布。')
+            summary.append('- 仅证明源站服务返回该版本（服务端是否切到这个包）。本次未读到域名版本，'
+                           '其他入口分别报告。源站一致不代表学生已可用，也不据此重复要求人工发布。')
         else:
-            summary.append('- 固定源站入口本次未能给出一致版本（状态：`%s`）。学生域名可访问性仍待核实。'
+            summary.append('- 固定源站入口本次未能给出一致版本（状态：`%s`）。公开域名版本仍待核实。'
                            % origin_payload['status'])
         summary.extend(['', '</details>'])
     summary.extend(['', '原因码：`%s`' % ('`, `'.join(reasons) or 'none'), '',

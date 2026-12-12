@@ -9,6 +9,7 @@ origin but never turns a dead domain into 'verified'.
 import io
 import json
 import socket
+import threading
 import time
 import ssl
 import tempfile
@@ -16,7 +17,7 @@ import unittest
 import urllib.error
 from email.message import Message
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import test_migration_preflight as legacy
 import test_release_evidence as release
@@ -135,6 +136,37 @@ class Preflight(unittest.TestCase):
             with self.subTest(case=index):
                 self.assert_unknown_without_pinned(*items)
 
+    def test_preflight_never_changes_source_after_http_starts(self):
+        preflight = legacy.preflight
+        service = preflight._ORIGIN
+        body = domain_body()
+        for data, partial in [
+            (b'HTTP/1.1 503 Service Unavailable\r\nX-Header: ', True),
+            (b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % (len(body) + 1) + body, False),
+        ]:
+            client, peer = socket.socketpair()
+            with self.subTest(partial=partial), client, peer:
+                peer.sendall(data)
+                if not partial:
+                    peer.shutdown(socket.SHUT_WR)
+                client.settimeout(0.2)
+
+                def connect(connection):
+                    connection.sock = client
+
+                reader = Reader()
+                with patch.object(service._PublicConnection, 'connect', connect):
+                    report = self.report(preflight.public_get, reader)
+                self.assertEqual(report['status'], 'unknown')
+                self.assertEqual(reader.calls, 0)
+
+    def test_response_context_handoff_is_post_http(self):
+        class Interrupted(Body):
+            def __enter__(self):
+                raise TimeoutError()
+
+        self.assert_unknown_without_pinned(Interrupted())
+
     def test_matching_last_key_does_not_rescue_a_conflicting_archive_manifest(self):
         manifest = '{"commit":"%s","commit":"%s","run":"%s"}' % (OTHER['commit'], COMMIT, RUN)
         with patch.object(legacy.json, 'dumps', return_value=manifest):
@@ -221,6 +253,68 @@ class PublicTransport(unittest.TestCase):
             with patch.object(ev._ORIGIN._PublicConnection, 'connect', connect), \
                     patch.object(ev, 'REQUEST_TIMEOUT', 0.15):
                 return ev.fetch(opener, '/s/version', time.monotonic() + 2)
+
+    def test_dns_stall_is_bounded_without_starting_a_late_connection(self):
+        ev = release.ev
+        service = ev._ORIGIN
+        resolver_entered = threading.Event()
+        release_dns = threading.Event()
+        resolved = threading.Event()
+
+        def stalled_resolver(*_args, **_kwargs):
+            resolver_entered.set()
+            release_dns.wait(1.5)
+            resolved.set()
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))]
+
+        # A resolver blocked in libc may not return to Python when SIGALRM
+        # fires. Test the DNS limit independently of the outer wall timer.
+        with patch.object(service.socket, 'getaddrinfo', stalled_resolver), \
+                patch.object(service.socket, 'socket', side_effect=AssertionError('late TCP')) as connect:
+            begin = time.monotonic()
+            try:
+                with self.assertRaises(TimeoutError):
+                    service._bounded_connect(('example.invalid', 443), 0.1)
+                self.assertTrue(resolver_entered.is_set())
+                self.assertLess(time.monotonic() - begin, 1.0)
+            finally:
+                release_dns.set()
+            self.assertTrue(resolved.wait(1.0))
+            connect.assert_not_called()
+
+    def test_bounded_dns_preserves_the_tls_name_when_an_address_fails(self):
+        service = release.ev._ORIGIN
+        first, second, context = Mock(), Mock(), Mock()
+        first.connect.side_effect = ConnectionRefusedError()
+        addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (ip, 443))
+                     for ip in ['192.0.2.1', '192.0.2.2']]
+        with patch.object(service.socket, 'getaddrinfo', return_value=addresses), \
+                patch.object(service.socket, 'socket', side_effect=[first, second]):
+            connection = service._VersionConnection('example.invalid', timeout=2, context=context)
+            connection.connect()
+            first.close.assert_called_once()
+            second.connect.assert_called_once_with(('192.0.2.2', 443))
+            context.wrap_socket.assert_called_once_with(second, server_hostname='example.invalid')
+            connection.close()
+
+    def test_early_identity_evidence_survives_a_later_deadline(self):
+        ev = release.ev
+        progress = ev._new_progress()
+        reader = Reader()
+
+        def stalled(path):
+            if path == '/s/version':
+                return None, 'probe_timeout'
+            raise ev.ProbeDeadline()
+
+        with self.assertRaises(ev.ProbeDeadline):
+            ev.collect('deployed', 'success', COMMIT, RUN, stalled, sleep=lambda _s: None,
+                       origin_reader=reader, progress=progress)
+        self.assertEqual(reader.calls, 2)
+        self.assertEqual(progress['origin'], dict(IDENTITY, status='verified'))
+        receipt = ev._classify(progress, 'deployed', 'success', interrupt_code='probe_timeout')
+        self.assertEqual(receipt['state'], 'unknown')
+        self.assertIn('probe_timeout', receipt['reasons'])
 
     def test_valid_complete_http_body_keeps_the_domain_authoritative(self):
         body = domain_body()

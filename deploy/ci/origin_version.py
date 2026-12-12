@@ -5,15 +5,18 @@ the first HTTP bytes may justify a separate, pinned origin identity check.
 The latter sends no credentials and never grants deployment permission.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 import errno
 import hashlib
 import http.client
 import json
 from pathlib import Path
+import queue
 import re
 import signal
 import socket
 import ssl
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -120,27 +123,101 @@ class IncompleteResponse(http.client.HTTPException):
     """HTTP data arrived. Do not turn a partial response into a connection failure."""
 
 
+_http_started = ContextVar('version_http_started', default=False)
+
+
+@contextmanager
+def open_version(opener, target, timeout):
+    """Guard header parsing, handoff from urllib, body and context exit together."""
+    token = _http_started.set(False)
+    try:
+        response = opener(target, timeout=timeout)
+        _http_started.set(True)
+        with response as opened:
+            yield opened
+    except urllib.error.HTTPError:
+        raise  # Keep the real status for the consumer.
+    except OSError as error:
+        if _http_started.get():
+            raise IncompleteResponse() from error
+        raise
+    finally:
+        _http_started.reset(token)
+
+
 class _Response(http.client.HTTPResponse):
     def begin(self):
         # urllib.open() includes waiting for headers. An interrupted 503 header
         # must not look like a timeout before the first byte. peek() consumes none.
         if not self.fp.peek(1):
             raise ConnectionResetError('empty response')
+        _http_started.set(True)
         try:
             super().begin()
-        except (OSError, http.client.HTTPException) as error:
+        except http.client.HTTPException as error:
             raise IncompleteResponse() from error
 
 
+def _bounded_connect(address, timeout, source_address=None):
+    """Keep DNS within the request budget even if the OS resolver ignores alarms.
+
+    The daemon can only resolve a name. Only the caller may connect, authenticate
+    the original hostname or send a request. No DNS result survives this call.
+    """
+    host, port = address
+    limit = time.monotonic() + timeout
+    resolved = queue.SimpleQueue()
+
+    def resolve():
+        try:
+            resolved.put(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+        except OSError as error:
+            resolved.put(error)
+
+    threading.Thread(target=resolve, daemon=True).start()
+    try:
+        addresses = resolved.get(timeout=max(0, limit - time.monotonic()))
+    except queue.Empty:
+        raise TimeoutError() from None
+    if isinstance(addresses, OSError):
+        raise addresses
+    last_error = OSError('no address')
+    for family, kind, proto, _, remote in addresses:
+        remaining = limit - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError()
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(remaining)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(remote)
+            return sock
+        except OSError as error:
+            sock.close()
+            last_error = error
+        except BaseException:
+            sock.close()
+            raise
+    raise last_error
+
+
 class _PublicConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Retain stdlib HTTPSConnection's normal TLS handshake and hostname.
+        # Only the plain TCP dialer changes.
+        self._create_connection = _bounded_connect
+
+
+class _VersionConnection(_PublicConnection):
     response_class = _Response
 
 
 class PublicHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        if req.selector != VERSION_PATH:
-            return super().https_open(req)
-        return self.do_open(_PublicConnection, req, context=self._context)
+        connection = _VersionConnection if req.selector == VERSION_PATH else _PublicConnection
+        return self.do_open(connection, req, context=self._context)
 
 
 def transport_failure(exc):

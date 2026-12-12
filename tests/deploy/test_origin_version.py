@@ -585,6 +585,8 @@ class ReleaseOriginEvidence(unittest.TestCase):
         self.assertIn('<details>', summary)
         self.assertIn('源站版本旁证', summary)
         self.assertIn('不代表学生已可用', summary)
+        self.assertNotIn('域名本次不可达', summary)
+        self.assertIn('本次未读到域名版本', summary)
         for blob in (line, log_text, summary):
             self.assertNotIn(ov.FIXED_IP, blob)
 

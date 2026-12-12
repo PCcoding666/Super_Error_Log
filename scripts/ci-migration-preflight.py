@@ -226,11 +226,9 @@ def public_get(url, timeout):
 
 def _domain_identity(urlopen, pinned_reader=None):
     """Only a failed opening may select the fixed origin, never the body phase."""
-    received = False
     try:
         with _ORIGIN.wall_limit(10, TimeoutError):
-            with urlopen(PUBLIC_VERSION_URL, timeout=10) as response:
-                received = True
+            with _ORIGIN.open_version(urlopen, PUBLIC_VERSION_URL, 10) as response:
                 if getattr(response, 'status', 200) != 200:
                     raise PreflightError('version-unavailable')
                 value = _ORIGIN.decode(response.read(MAX_VERSION_BYTES + 1))
@@ -238,7 +236,7 @@ def _domain_identity(urlopen, pinned_reader=None):
                     raise PreflightError('version-unavailable')
                 return value, 'public-domain'
     except Exception as error:
-        if received or pinned_reader is None or not _ORIGIN.transport_failure(error):
+        if pinned_reader is None or not _ORIGIN.transport_failure(error):
             if isinstance(error, urllib.error.HTTPError):
                 error.close()
             raise PreflightError('version-unavailable') from None
@@ -455,7 +453,7 @@ def render_summary(report):
         lines.append('')
         lines.append('- 线上基准（已验证）：commit `%s`，run `%s`' % (baseline['commit'][:12], baseline['run']))
         if report.get('baselineSource') == 'pinned-origin':
-            lines.append('  - 来源：固定源站入口（仓库固定证书只读核对）。公开学生域名本次不可达，已单列；'
+            lines.append('  - 来源：固定源站入口（仓库固定证书只读核对）。本次未读到公开域名的版本信息。'
                          '源站版本一致不代表学生域名已可访问，域名可访问性仍待核实。')
     protected = report['protected']
     if protected:
