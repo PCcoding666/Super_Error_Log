@@ -245,3 +245,33 @@ for (const split of [false, true]) {
     } finally { await g.close(); }
   });
 }
+
+test('duplicate bytes in the next batch do not revive a rejected question', async ({ page }) => {
+  const g = await materialGateway({ pages: [paper('1', 'DUPLICATE')] });
+  try {
+    await login(page, g);
+    const file = await image(100);
+    await page.locator('#home-capture-input').setInputFiles(file);
+    const old = checkbox(page, 'DUPLICATE');
+    const done = page.getByTestId('intake-done');
+    await expect(old).toBeChecked({ timeout: 30_000 });
+    await old.click();
+    await expect(done).toHaveText('完成');
+    await done.click();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    const submitted = trackSubmittedIds(page);
+    const second = page.waitForResponse(r => r.url().endsWith('/s/materials/uploads'));
+    await page.locator('#home-capture-input').setInputFiles(file);
+    expect(await (await second).json()).toMatchObject({ duplicate: true, created: false });
+    await expect(old).toBeVisible();
+    await expect(page.locator('[data-upload-state]')).toHaveCount(0);
+    await expect.soft(old).not.toBeChecked();
+    expect.soft(await done.innerText()).toBe('完成');
+    await done.click();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    expect.soft(submitted).toEqual([]);
+    const saved = await g.snapshot();
+    expect(saved.material_asset).toHaveLength(1);
+    expect(saved.error_item ?? []).toHaveLength(0);
+  } finally { await g.close(); }
+});
