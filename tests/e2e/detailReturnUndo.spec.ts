@@ -88,9 +88,19 @@ test('直链详情移除后回错题本，恢复失败仍能重试，刷新后�
     restores.push(new URL(route.request().url()).pathname);
     return restores.length === 1 ? route.abort() : route.continue();
   });
-  await undo(tab).tap();
-  await expect(tab.getByText(/没能恢复|恢复失败/)).toBeVisible();
-  await undo(tab).tap();
+  // The retry must work even if the notebook refresh from the failed attempt is still pending.
+  let release!: () => void;
+  const slowRefresh = new Promise<void>(resolve => { release = resolve; });
+  await tab.route('**/s/api/notebook*', async route => {
+    await slowRefresh;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await undo(tab).tap();
+    await expect(tab.getByText(/没能恢复|恢复失败/)).toBeVisible();
+    await undo(tab).tap();
+  } finally { release(); }
+  await expect.poll(() => restores.length).toBe(2);
   await expect(tab.getByTestId('item-card')).toContainText('12 + 5');
   await tab.reload();
   await expect(tab.getByTestId('item-card')).toContainText('12 + 5');
