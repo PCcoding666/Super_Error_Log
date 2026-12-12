@@ -28,7 +28,12 @@ export function HomePage(): ReactNode {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const query = useMemo(() => ({ subject: params.get('subject') ?? '', grade: params.get('grade') ?? '', chapter: params.get('chapter') ?? '', tag: params.get('tag') ?? '', q: params.get('q') ?? '' }), [params]);
-  const { data, error, loading, reload } = useLoad(() => api.notebook(query), [query.subject, query.grade, query.chapter, query.tag, query.q]);
+  const queryKey = JSON.stringify(query);
+  const { data: loaded, error, loading, reload } = useLoad(async () => ({
+    ...await api.notebook(query), queryKey,
+  }), [queryKey]);
+  // 退出搜索后若原条件的请求失败，保留重试入口，避免把搜索结果显示成全部错题。
+  const data = error && loaded?.queryKey !== queryKey ? null : loaded;
   useIonViewWillEnter(() => { void reload(); });
   // 还有照片或材料在找题：每 3 秒取一次，和录入页一样。提示和题目不用离开这一页也会出现。失败的任务不占 finding，所以不会一直轮询。
   const finding = (data?.finding ?? 0) > 0;
@@ -54,8 +59,7 @@ export function HomePage(): ReactNode {
   const scrollerEl = useRef<HTMLElement | null>(null);
   // 进入搜索时记下实际滚动容器的位置与视图；退出后还原。筛选条件由上一条站内历史承载，无需另存。
   const restoreRef = useRef<{ top: number; view: string } | null>(null);
-  // 当前这份 data 对应的搜索词：退出搜索后据此判断「原条件的响应已渲染」，再还原位置。
-  const dataQueryRef = useRef<string | null>(null);
+  const composing = useRef(false);
   // 筛选用的 action sheet 走命令式 present（见 lib/sheets.ts），上一张收起的回调不会把刚打开的这张关掉。
   const [confirming, setConfirming] = useState(false);
   const toastSequence = useRef(0);
@@ -159,7 +163,7 @@ export function HomePage(): ReactNode {
   // 预挂载的搜索条就绪后缓存原生输入，点击手势里才能同步聚焦（不等异步回调）。
   const setSearchbar = useCallback((node: HTMLIonSearchbarElement | null) => {
     searchbarEl.current = node;
-    if (!node) { searchInputEl.current = null; return; }
+    if (!node) { searchInputEl.current = null; composing.current = false; return; }
     void node.getInputElement().then(input => { if (searchbarEl.current === node) searchInputEl.current = input; });
   }, []);
   const focusSearchInput = (): void => {
@@ -188,8 +192,6 @@ export function HomePage(): ReactNode {
     if (searchMarked) navigate(-1);
     else patch({ q: '' });
   };
-  // 记录每份 data 对应的搜索词，供退出后判断原条件响应是否已渲染。
-  useEffect(() => { dataQueryRef.current = query.q; }, [data]);
   // 直链带 q 且无标记：先把当前记录替换为同筛选的无 q 首页，再压入原搜索页一次，保证返回仍留在错题本。
   useEffect(() => {
     if (!query.q || searchMarked) return;
@@ -214,7 +216,7 @@ export function HomePage(): ReactNode {
   useEffect(() => {
     const pending = restoreRef.current;
     if (!pending || searchOpen || query.q) return;
-    if (dataQueryRef.current !== query.q) return;
+    if (data?.queryKey !== queryKey) return;
     restoreRef.current = null;
     const apply = (): void => {
       const scroller = scrollerEl.current;
@@ -224,8 +226,9 @@ export function HomePage(): ReactNode {
     };
     if (pending.view !== view) setView(pending.view);
     apply();
-    window.setTimeout(apply, 50);
-  }, [data, searchOpen, query.q, view, setView]);
+    const timer = window.setTimeout(apply, 50);
+    return () => window.clearTimeout(timer);
+  }, [data, searchOpen, query.q, queryKey, view, setView]);
 
   const cancel = { text: '取消', role: 'cancel' as const };
   const showSubjectSheet = (): void => { void presentActionSheet({ header: '学科', buttons: [...(data?.subjects ?? []).map(name => ({ text: name, role: name === data?.subject ? 'selected' : undefined, handler: () => patch({ subject: name, grade: '', chapter: '', tag: '', q: '' }) })), cancel] }); };
@@ -310,14 +313,29 @@ export function HomePage(): ReactNode {
       </IonToolbar>
     </IonHeader> : null}
     <IonContent fullscreen className="home" scrollEvents={false} ref={setContent}>
-      {!selecting ? <div className="home-top">
+      {!selecting ? <div className="home-top"
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={event => {
+          composing.current = false;
+          // 部分输入法最后一次 input 仍带 isComposing，只在选词完成时读原生值。
+          const input = event.target;
+          if (searchActive.current && input instanceof HTMLInputElement && input === searchInputEl.current && input.value !== query.q) {
+            patch({ q: input.value });
+          }
+        }}>
         <div className={`capsule${searchVisible ? ' capsule-hidden' : ''}`} ref={capsuleEl}>
           <IonButton fill="clear" aria-label="视图与筛选" data-testid="notebook-filters" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={optionsOutline} slot="icon-only" /></IonButton>
           <IonButton fill="clear" type="button" aria-label="设置" data-testid="settings-link" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} slot="icon-only" /></IonButton>
         </div>
         {/* #300: 等高搜索条替换吸顶胶囊，框和取消都在可见视口。无托盘时预挂载隐藏且不可聚焦，点击手势里同步显示并聚焦。 */}
         {mountSearchbar ? <IonSearchbar key={searchSession} ref={setSearchbar} value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
-          onIonInput={event => { if (searchActive.current && event.target === searchbarEl.current) patch({ q: String(event.detail.value ?? '') }); }} onIonCancel={exitSearch}
+          onIonInput={event => {
+            const input = event.detail.event;
+            if (!searchActive.current || event.target !== searchbarEl.current || composing.current) return;
+            if (input instanceof InputEvent && input.isComposing) return;
+            const q = String(event.detail.value ?? '');
+            if (query.q !== q) patch({ q });
+          }} onIonCancel={exitSearch}
           className={`home-search${searchVisible ? '' : ' search-premount'}`} /> : null}
       </div> : null}
       <IonPopover isOpen={menuEvent !== null} event={menuEvent ?? undefined} onDidDismiss={() => setMenuEvent(null)} dismissOnSelect side="bottom" alignment="end" className="filter-popover">
@@ -360,6 +378,7 @@ export function HomePage(): ReactNode {
         {data.total ? <IonButton fill="clear" onClick={() => {
           // 清除全部筛选是一次显式重置：就地替换为无标记首页，丢掉搜索会话与位置还原，避免叠出第二条搜索历史。
           searchActive.current = false;
+          setSearchSession(value => value + 1);
           restoreRef.current = null;
           setSearchOpen(false);
           const next = new URLSearchParams(params);

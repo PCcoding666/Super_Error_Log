@@ -304,3 +304,114 @@ test('#291 托盘互斥：托盘开着隐藏搜索浮钮，未搜索不挂载搜
     await expect(page.locator('ion-searchbar')).toHaveCount(0);
   } finally { await gateway.close(); }
 });
+
+test('已有章节和知识点筛选：列表与网格都等慢响应后恢复，取消与系统后退不丢条件', async ({ page }) => {
+  const gateway = await materialGateway();
+  let release = (): void => {};
+  try {
+    let delayed = false;
+    let waiting = false;
+    await page.route('**/s/api/notebook*', async route => {
+      const url = new URL(route.request().url());
+      if (delayed && !url.searchParams.get('q')) {
+        waiting = true;
+        await new Promise<void>(resolve => { release = resolve; });
+      }
+      await route.fulfill({ json: syntheticNotebook(url) });
+    });
+    await login(page, gateway);
+    const cards = page.getByTestId('item-card');
+    await expect(cards).toHaveCount(30);
+    const filters = new URLSearchParams({ chapter: '二次函数', tag: '顶点' });
+    await page.goto(gateway.base + '/s/?' + filters.toString());
+    await expect(cards).toHaveCount(30);
+    for (const view of ['list', 'grid']) {
+      if (view === 'grid') {
+        await page.getByTestId('notebook-filters').tap();
+        await page.locator('ion-popover.filter-popover').getByText('网格', { exact: true }).tap();
+        await expect(page.locator('ion-popover.filter-popover')).toBeHidden();
+        await expect(page.locator('.notebook-grid [data-testid="item-card"]')).toHaveCount(30);
+      }
+      for (const exit of ['cancel', 'back']) {
+        await scrollTo(page, SCROLL);
+        expect((await scrollerState(page))!.scrollTop).toBe(SCROLL);
+        await page.getByTestId('corner-search').tap();
+        await expectSearchInViewport(page);
+        await searchInput(page).fill('函数题 07');
+        await expect(cards).toHaveCount(1);
+        waiting = false;
+        delayed = true;
+        if (exit === 'cancel') await cancelButton(page).tap();
+        else await page.goBack();
+        await expect.poll(() => waiting).toBe(true);
+        await expect(page.locator('.capsule')).toBeVisible();
+        await expect(cards).toHaveCount(1);
+        expect(new URL(page.url()).searchParams.toString()).toBe(filters.toString());
+        delayed = false;
+        release();
+        await expect(cards).toHaveCount(30);
+        await expect(page.getByTestId('clear-chapter-filter')).toContainText('二次函数');
+        await expect(page.getByTestId('clear-tag-filter')).toContainText('顶点');
+        await expect.poll(async () => Math.abs((await scrollerState(page))!.scrollTop - SCROLL)).toBeLessThanOrEqual(2);
+      }
+    }
+  } finally { release(); await gateway.close(); }
+});
+
+test('中文候选停留超过防抖时长也不提交拼音，选词后才检索', async ({ page }) => {
+  const gateway = await materialGateway();
+  try {
+    const submitted: string[] = [];
+    await page.route('**/s/api/notebook*', route => {
+      const url = new URL(route.request().url());
+      const q = url.searchParams.get('q');
+      if (q) submitted.push(q);
+      return route.fulfill({ json: syntheticNotebook(url) });
+    });
+    await login(page, gateway);
+    await expect(page.getByTestId('item-card')).toHaveCount(30);
+    await page.getByTestId('corner-search').tap();
+    await expectSearchInViewport(page);
+    await searchInput(page).evaluate(el => {
+      el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      (el as HTMLInputElement).value = 'hanshu';
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+    });
+    await page.waitForTimeout(520);
+    expect(submitted).toEqual([]);
+    await expect(page).not.toHaveURL(/q=/);
+    await searchInput(page).evaluate(el => {
+      (el as HTMLInputElement).value = '函数';
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));
+      el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '函数' }));
+    });
+    await expect.poll(() => submitted).toEqual(['函数']);
+    await expect(searchInput(page)).toBeFocused();
+  } finally { await gateway.close(); }
+});
+
+test('取消搜索后原列表加载失败，隐藏过期结果，重试成功再还原位置', async ({ page }) => {
+  const gateway = await materialGateway();
+  try {
+    let offline = false;
+    await page.route('**/s/api/notebook*', route => offline
+      ? route.abort('failed')
+      : route.fulfill({ json: syntheticNotebook(new URL(route.request().url())) }));
+    await login(page, gateway);
+    const cards = page.getByTestId('item-card');
+    await expect(cards).toHaveCount(30);
+    await scrollTo(page, SCROLL);
+    await page.getByTestId('corner-search').tap();
+    await searchInput(page).fill('函数题 07');
+    await expect(cards).toHaveCount(1);
+    offline = true;
+    await cancelButton(page).tap();
+    const retry = page.getByRole('button', { name: '再试一次' });
+    await expect(retry).toBeVisible();
+    await expect(cards).toHaveCount(0);
+    offline = false;
+    await retry.tap();
+    await expect(cards).toHaveCount(30);
+    await expect.poll(async () => Math.abs((await scrollerState(page))!.scrollTop - SCROLL)).toBeLessThanOrEqual(2);
+  } finally { await gateway.close(); }
+});
