@@ -326,7 +326,7 @@ export function ItemPage(): ReactNode {
 
         <h2 className="item-section-title">正确答案</h2>
         <IonList inset lines="full" className="item-section">
-          <IonItem button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
+          <IonItem className="detail-status" button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
             <IonLabel className="ion-text-wrap">查看答案和解题过程<p><span className="detail-note">{answerNote}</span></p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
             {insight?.state === 'failed' && insight.retryable ? <IonButton slot="end" size="small" onClick={event => { event.stopPropagation(); retryInsight(); }} data-testid="insight-retry">重试</IonButton> : null}
           </IonItem>
@@ -341,7 +341,7 @@ export function ItemPage(): ReactNode {
 
         <h2 className="item-section-title">讲解视频</h2>
         <IonList inset lines="full" className="item-section">
-          <IonItem data-testid="item-explainer">
+          <IonItem className="detail-status" data-testid="item-explainer">
             <IonLabel className="ion-text-wrap">
               {/* #306 状态文字放在段内 span 上自带语义色：Ionic 会给 ion-label 的直接子段落刷灰，盖掉段上的 .muted / .tone-orange。 */}
               {explainer === null ? <p className="muted" data-testid="explainer-status"><span className="detail-note">稍后就好</span></p>

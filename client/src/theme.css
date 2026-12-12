@@ -412,6 +412,8 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 /* #306 详情次要提示：Ionic 给 ion-label 直接子段落刷的灰（scoped ::slotted(p)）优先级高过段上的 .muted，
    语义次要色写在段内 span 自己的颜色上，明暗模式都用 --sel-muted，不改全局变量。 */
 .item-section .detail-note { color: var(--sel-muted); }
+/* 切换主题时，文字和底色要在同一帧更新。保留点按时的透明度反馈。 */
+.item-section .detail-status::part(native) { transition-property: opacity; }
 .item-section ion-label > ion-button { margin: 0 0 6px; }
 .text-edit { padding: 16px 20px; }
 .text-edit ion-textarea { --background: var(--ion-item-background); --padding-start: 12px; --padding-end: 12px; --padding-top: 10px; --padding-bottom: 10px; border-radius: 12px; font-size: 17px; }

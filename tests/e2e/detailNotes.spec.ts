@@ -67,25 +67,21 @@ function contrast(first: string, second: string): number {
 
 /**
  * 容器里实际承载这段文字的最深元素（段落本身，或段内 span）的计算前景色，
- * 和它身后第一层不透明的合成底色。找不到这段文字就报 found=false，绝不拿容器颜色冒充。
+ * 和它身后第一层不透明的合成底色。找不到这段文字就失败。
  */
-async function textColors(container: Locator, text: string): Promise<{ found: boolean; color: string; background: string; node: string }> {
+async function textColors(container: Locator, text: string): Promise<{ color: string; background: string; node: string }> {
   return container.evaluate((element, expected) => {
-    let target: Element = element;
-    let depth = 0;
-    let found = false;
-    const depthOf = (node: Element): number => {
-      let value = 0;
-      for (let current: Element | null = node; current && current !== element; current = current.parentElement) value += 1;
-      return value;
-    };
-    for (const node of [element, ...element.querySelectorAll('*')]) {
-      if ((node.textContent ?? '').trim() === expected) {
-        found = true;
-        const value = depthOf(node);
-        if (value >= depth) { target = node; depth = value; }
+    // 从实际绘制的文本节点出发。React 会把数字和相邻文案拆成多个节点。
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let target: HTMLElement | null = null;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent?.textContent?.trim() === expected && parent.getClientRects().length) {
+        target = parent;
+        break;
       }
     }
+    if (!target) throw new Error('没有可见的提示文字：' + expected);
     const color = getComputedStyle(target).color;
     let background = '';
     for (let node: Element | null = target; node && !background; node = node.parentElement) {
@@ -98,7 +94,7 @@ async function textColors(container: Locator, text: string): Promise<{ found: bo
         if (!background && value !== 'rgba(0, 0, 0, 0)' && value !== 'transparent') background = value;
       }
     }
-    return { found, color, background, node: target.tagName.toLowerCase() };
+    return { color, background, node: target.tagName.toLowerCase() };
   }, text);
 }
 
@@ -106,11 +102,8 @@ async function textColors(container: Locator, text: string): Promise<{ found: bo
 async function expectReadable(page: Page, container: Locator, text: string, where: string): Promise<void> {
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme });
-    // Ionic 的 .item-native 底色带 background-color 200ms 过渡：切明暗后等卡片底色落定再取样，
-    // 否则会量到白→深灰中途的混色。
-    await page.waitForTimeout(300);
-    const { found, color, background, node } = await textColors(container, text);
-    expect(found, `${where}：页面上要有「${text}」这段文字`).toBe(true);
+    // 不用固定延迟掩盖文字与背景不同步时的低对比度。
+    const { color, background, node } = await textColors(container, text);
     const ratio = contrast(color, background);
     expect(ratio, `${where}「${text}」（${colorScheme}，${node}）：${color} 在 ${background} 上只有 ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
   }
@@ -145,7 +138,6 @@ const EXPLAINER_NONE: ItemExplainer = { state: 'none', remainingToday: 5 };
 const WARNING_TEXT = '识别出的题目文字可能有错，讲解以照片为准。';
 
 test('答案说明各状态：文字明确，明暗两种模式对卡片背景对比度都 ≥ 4.5:1', async ({ page, gateway }) => {
-  test.setTimeout(120_000);
   await fileOneItem(page, gateway);
   await page.getByTestId('item-card').first().click();
   await expect(page.getByTestId('item-answer')).toBeVisible({ timeout: 15_000 });
@@ -174,7 +166,6 @@ test('答案说明各状态：文字明确，明暗两种模式对卡片背景�
 });
 
 test('讲解状态各状态：文字明确，明暗两种模式对卡片背景对比度都 ≥ 4.5:1', async ({ page, gateway }) => {
-  test.setTimeout(120_000);
   await fileOneItem(page, gateway);
   await page.getByTestId('item-card').first().click();
   await expect(page.getByTestId('item-explainer')).toBeVisible({ timeout: 15_000 });
