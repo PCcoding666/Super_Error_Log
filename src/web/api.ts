@@ -28,7 +28,7 @@ import type { LearningCard } from '../learning/contracts.js';
 import { getLearningSource, learningCard, learningImageFragments, materialStoreForItem } from '../learning/sources.js';
 import { intakeDay } from '../learning/redoSchedule.js';
 import {
-addAnswerPhoto,ANSWER_TEXT_MAX_CHARS,answerPhotoImage,deleteAnswerPhoto,editAnswerPhoto,getItemNote,insightState,listAnswerPhotos,NOTE_MAX_CHARS,
+addAnswerPhoto,ANSWER_TEXT_MAX_CHARS,answerPhotoImage,deleteAnswerPhoto,editAnswerPhoto,getItemRemarkView,insightState,listAnswerPhotos,NOTE_MAX_CHARS,
 prioritizeInsight,requestInsight,retryAnswerPhoto,saveItemNote,type AnswerPhotoRecord,type InsightState,
 } from '../v2/insightService.js';
 import { directCorrection, getEvidenceView } from '../v2/correctionService.js';
@@ -287,10 +287,13 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     }));
     const insightTrace = latestTraceForEntity(traceDir(), 'item', item.id, ['insight']);
     const itemTrace = latestTraceForEntity(traceDir(), 'item', item.id);
+    // #286: 我的笔记（个人内容）与只读 AI 判断分开；读取不改写旧 item_note。
+    const remarkView = getItemRemarkView(item.id, item.source);
     const body: ItemDetailResponse = {
       item: toNotebookItem(item), questionText: evidence?.questionText || item.questionExcerpt || '', badge, revision: evidence?.revision ?? null,
       images, ...traces, answerPhotos: listAnswerPhotos(item.id).map(photo => toAnswerPhoto(item.id, photo)), editable: !!evidence,
-      insight: toItemInsight(insightState(item.id), badge === 'low', figureUrlFor(item.id), insightTrace), remark: getItemNote(item.id),
+      insight: toItemInsight(insightState(item.id), badge === 'low', figureUrlFor(item.id), insightTrace), remark: remarkView.remark,
+      intakeJudgment: remarkView.intakeJudgment, intakeJudgmentHistory: remarkView.intakeJudgmentHistory,
       canDiscard: item.source.kind === 'material' || canDiscardV2Item(item.status),
       category: { grade: category.grade, subject: category.subject, chapter: category.chapter, stages, subjects, chapterOptions },
       materialUrl: item.source.kind === 'material' && item.source.questionId ? `/s/materials/questions/${item.source.questionId}` : null,

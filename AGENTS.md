@@ -37,7 +37,7 @@ Verified against `package.json` (requires Node >= 24):
   - *Exception (#209)*: With `SEL_INTAKE_FAST_MODE=1`, a single-page extract is one model call accepted after a code structure check and recorded as `passed` (legacy rule still applies when off and to multi-page sets).
   - *Background verification (#215)*: With `SEL_INTAKE_BACKGROUND_VERIFY=1` (and fast mode on), persisted single-page fast results are re-checked by a background locate/read/verify lane; only verified question-stem text is silently corrected (never verdicts, marks, inclusion, boxes, or classification), and students see no checking or corrected state.
 - **Domain rules (do not weaken)**:
-  - AI only extracts and suggests — mistake reflections must be submitted by the student (and since #213 AI does not infer mistake causes).
+  - AI extracts questions, judges answers and generates reference solutions and explanations. Show the intake outcome and reason under 「AI 判断」. Students write or dictate their own 「我的笔记」. Keep historical judgments labeled and preserve student authorship of mistake causes and reflections (#213).
   - Parents see aggregate stats only, never questions or reflections.
   - Student photos are sent only to domestic (China) AI providers.
 - **Upload & WebView compatibility**: Browser converts decodable images (including HEIC on supported Safari) to real JPEG (longest edge 4096). Preserve timeout/retry/idempotency in `client/src/lib/uploader.ts` (ported from `src/web/photoUpload.ts`) and keep `<input type="file" class="file-hit">` covering its button with real dimensions > 40px (never `display: none` or 1px JS `.click()` triggers, which fail on Xiaomi/Android WebViews). Server limits still apply.

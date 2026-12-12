@@ -4,6 +4,7 @@
  */
 import { expect, test, type Page } from '@playwright/test';
 import sharp from 'sharp';
+import { MOCK_TRANSCRIPT } from '../../src/ai/asr.js';
 
 const WEB = 'http://127.0.0.1:3196';
 const CONTROL = 'http://127.0.0.1:3197';
@@ -207,7 +208,7 @@ test('错题本首页：Inset 分组列表对齐、激活筛选胶囊清除与 3
   await expect(page.getByTestId('item-card')).toHaveCount(4);
 });
 
-test('详情页：照片、题干、你写的、批改痕迹、章节与知识点、正确答案、错因备注；章节可改；移除后回到错题本', async ({ page }) => {
+test('详情页：照片、题干、你写的、批改痕迹、章节与知识点、正确答案、我的笔记；章节可改；移除后回到错题本', async ({ page }) => {
   await pair(page);
   await page.getByTestId('item-card').first().click();
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
@@ -236,9 +237,9 @@ test('详情页：照片、题干、你写的、批改痕迹、章节与知识�
   await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
   await expect(page.getByTestId('trace-sheet')).toHaveClass(/overlay-hidden/);
   // AI 解答在后台排队生成（mock 模式很快），正确答案点开是 Markdown 渲染的解题过程和交互图。
-  // 错因块只有学生自己的备注，没有 AI 推测（#213）。
+  // 我的笔记只展示学生记录的内容（#213）。
   await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考');
-  await expect(page.getByTestId('item-cause')).toContainText('我的备注');
+  await expect(page.getByRole('heading', { name: '我的笔记', exact: true })).toBeVisible();
   await expect(page.getByTestId('item-mistake')).toHaveCount(0);
   await expect(page.getByText('AI 推测')).toHaveCount(0);
   await expect(page.getByText('【mock】你写的')).toHaveCount(0);
@@ -255,11 +256,13 @@ test('详情页：照片、题干、你写的、批改痕迹、章节与知识�
   await expect(steps).not.toContainText('$');
   await page.getByTestId('solution-close').click();
   await expect(page.getByTestId('solution-sheet')).toHaveClass(/overlay-hidden/);
-  // 备注：停笔自动保存，刷新后还在。
-  await page.getByTestId('item-remark').locator('textarea').fill('两轮是平方，不是乘 2');
+  const note = page.getByRole('textbox', { name: '我的笔记', exact: true });
+  await expect(note).toHaveValue('');
+  // 停笔自动保存，刷新后还在。
+  await note.fill('两轮是平方，不是乘 2');
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
   await page.reload();
-  await expect(page.getByTestId('item-remark').locator('textarea')).toHaveValue('两轮是平方，不是乘 2');
+  await expect(note).toHaveValue('两轮是平方，不是乘 2');
   await expect(page.getByTestId('item-chapter')).toContainText('一元一次方程');
   await expect(page.getByTestId('item-tags')).toContainText('一元一次方程');
   await page.getByTestId('item-chapter').click();
@@ -291,11 +294,10 @@ test('详情页：照片、题干、你写的、批改痕迹、章节与知识�
   await expect(page.getByTestId('item-card')).toHaveCount(3);
 });
 
-test('详情页：识别错了能改、拍照录入答案、语音记备注', async ({ page }) => {
+test('详情页：识别错了能改、拍照录入答案、旧备注可继续打字和语音记笔记', async ({ page }) => {
   await pair(page);
   await page.getByTestId('item-card').first().click();
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
-  await expect(page.getByTestId('item-cause')).toContainText('我的备注');
   // 改题干：改完页面上换成新文字，解答按新内容重新排队、很快又好了。
   await page.getByTestId('stem-edit').click();
   const input = page.locator('ion-modal[data-testid="text-edit"] textarea');
@@ -326,13 +328,28 @@ test('详情页：识别错了能改、拍照录入答案、语音记备注', as
   await expect(page.getByTestId('solution-steps')).toContainText('对照你拍的答案', { timeout: 20_000 });
   await page.getByTestId('solution-close').click();
   await expect(page.getByTestId('solution-sheet')).toHaveClass(/overlay-hidden/);
-  // 语音记备注：说一段，转好的文字接在备注后面并保存。
+  // 用既有的备注接口预存旧内容，打开同一道题继续补写。
+  const existingNote = 'AI 判断：做错\n上周我写下的问题：画张草图会不会更直观？';
+  const itemId = url(page).split('/').at(-1);
+  const seeded = await page.request.post(`${WEB}/s/api/items/${itemId}/remark`, { data: { text: existingNote } });
+  expect(seeded.ok()).toBe(true);
+  await page.reload();
+  const note = page.getByRole('textbox', { name: '我的笔记', exact: true });
+  await expect(note).toHaveValue(existingNote);
+  await expect(page.getByRole('heading', { name: 'AI 判断', exact: true })).toHaveCount(0);
+  const typed = `${existingNote}\n明天试另一种解法。`;
+  await note.fill(typed);
+  await expect(page.getByTestId('remark-status')).toHaveText('已保存');
+  // 模拟麦克风录音经合成服务转写，追加到已有文字末尾。
   await page.getByTestId('voice-button').click();
   await expect(page.getByTestId('voice-button')).toContainText('说完了');
   await page.waitForTimeout(1200);
   await page.getByTestId('voice-button').click();
-  await expect(page.getByTestId('item-remark').locator('textarea')).toHaveValue(/我以为移项不用变号/, { timeout: 20_000 });
+  const combined = `${typed}\n${MOCK_TRANSCRIPT}`;
+  await expect(note).toHaveValue(combined, { timeout: 20_000 });
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
+  await page.reload();
+  await expect(note).toHaveValue(combined);
 });
 
 test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => {

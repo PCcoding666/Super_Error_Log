@@ -106,7 +106,8 @@ export type ItemExplainer =
   | { state: 'ready'; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; remainingToday: number; warnings: string[]; trace?: DebugTraceBadge | null }
   | { state: 'failed'; message: string; retryable: boolean; remainingToday: number; trace?: DebugTraceBadge | null };
 
-/** 学生自己记的备注；没记过时 text 为空串、updatedAt 为 null。 */
+/** 学生自己写的「我的笔记」（只含个人内容）；没记过时 text 为空串、updatedAt 为 null。
+ * 旧数据里被证实为自动生成的 AI 判断块在读取时分离，原库行不改写。 */
 export interface ItemRemark { text: string; updatedAt: string | null }
 
 export interface ChapterOptions { grade: string; subject: string; chapters: string[] }
@@ -129,6 +130,10 @@ export interface ItemDetailResponse {
   editable: boolean;
   insight: ItemInsight;
   remark: ItemRemark;
+  /** #286: 只读「AI 判断」（对错 + 理由），来自本题收录批改记录；没有确认结果时为 null。不含「AI 判断：」标签。 */
+  intakeJudgment: string | null;
+  /** 与当前不同的历史 AI 判断（同样无前缀），新到旧；只读、标注为历史，绝不把过期/冲突判断当作当前。 */
+  intakeJudgmentHistory: string[];
   canDiscard: boolean;
   /** chapterOptions：每个「学段 × 学科」可选的章节（一级标题）：学科目录里的章节加上同学段同学科已有题目用过的章节。 */
   category: { grade: string; subject: string; chapter: string; stages: string[]; subjects: string[]; chapterOptions: ChapterOptions[] };

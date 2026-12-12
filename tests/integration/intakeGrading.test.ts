@@ -9,7 +9,8 @@ import express from 'express';
 import http from 'node:http';
 import sharp from 'sharp';
 import { SCHEMA_SQL } from '../../src/db/schema.js';
-import { newId } from '../../src/db/connection.js';
+import { getDb, newId } from '../../src/db/connection.js';
+import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { migrateMaterials } from '../../src/materials/schema.js';
 import { MaterialStore } from '../../src/materials/store.js';
 import { MaterialJobs } from '../../src/materials/jobs.js';
@@ -24,6 +25,7 @@ import { MobileRecognitionService, MobileRequestError } from '../../src/mobile/s
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import { AdmissionController } from '../../src/mobile/admission.js';
 import { createStudentApi } from '../../src/web/api.js';
+import { seedPracticeItems } from '../helpers/practiceTask.js';
 import type { Extraction, Fragment, Grade } from '../../src/materials/contracts.js';
 import type { MaterialProvider } from '../../src/materials/provider.js';
 
@@ -66,6 +68,17 @@ async function runtime(store: MaterialStore, capacity = 8) {
   await uploads.initialize();
   cleanups.push(async () => { await scheduler.stop(); rmSync(dir, { recursive: true, force: true }); });
   return { dir, jobs, uploads, scheduler, admission };
+}
+
+async function studentApi(store: MaterialStore, rt: Awaited<ReturnType<typeof runtime>>) {
+  const app = express();
+  app.use('/s/api', createStudentApi({
+    mobileDataDir: rt.dir, materials: store, service: rt.scheduler, timeZone: 'Asia/Singapore', now: () => new Date(),
+  }, { studentHostWorker: true, service: rt.scheduler, materialsJobs: rt.jobs, accountRoleOf: () => 'student', inviteExpiresOf: () => null }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
 
 function setup() {
@@ -150,14 +163,7 @@ it('grades an unmarked page after extract, preselects wrong items, and files not
     answer: provider.answer,
     grade: async input => { await gradesOpen; return provider.grade(input); },
   }, id, signal));
-  const app = express();
-  app.use('/s/api', createStudentApi({
-    mobileDataDir: rt.dir, materials: store, service: rt.scheduler, timeZone: 'Asia/Singapore', now: () => new Date(),
-  }, { studentHostWorker: true, service: rt.scheduler, materialsJobs: rt.jobs, accountRoleOf: () => 'student', inviteExpiresOf: () => null }));
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>(resolve => server.once('listening', resolve));
-  cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  const base = await studentApi(store, rt);
   const intake = async (): Promise<Intake> => {
     const response = await fetch(`${base}/s/api/intake`, { headers: { accept: 'application/json' } });
     expect(response.status).toBe(200);
@@ -247,18 +253,15 @@ it('grades an unmarked page after extract, preselects wrong items, and files not
   const questions = store.listQuestions();
   const filed = questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-WRONG')))!;
   expect(filed.itemId).toBeTruthy();
-  const note = () => (store.db.prepare('SELECT text FROM item_note WHERE item_id=?').get(filed.itemId) as { text: string } | undefined)?.text ?? '';
-  expect(note()).toContain('AI 判断：做错');
-  expect(note()).toContain('Synthetic comparison only.');
-  store.db.prepare('UPDATE item_note SET text=? WHERE item_id=?').run('学生自己的备注', filed.itemId);
+  const notes = db.prepare('SELECT text FROM item_note WHERE item_id=?');
+  expect(notes.get(filed.itemId)).toBeUndefined();
+  db.prepare('INSERT INTO item_note(item_id,text,updated_at) VALUES(?,?,?)').run(filed.itemId, '学生自己的笔记', '2026-11-21');
   syncMaterialLearning(store);
-  expect(note()).toBe('学生自己的备注');
+  expect(notes.get(filed.itemId)).toEqual({ text: '学生自己的笔记' });
   const right = questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-RIGHT')))!;
   expect(right.itemId).toBeNull();
   expect(includeQuestions(store, [{ questionId: right.id, revision: right.revision }])).toEqual({ included: 1, skipped: 0 });
-  const rightNote = store.db.prepare('SELECT text FROM item_note WHERE item_id=?').get(store.getQuestion(right.id)!.itemId) as { text: string };
-  expect(rightNote.text).toContain('AI 判断：做对');
-  expect(rightNote.text).toContain('Synthetic comparison only.');
+  expect(notes.get(store.getQuestion(right.id)!.itemId)).toBeUndefined();
   expect(questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-PARTIAL')))?.itemId).toBeNull();
   expect(questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))?.itemId).toBeNull();
   expect(markedRight(questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))!)).toBe(true);
@@ -266,6 +269,154 @@ it('grades an unmarked page after extract, preselects wrong items, and files not
   expect(notYetIncluded(store).flatMap(group => group.questions).some(question => question.stem.some(fragment => fragment.text.includes('STEM-TICK')))).toBe(true);
   const low = questions.find(question => question.stem.some(fragment => fragment.text.includes('STEM-PARTIAL')))!;
   expect(requestGrades(store, rt.jobs, { requestId: randomUUID(), questionIds: [low.id] }).jobs).toEqual([]);
+});
+
+// Recreate the shape of a filed item from before and after #286. The student API reads its
+// worker's database, so use Vitest's isolated getDb() here as well as for the material side.
+const gradeReason = 'Synthetic comparison only.';
+const historicalNoteDate = '2024-04-02T12:00:00.000Z';
+const historicalSaveDate = '2024-04-02T12:00:00.007Z';
+async function filedNoteFixture(result: Grade['result'] | null = 'incorrect', reason = gradeReason) {
+  const db = getDb();
+  const owner = ensureStudentProfile().id;
+  const store = new MaterialStore(db, owner);
+  const base = await studentApi(store, await runtime(store));
+  const asset = newId('mas'), source = newId('ast'), batch = newId('bat'), hash = randomUUID();
+  db.prepare('INSERT INTO source_batch(id,student_id,created_at) VALUES(?,?,?)').run(batch, owner, '2024-04-01');
+  db.prepare('INSERT INTO source_asset(id,batch_id,filename,mime,size,content_hash,storage_path,created_at) VALUES(?,?,?,?,?,?,?,?)')
+    .run(source, batch, 'synthetic.jpg', 'image/jpeg', 1, hash, 'synthetic-unused', '2024-04-01');
+  db.prepare('INSERT INTO material_asset(id,owner_id,capture_id,source_asset_id) VALUES(?,?,?,?)')
+    .run(asset, owner, store.createCapture(randomUUID()).id, source);
+  const question = store.createQuestion({ number: '1', subject: '数学' }).id;
+  const attempt = store.createAttempt(question).id;
+  const stem = piece(asset, hash, 'question', '1 + 1 = ?', '1');
+  const work = piece(asset, hash, 'student_work', result === 'correct' ? '2' : '3', '1');
+  store.putFragment(stem);
+  store.putFragment(work);
+  store.linkFragment(stem.fragmentId, 1, { questionId: question, attemptId: null });
+  store.linkFragment(work.fragmentId, 1, { questionId: question, attemptId: attempt });
+  const addGrade = (gradeResult: Grade['result'], finding: string, createdAt: string) => {
+    const grade: Grade = {
+      id: newId('mgr'), attemptId: attempt, answerIds: [], basisKey: 'synthetic', result: gradeResult, source: 'intake',
+      findings: [{ fragmentIds: [work.fragmentId], text: finding }], score: null, stale: false, run: gradeRun,
+    };
+    db.prepare('INSERT INTO material_grade(id,owner_id,attempt_id,basis_key,content_json,created_at) VALUES(?,?,?,?,?,?)')
+      .run(grade.id, owner, attempt, grade.basisKey, JSON.stringify(grade), createdAt);
+    return grade.id;
+  };
+  const gradeId = result ? addGrade(result, reason, '2024-04-01T12:00:00.000Z') : null;
+  expect(includeQuestions(store, [{ questionId: question, revision: store.getQuestion(question)!.revision }])).toEqual({ included: 1, skipped: 0 });
+  const item = store.getQuestion(question)!.itemId!;
+  const url = (id: string) => `${base}/s/api/items/${id}`;
+  const stored = (id = item) => db.prepare('SELECT text, updated_at FROM item_note WHERE item_id=?').get(id);
+  const legacyNote = (text: string, id = item) => db.prepare('INSERT OR REPLACE INTO item_note(item_id,text,updated_at) VALUES(?,?,?)')
+    .run(id, text, historicalNoteDate);
+  const oldStudentSave = (savedAt = historicalSaveDate) => {
+    // All old edits, including dictation, emitted this event just after writing the note.
+    db.prepare('INSERT INTO audit_event(id,name,entity_type,entity_id,created_at) VALUES(?,?,?,?,?)')
+      .run(newId('evt'), 'item_note_saved', 'item', item, savedAt);
+  };
+  const detail = async (id = item) => {
+    const response = await fetch(url(id), { headers: { accept: 'application/json' } });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const save = async (text: string) => {
+    const response = await fetch(`${url(item)}/remark`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: JSON.stringify({ text }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ remark: { text } });
+  };
+  return { db, store, item, gradeId, addGrade, stored, legacyNote, oldStudentSave, detail, save };
+}
+
+it('serves the intake judgment separately across saving and clearing even an identically worded personal note', async () => {
+  const f = await filedNoteFixture('correct');
+  const judgment = `做对\n${gradeReason}`;
+  expect(await f.detail()).toMatchObject({ intakeJudgment: judgment, remark: { text: '', updatedAt: null } });
+  expect(f.stored()).toBeUndefined();
+
+  const ownText = `AI 判断：${judgment}`;
+  await f.save(ownText);
+  syncMaterialLearning(f.store);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: judgment, remark: { text: ownText } });
+  expect(f.stored()).toMatchObject({ text: ownText });
+  await f.save('');
+  syncMaterialLearning(f.store);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: judgment, remark: { text: '', updatedAt: null } });
+  expect(f.stored()).toBeUndefined();
+});
+
+const wrongJudgment = `做错\n${gradeReason}`;
+const oldGenerated = `AI 判断：${wrongJudgment}`;
+const ownLines = '  下次先画图。\n再检查单位。  ';
+it.each([
+  { name: 'an exact machine record', raw: oldGenerated, personal: '', savedAt: null },
+  { name: 'a machine record newer than the last manual save', raw: oldGenerated, personal: '', savedAt: '2024-04-01T13:00:00.000Z' },
+  { name: 'the same exact text explicitly saved by a student on the old app', raw: oldGenerated, personal: oldGenerated, savedAt: historicalSaveDate },
+  { name: 'student lines appended to an old judgment', raw: `${oldGenerated}\n${ownLines}`, personal: ownLines, savedAt: historicalSaveDate },
+  { name: 'a personal note starting with the same label', raw: 'AI 判断：做错\n这是我写的解释。', personal: 'AI 判断：做错\n这是我写的解释。', savedAt: historicalSaveDate },
+])('keeps the original row and timestamp when displaying $name', async ({ raw, personal, savedAt }) => {
+  const f = await filedNoteFixture();
+  f.legacyNote(raw);
+  if (savedAt) f.oldStudentSave(savedAt);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: wrongJudgment, remark: { text: personal } });
+  expect(f.stored()).toEqual({ text: raw, updated_at: historicalNoteDate });
+  syncMaterialLearning(f.store);
+  expect(f.stored()).toEqual({ text: raw, updated_at: historicalNoteDate });
+});
+
+// Here the old writer's 1000th code unit is the first half of 📐. SQLite stored the
+// replacement character in the note; the separate grade retained the complete original.
+const longFindingStart = '题'.repeat(999 - 'AI 判断：做错\n'.length);
+it.each([
+  { name: 'a judgment followed by student text', reason: gradeReason, oldMachineText: oldGenerated, personal: ownLines },
+  { name: 'a machine-only note truncated at its old 1,000-character limit', reason: `${longFindingStart}📐合成的尾句。`, oldMachineText: `AI 判断：做错\n${longFindingStart}\uFFFD`, personal: '' },
+])('retains $name as the grading evidence changes', async ({ reason, oldMachineText, personal }) => {
+  const f = await filedNoteFixture('incorrect', reason);
+  const raw = personal ? `${oldMachineText}\n${personal}` : oldMachineText;
+  f.legacyNote(raw);
+  if (personal) f.oldStudentSave();
+  const history = expect.arrayContaining([`做错\n${reason}`]);
+  f.db.prepare('UPDATE material_grade SET stale=1 WHERE id=?').run(f.gradeId);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: null, intakeJudgmentHistory: history, remark: { text: personal } });
+  const currentReason = '合成的新依据。';
+  f.addGrade('correct', currentReason, '2024-04-03T12:00:00.000Z');
+  syncMaterialLearning(f.store);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: `做对\n${currentReason}`, intakeJudgmentHistory: history, remark: { text: personal } });
+  expect(f.stored()).toEqual({ text: raw, updated_at: historicalNoteDate });
+  await f.save('');
+  expect(await f.detail()).toMatchObject({ intakeJudgment: `做对\n${currentReason}`, intakeJudgmentHistory: history, remark: { text: '' } });
+});
+
+it('does not label conflicting live grades as previous judgments without a matching old machine record', async () => {
+  const f = await filedNoteFixture(null);
+  const firstReason = '第一份合成依据。';
+  f.addGrade('correct', firstReason, '2024-04-01T10:00:00.000Z');
+  f.addGrade('incorrect', '另一份合成依据。', '2024-04-01T11:00:00.000Z');
+  syncMaterialLearning(f.store);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: null, intakeJudgmentHistory: [], remark: { text: '' } });
+
+  const previouslyShown = `做对\n${firstReason}`;
+  f.legacyNote(`AI 判断：${previouslyShown}`);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: null, intakeJudgmentHistory: [previouslyShown], remark: { text: '' } });
+  await f.save('我的新笔记。');
+  expect(await f.detail()).toMatchObject({ intakeJudgment: null, intakeJudgmentHistory: [previouslyShown], remark: { text: '我的新笔记。' } });
+});
+
+it('preserves the full old note on a material or legacy item without supporting grading evidence', async () => {
+  const f = await filedNoteFixture(null);
+  const [legacy] = seedPracticeItems(1);
+  for (const id of [f.item, legacy!]) {
+    f.legacyNote(oldGenerated, id);
+    expect(await f.detail(id)).toMatchObject({ intakeJudgment: null, remark: { text: oldGenerated, updatedAt: historicalNoteDate } });
+    expect(f.stored(id)).toEqual({ text: oldGenerated, updated_at: historicalNoteDate });
+  }
+  // A later grade can coincidentally match an older student's text. It was not the author of that note.
+  f.addGrade('incorrect', gradeReason, '2024-04-03T12:00:00.000Z');
+  syncMaterialLearning(f.store);
+  expect(await f.detail()).toMatchObject({ intakeJudgment: wrongJudgment, remark: { text: oldGenerated, updatedAt: historicalNoteDate } });
 });
 
 it('does not let an intake grade override a teacher mark or file a verified stem', () => {

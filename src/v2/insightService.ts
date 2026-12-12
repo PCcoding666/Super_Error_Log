@@ -21,6 +21,7 @@ import { getDb, newId, now } from '../db/connection.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, getLearningSource, learningImageFragments, learningIncluded, materialStoreForItem } from '../learning/sources.js';
 import { readFragmentImage } from '../materials/media.js';
+import { INTAKE_NOTE_PREFIX, intakeJudgmentView } from '../materials/learning.js';
 import { withProcessImage } from '../mobile/admission.js';
 import { PreemptedError } from '../studentHost/parentPermit.js';
 import { audit } from '../services/eventLog.js';
@@ -417,20 +418,70 @@ export function getItemNote(itemId: string): ItemNoteRecord {
   return row ? { text: row.text, updatedAt: row.updated_at } : { text: '', updatedAt: null };
 }
 
-/** 保存备注；清空就删掉。返回 null 表示内容不合法。 */
+interface NoteOrigin { entity_type: string; entity_id: string }
+
+const noteOriginId = (itemId: string): string => `item-note-personal:${itemId}`;
+function noteOrigin(itemId: string): NoteOrigin | undefined {
+  return getDb().prepare('SELECT entity_type, entity_id FROM audit_event WHERE id=?').get(noteOriginId(itemId)) as NoteOrigin | undefined;
+}
+
+function readItemNotes(itemId: string, raw: ItemNoteRecord, origin: NoteOrigin | undefined, source: ReturnType<typeof getLearningSource>) {
+  const empty = { remark: raw, intakeJudgment: null, intakeJudgmentHistory: [], matchedGrade: null };
+  if (source?.kind !== 'material') return empty;
+  const store = materialStoreForItem(itemId);
+  if (!store) return empty;
+
+  let oldNote;
+  if (!origin && raw.text.startsWith(INTAKE_NOTE_PREFIX)) {
+    // Old student saves were audited immediately after the row was written. Intake could later replace the same row.
+    const studentSaved = !!getDb().prepare(`SELECT 1 FROM audit_event WHERE name='item_note_saved'
+      AND entity_type='item' AND entity_id=? AND created_at>=? LIMIT 1`).get(itemId, raw.updatedAt);
+    oldNote = { ...raw, studentSaved };
+  }
+  const remembered = origin?.entity_type === 'material_grade' ? origin.entity_id : null;
+  const { current, history, matched } = intakeJudgmentView(store, source.questionId, oldNote, remembered);
+  // Consume just the one line separator. Additional spaces and line breaks belong to the student's text.
+  const suffix = matched ? raw.text.slice(matched.block.length + 1) : raw.text;
+  const remark = matched ? { text: suffix, updatedAt: suffix ? raw.updatedAt : null } : raw;
+  return { remark, intakeJudgment: current, intakeJudgmentHistory: history, matchedGrade: matched?.key ?? null };
+}
+
+export function getItemRemarkView(itemId: string, source: ReturnType<typeof getLearningSource>) {
+  return readItemNotes(itemId, getItemNote(itemId), noteOrigin(itemId), source);
+}
+
+/** Explicit saves keep all student text verbatim. Persist only an entity ID when an old machine block was confirmed. */
 export function saveItemNote(itemId: string, text: unknown): ItemNoteRecord | null {
   if (typeof text !== 'string' || text.length > NOTE_MAX_CHARS) return null;
   const db = getDb();
-  if (!text.trim()) {
-    db.prepare('DELETE FROM item_note WHERE item_id = ?').run(itemId);
-    audit('item_note_cleared', 'item', itemId);
-    return { text: '', updatedAt: null };
+  const clear = !text.trim();
+  const updatedAt = clear ? null : now();
+  const savepoint = newId('note_tx');
+  db.exec(`SAVEPOINT ${savepoint}`);
+  try {
+    const raw = getItemNote(itemId);
+    if ((raw.text.startsWith(INTAKE_NOTE_PREFIX) || text.startsWith(INTAKE_NOTE_PREFIX)) && !noteOrigin(itemId)) {
+      const matched = raw.text.startsWith(INTAKE_NOTE_PREFIX)
+        ? readItemNotes(itemId, raw, undefined, getLearningSource(itemId)).matchedGrade : null;
+      // A stable primary key records the first explicit save of a note resembling the old format.
+      // If it replaces a confirmed old judgment, retain the reference to that exact grade revision.
+      db.prepare('INSERT INTO audit_event(id,name,entity_type,entity_id,created_at) VALUES(?,?,?,?,?)')
+        .run(noteOriginId(itemId), 'item_note_personal_saved', matched ? 'material_grade' : 'item', matched ?? itemId, now());
+    }
+    if (clear) {
+      db.prepare('DELETE FROM item_note WHERE item_id=?').run(itemId);
+    } else {
+      db.prepare('INSERT INTO item_note(item_id,text,updated_at) VALUES(?,?,?) ON CONFLICT(item_id) DO UPDATE SET text=excluded.text, updated_at=excluded.updated_at')
+        .run(itemId, text, updatedAt);
+    }
+    audit(clear ? 'item_note_cleared' : 'item_note_saved', 'item', itemId);
+    db.exec(`RELEASE ${savepoint}`);
+  } catch (error) {
+    db.exec(`ROLLBACK TO ${savepoint}`);
+    db.exec(`RELEASE ${savepoint}`);
+    throw error;
   }
-  const updatedAt = now();
-  db.prepare('INSERT INTO item_note (item_id, text, updated_at) VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at')
-    .run(itemId, text, updatedAt);
-  audit('item_note_saved', 'item', itemId);
-  return { text, updatedAt };
+  return clear ? { text: '', updatedAt: null } : { text, updatedAt };
 }
 
 // ---------- 拍照录入答案 ----------

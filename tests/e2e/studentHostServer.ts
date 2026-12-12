@@ -58,7 +58,12 @@ function seedQueuedExtract(db: DatabaseSync, owner: string): { jobId: string; st
 const control = path.join(root, 'material-control.json');
 fs.writeFileSync(control, process.env.SEL_E2E_MATERIAL_CONFIG ?? '{}');
 const fixtureEnv = process.env.SEL_E2E_MATERIAL_JOURNEY === '1' ? { SEL_E2E_MATERIAL_FIXTURE: pathToFileURL(path.resolve('tests/e2e/materialFixture.ts')).href, SEL_E2E_MATERIAL_CONTROL: control } : {};
-const pool = new StudentWorkerPool({ dirFor: id => registry.studentDir(id), env: { ...fixtureEnv, NODE_ENV: 'test', SEL_AI_MODE: 'mock', SEL_STUDENT_WORKER_FAKE: '1', SEL_E2E_LEGACY_CAPTURE: process.env.SEL_E2E_MATERIAL_CAPTURE === '1' ? '0' : '1', SEL_E2E_MATERIAL_DELAY: process.env.SEL_E2E_MATERIAL_CAPTURE === '1' ? '1' : '0' } });
+const materialCapture = process.env.SEL_E2E_MATERIAL_CAPTURE === '1';
+const pool = new StudentWorkerPool({ dirFor: id => registry.studentDir(id), env: {
+  ...fixtureEnv, NODE_ENV: 'test', SEL_AI_MODE: 'mock', SEL_STUDENT_WORKER_FAKE: '1',
+  SEL_E2E_LEGACY_CAPTURE: materialCapture ? '0' : '1',
+  SEL_E2E_MATERIAL_DELAY: materialCapture && process.env.SEL_E2E_MATERIAL_DELAY !== '0' ? '1' : '0',
+} });
 const gateway = await createStudentHostGateway({ registry, pool, requireRegistrationCode: false });
 const app = express();
 const linkOrigin = process.env.SEL_HELP_CAPTURE_ORIGIN?.trim()

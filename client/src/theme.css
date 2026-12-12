@@ -374,6 +374,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .item-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .item-tag { padding: 3px 10px; border-radius: 999px; background: rgba(120, 120, 128, 0.12); font-size: 14px; color: var(--ion-text-color); }
 .item-field-label { margin: 0 0 4px; font-size: 13px; }
+.item-judgment-text { white-space: pre-wrap; line-height: 1.6; overflow-wrap: anywhere; }
 .item-stem-actions { display: flex; justify-content: flex-end; margin: 6px -12px -12px 0; }
 .item-stem-actions ion-button { font-size: 14px; }
 .item-remark-actions { display: flex; align-items: center; gap: 12px; margin: 6px 32px 0; min-height: 32px; font-size: 13px; }
