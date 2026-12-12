@@ -29,7 +29,7 @@ import time
 import urllib.request
 
 PUBLIC_VERSION_URL = 'https://study.pccoding666.com/s/version'
-DEPLOY_WORKFLOW_PATH = '.github/workflows/deploy.yml'
+CI_WORKFLOW_PATH = '.github/workflows/ci.yml'
 PROTECTED_DIR = 'dist/db'
 PROTECTED_FILE = 'dist/studentHost/registry.js'
 COMMIT_SHAPE = re.compile(r'[0-9a-f]{40}\Z')
@@ -39,7 +39,8 @@ MAX_ARCHIVE = 32 * 1024 * 1024
 MAX_UNPACKED = 128 * 1024 * 1024
 MAX_ENTRIES = 10000
 MAX_VERSION_BYTES = 64 * 1024
-MAX_SOURCE_PATHS = 200
+FILE_PATH = re.compile(r'[A-Za-z0-9_.+/-]{1,240}\Z')
+REPOSITORY = 'PCcoding666/Super_Error_Log'
 # 固定原因码：只输出这些词，不输出原始响应/错误文本。
 REASONS = (
     'version-unavailable', 'run-unverified', 'artifact-unavailable',
@@ -62,11 +63,15 @@ def fingerprint_location(location):
 
     位置不存在返回 None（服务器对缺失的旧版本一律按「需要人工发布」处理）。
     """
+    if location.is_symlink() or location.parent.is_symlink():
+        raise PreflightError('archive-unsafe')
     if not location.exists():
         return None
     files = sorted(location.rglob('*')) if location.is_dir() else [location]
     result = {}
     for entry in files:
+        if entry.is_symlink() or not FILE_PATH.fullmatch(entry.relative_to(location.parent).as_posix()):
+            raise PreflightError('archive-unsafe')
         if entry.is_file():
             key = str(entry.relative_to(location)) if location.is_dir() else entry.name
             result[key] = sha256_hex(entry.read_bytes())
@@ -75,6 +80,8 @@ def fingerprint_location(location):
 
 def protected_fingerprints(dist_root):
     """dist_root 是构建产物 dist 目录；键保持与服务器一致的发布包相对路径。"""
+    if dist_root.is_symlink():
+        raise PreflightError('archive-unsafe')
     return {relative: fingerprint_location(dist_root / relative.split('/', 1)[1])
             for relative in (PROTECTED_DIR, PROTECTED_FILE)}
 
@@ -109,6 +116,8 @@ def read_release_archive(archive_path):
                     len(relative) == 1 and entry.isfile()
                     and relative[0] in ('package.json', 'package-lock.json', '.env.example'))
                 key = '/'.join(relative)
+                if (key == PROTECTED_FILE or key.startswith(PROTECTED_DIR + '/')) and not FILE_PATH.fullmatch(key):
+                    raise PreflightError('archive-unsafe')
                 if not allowed or key in seen:
                     raise PreflightError('archive-unsafe')
                 seen.add(key)
@@ -183,6 +192,16 @@ def review_key(identity, delta):
     return 'sha256:' + sha256_hex(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode('utf-8'))
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args):
+        return None
+
+
+def public_get(url, timeout):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    return opener.open(url, timeout=timeout)
+
+
 def read_public_version(urlopen):
     """只读固定站点 /s/version；严格校验字段形状，任何异常都是 version-unavailable。"""
     try:
@@ -222,8 +241,8 @@ def gh_json(args, runner):
 def verify_run_metadata(meta, repo, identity):
     """核对该 run 来自本仓库 main 的推送、SHA 与 attempt 匹配、工作流文件固定。
 
-    被调用的发布工作流（workflow_call）在 API 里 event 可能记作 push 或 workflow_call，
-    两者都接受；仓库、分支、SHA、attempt、工作流路径五项必须全部匹配。
+    公开 run 属于调用者 ci.yml。已手工完成发布的同一份包可能来自失败的自动发布记录，
+    因此以两次公网身份、指定 attempt 和对应的包内标识共同核实，不能从结论推断上线。
     """
     run_id, attempt = identity['run'].split('-')
     if not isinstance(meta, dict):
@@ -232,10 +251,12 @@ def verify_run_metadata(meta, repo, identity):
     checks = (
         isinstance(repository, dict) and repository.get('full_name') == repo,
         meta.get('head_branch') == 'main',
-        meta.get('event') in ('push', 'workflow_call'),
+        repo == REPOSITORY,
+        str(meta.get('id')) == run_id,
+        meta.get('event') == 'push',
         meta.get('head_sha') == identity['commit'],
         str(meta.get('run_attempt')) == attempt,
-        meta.get('path') == DEPLOY_WORKFLOW_PATH,
+        meta.get('path') == CI_WORKFLOW_PATH,
     )
     if not all(checks):
         raise PreflightError('run-unverified')
@@ -269,7 +290,9 @@ def download_baseline(run_id, identity, repo, dest, runner):
     if result.returncode != 0:
         raise PreflightError('artifact-unavailable')
     archives = sorted(dest.glob('*.tar.gz'))
-    if len(archives) != 1 or archives[0].stat().st_size > MAX_ARCHIVE:
+    if (len(archives) != 1 or archives[0].is_symlink() or not archives[0].is_file()
+            or archives[0].name != 'super-error-log-ci-%s.tar.gz' % identity['run']
+            or archives[0].stat().st_size > MAX_ARCHIVE):
         raise PreflightError('artifact-unavailable')
     return archives[0]
 
@@ -278,7 +301,8 @@ def fetch_verified_baseline(repo, dest, runner, urlopen):
     """完整证据链；成功后返回 (身份, 受保护指纹)。任何一环失败抛带原因码的 PreflightError。"""
     identity = read_public_version(urlopen)
     run_id = verify_run_metadata(
-        gh_json(['gh', 'api', 'repos/%s/actions/runs/%s' % (repo, identity['run'].split('-')[0])], runner),
+        gh_json(['gh', 'api', 'repos/%s/actions/runs/%s/attempts/%s' %
+                 (repo, *identity['run'].split('-'))], runner),
         repo, identity)
     find_artifact(
         gh_json(['gh', 'api', 'repos/%s/actions/runs/%s/artifacts?per_page=100' % (repo, run_id)], runner),
@@ -288,45 +312,41 @@ def fetch_verified_baseline(repo, dest, runner, urlopen):
     if (not isinstance(manifest, dict) or manifest.get('commit') != identity['commit']
             or manifest.get('run') != identity['run']):
         raise PreflightError('manifest-mismatch')
+    if read_public_version(urlopen) != identity:
+        raise PreflightError('version-unavailable')
     return identity, baseline_fingerprints(wanted, dir_keys)
 
 
 def source_scope(event, repo, pr_number, before_sha, runner):
-    """本次源文件范围（仅参考，与产物累计差异分开表述）。
-
-    PR：gh 只读取 PR 文件列表。push：before 必须是 HEAD 的祖先（未知父提交/强推 → unknown）。
-    """
-    unknown = {'status': 'unknown', 'paths': [], 'registrySource': False, 'businessSource': False}
-    paths = None
+    """仅在本地读取本次文件范围。PR 只比较合并结果与第一父提交；不输出任意文件名。"""
+    unknown = {'status': 'unknown', 'count': None, 'registrySource': None, 'businessSource': None}
     try:
         if event == 'pull_request' and pr_number:
-            result = runner(['gh', 'api', 'repos/%s/pulls/%s/files' % (repo, pr_number),
-                             '--paginate', '--jq', '.[].filename'], timeout=30, capture_output=True)
-            if result.returncode == 0:
-                paths = result.stdout.decode('utf-8').splitlines()
-        elif event == 'push' and isinstance(before_sha, str) and COMMIT_SHAPE.match(before_sha) \
-                and set(before_sha) != {'0'}:
-            ancestor = runner(['git', 'merge-base', '--is-ancestor', before_sha, 'HEAD'],
-                              timeout=15, capture_output=True)
-            if ancestor.returncode == 0:
-                result = runner(['git', 'diff', '--name-only', before_sha, 'HEAD'],
-                                timeout=15, capture_output=True)
-                if result.returncode == 0:
-                    paths = result.stdout.decode('utf-8').splitlines()
-    except Exception:
-        paths = None
-    if paths is None or len(paths) > 5000:
-        return unknown
-    for path in paths:
-        if not path or path.startswith('/') or '..' in PurePosixPath(path).parts:
+            if runner(['git', 'rev-parse', '--verify', 'HEAD^2'], timeout=10, capture_output=True).returncode:
+                return unknown
+            base = 'HEAD^1'
+        elif (event == 'push' and isinstance(before_sha, str) and COMMIT_SHAPE.match(before_sha)
+              and set(before_sha) != {'0'}):
+            if runner(['git', 'merge-base', '--is-ancestor', before_sha, 'HEAD'],
+                      timeout=15, capture_output=True).returncode:
+                return unknown
+            base = before_sha
+        else:
             return unknown
-    return {
-        'status': 'ok',
-        'paths': paths[:MAX_SOURCE_PATHS],
-        'truncated': len(paths) > MAX_SOURCE_PATHS,
-        'registrySource': 'src/studentHost/registry.ts' in paths,
-        'businessSource': any(path.startswith('src/db/') for path in paths),
-    }
+        result = runner(['git', 'diff', '--no-renames', '--name-only', '-z', base, 'HEAD'],
+                        timeout=15, capture_output=True)
+        if result.returncode or len(result.stdout) > 1024 * 1024:
+            return unknown
+        paths = result.stdout.decode('utf-8').split('\x00')
+        if paths.pop() or len(paths) > 5000:
+            return unknown
+        if any(not p or p.startswith('/') or '..' in PurePosixPath(p).parts for p in paths):
+            return unknown
+        return {'status': 'ok', 'count': len(paths),
+                'registrySource': 'src/studentHost/registry.ts' in paths,
+                'businessSource': any(p.startswith('src/db/') for p in paths)}
+    except Exception:
+        return unknown
 
 
 LIMITATIONS = [
@@ -354,7 +374,9 @@ def build_report(identity, baseline, current, scope):
         return report
     delta = compare_protected(baseline, current)
     report['baseline'] = {'commit': identity['commit'], 'run': identity['run'], 'verified': True}
-    report['protected'] = dict(delta, reviewKey=review_key(identity, delta))
+    digest = sha256_hex(json.dumps(current, sort_keys=True, separators=(',', ':')).encode())
+    report['protected'] = dict(delta, reviewKey=review_key(identity, delta),
+                               candidate=current, baseline=baseline, candidateSha256=digest)
     report['status'] = 'protected-changed' if delta['categories'] else 'unchanged'
     return report
 
@@ -383,7 +405,7 @@ def render_summary(report):
         lines.append('- 处理路由：')
         if not protected['categories']:
             lines.append('  - 自动：走现有发布流程（服务器仍做最终比较）。')
-        if 'account-registry' in protected['categories']:
+        if protected['categories'] == ['account-registry']:
             lines.append('  - 共用一次人工处理：仅账号注册表产物变化。同一线上来源 + 同一 reviewKey 的多个 PR'
                          ' 可共用一份风险复核；实际执行另绑唯一目标 SHA、run、包校验和。')
         if 'business-db' in protected['categories']:
@@ -400,10 +422,10 @@ def render_summary(report):
     lines.append('')
     if scope['status'] == 'ok':
         lines.append('- 本次源文件范围（仅参考，不代表产物差异）：%d 个文件；账号库源码改动：%s；业务库源码改动：%s。'
-                     % (len(scope['paths']), '是' if scope['registrySource'] else '否',
+                     % (scope['count'], '是' if scope['registrySource'] else '否',
                         '是' if scope['businessSource'] else '否'))
         if not scope['registrySource'] and not scope['businessSource'] and status == 'protected-changed':
-            lines.append('  - 本次未改数据库源码：差异来自尚未发布的历史变更（积压），多个 UI PR 会看到同一份依据。')
+            lines.append('  - 本次未直接改动数据库源码。检查未上线的历史变更、编译配置和间接影响。相同差异可复用复核依据。')
     else:
         lines.append('- 本次源文件范围：未知（不影响上面的产物累计差异结论）。')
     lines.append('')
@@ -415,6 +437,8 @@ def run_preflight(dist_root, repo, event, pr_number, before_sha, runner, urlopen
     """可注入 runner/urlopen 的主流程：任何失败都收敛为 unknown 报告，绝不抛出。"""
     scope = source_scope(event, repo, pr_number, before_sha, runner)
     try:
+        if repo != REPOSITORY:
+            raise PreflightError('run-unverified')
         if not dist_root.is_dir():
             raise PreflightError('dist-missing')
         current = protected_fingerprints(dist_root)
@@ -438,7 +462,7 @@ def main(argv=None):
     report = run_preflight(
         Path(args.dist), repo, event,
         os.environ.get('SEL_PREFLIGHT_PR', ''), os.environ.get('SEL_PREFLIGHT_BEFORE', ''),
-        subprocess.run, urllib.request.urlopen)
+        subprocess.run, public_get)
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         Path(args.output).write_text(text + '\n', encoding='utf-8')
@@ -446,7 +470,7 @@ def main(argv=None):
         with open(args.summary, 'a', encoding='utf-8') as handle:
             handle.write(render_summary(report))
     # 只输出自己生成的报告；不输出任何原始响应、错误文本或令牌。
-    print(text)
+    print('SEL_MIGRATION_PREFLIGHT ' + json.dumps(report, ensure_ascii=True, separators=(',', ':')))
     return 0
 
 

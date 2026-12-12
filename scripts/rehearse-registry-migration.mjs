@@ -44,6 +44,7 @@ function registryModule(root) {
   }
   const file = path.join(real, 'dist/studentHost/registry.js');
   if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error('missing dist/studentHost/registry.js in ' + root);
+  if (fs.realpathSync(file) !== file) throw new Error('registry.js outside trusted release or symlink');
   return import(pathToFileURL(file).href);
 }
 
@@ -115,6 +116,16 @@ async function rehearse(oldRoot, newRoot) {
     const added = after.objects.filter((object) => !before.objects.some((existing) => existing[1] === object[1]))
       .map((object) => object[1]).sort();
     assert.deepEqual(added, EXPECTED_ADDITIONS, 'unexpected set of added objects');
+    // 只比较对象名无法发现错列索引、额外列或错误约束。固定 #277 的两条定义，仅忽略空白。
+    const expected = {
+      wechat_bindings: 'CREATE TABLE wechat_bindings(openid_hash TEXT PRIMARY KEY,student_id TEXT NOT NULL REFERENCES students(id),bound_at TEXT NOT NULL)',
+      idx_wechat_bindings_student: 'CREATE INDEX idx_wechat_bindings_student ON wechat_bindings(student_id)',
+    };
+    const canonical = (sql) => sql.trim().replace(/\s+/g, ' ').replace(/\s*([(),])\s*/g, '$1');
+    for (const name of EXPECTED_ADDITIONS) {
+      const definition = after.objects.find((object) => object[1] === name);
+      assert.equal(canonical(definition[3]), canonical(expected[name]), 'unexpected definition: ' + name);
+    }
     assert.deepEqual(after.objects.filter((object) => !added.includes(object[1])), before.objects, 'existing objects changed');
     checks.push('additive-migration-exact', 'old-rows-unchanged', 'integrity-and-foreign-keys');
 
@@ -170,8 +181,8 @@ async function rehearse(oldRoot, newRoot) {
   }
 }
 
-const args = parseArgs(process.argv.slice(2));
 try {
+  const args = parseArgs(process.argv.slice(2));
   const result = await rehearse(args.old, args.new);
   console.log(JSON.stringify(result));
 } catch (error) {

@@ -148,6 +148,27 @@ class SyntheticRehearsalChecks(unittest.TestCase):
                       'old-delete-unbound-ok', 'old-delete-bound-rejected-by-fk', 'new-delete-bound-ok'):
             self.assertIn(check, payload['checks'])
 
+    def test_correct_object_names_cannot_hide_wrong_schema(self):
+        for number, change in enumerate([
+            'DROP INDEX idx_wechat_bindings_student; CREATE INDEX idx_wechat_bindings_student ON wechat_bindings(bound_at)',
+            'ALTER TABLE wechat_bindings ADD COLUMN unexpected_field INTEGER',
+        ]):
+            with self.subTest(number=number):
+                root = write_standin(self.base / ('wrong%d' % number), wechat=True, sabotage=change)
+                code, payload = run_rehearsal(self.old, root)
+                self.assertEqual(code, 1)
+                self.assertFalse(payload['ok'])
+                self.assertIn('unexpected definition', payload['error'])
+
+    def test_registry_cannot_resolve_outside_trusted_root(self):
+        file = self.new / 'dist/studentHost/registry.js'
+        target = self.base / 'outside.mjs'
+        file.rename(target)
+        file.symlink_to(target)
+        code, payload = run_rehearsal(self.old, self.new)
+        self.assertEqual(code, 1)
+        self.assertIn('outside', payload['error'])
+
     def test_sabotage_deleting_rows_is_caught(self):
         sabotaged = write_standin(self.base / 'sabotaged', wechat=True, sabotage='DELETE FROM sessions')
         code, payload = run_rehearsal(self.old, sabotaged)

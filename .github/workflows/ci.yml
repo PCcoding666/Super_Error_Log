@@ -55,12 +55,11 @@ jobs:
     name: server (typecheck, build, vitest, playwright)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    # 迁移预检需要只读下载历史发布包（actions: read）和 PR 文件列表（pull-requests: read）。
+    # 迁移预检需要只读下载历史发布包（actions: read）。PR 文件仅用本地合并提交与第一父提交比较。
     # 全部只读；本 job 没有任何部署凭证，发布密钥只经 deploy job 传入，预检步骤拿不到。
     permissions:
       contents: read
       actions: read
-      pull-requests: read
     env:
       # 全程使用 mock 模式：不需要、也不会读取任何 AI 密钥，不会发出真实模型请求。
       SEL_AI_MODE: mock
@@ -70,6 +69,9 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
       - name: Set up Node.js 24
         # package.json engines 要求 node >= 24（用到 node:sqlite），runner 自带的是 22，所以必须显式安装。

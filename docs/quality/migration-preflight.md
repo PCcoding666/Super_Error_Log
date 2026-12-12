@@ -12,26 +12,25 @@ Issue #313。让保护触发的原因尽早可见：同一处历史迁移影响�
 - `.github/workflows/ci.yml` 的 `server` job 在 Build 之后新增一个步骤
   `Migration preflight (advisory)`：`continue-on-error: true` + `timeout-minutes: 4`。
   命中保护、未知、超时都只作提示；`server` 结果与 `deploy` job 的判定完全不受影响。
-- 权限只读：`server` job 声明 `contents: read`、`actions: read`（下载历史发布包必需）、
-  `pull-requests: read`（PR 文件列表）。没有任何部署凭证；发布密钥仍只经 `deploy` job 传入。
+- 权限只读：`server` job 声明 `contents: read`、`actions: read`（下载历史发布包必需）。
+  checkout 读取两层历史，不保留凭证。PR 文件范围取合并结果与第一父提交的本地差异，无需额外 API 权限。没有任何部署凭证；发布密钥仍只经 `deploy` job 传入。
 - `GH_TOKEN` 只在该步骤注入（job 的临时只读 `github.token`），脚本只调用固定的
   `gh api` / `gh run download` 只读命令；原始响应与错误文本一律不输出，只输出固定原因码。
   站点请求不带任何凭证，也不访问其他主机。时间与大小受限（见脚本常量）。
 - 脚本：`scripts/ci-migration-preflight.py`（Python 标准库）。输出机器可读 JSON
-  （`migration-preflight.json`，同时打印到日志）与 `GITHUB_STEP_SUMMARY` 摘要。
+  （`migration-preflight.json`，日志单行前缀 `SEL_MIGRATION_PREFLIGHT `，含受保护文件完整 SHA 清单与候选集合摘要）与 `GITHUB_STEP_SUMMARY` 摘要。
 
 ## 证据链（任何一环缺失 → 未知）
 
 1. 只读固定站点 `GET https://study.pccoding666.com/s/version`，严格校验 `commit`
    （40 位十六进制）与 `run`（`<run_id>-<attempt>`）。
-2. 用 GitHub 只读接口核对该 run：来自本仓库、`main` 分支、push（被调用的发布工作流
-   记作 `workflow_call` 也接受）、SHA 与 attempt 匹配、工作流文件固定为
-   `.github/workflows/deploy.yml`。
+2. 用 GitHub 只读接口核对该 run：来自本仓库、`main` 分支的 push，ID、SHA 与指定 attempt 匹配。运行挂在调用者 `.github/workflows/ci.yml` 下。
+   例如 #311 的自动部署失败后手工使用了同一份归档，不能用 CI 总结论判断哪一版在线。
 3. 检查该 run 的 `production-release-<run>` 产物未过期，`gh run download` 下载。
    内层发布包**只当数据在内存里读**：不解包到磁盘、不执行其中任何代码或安装脚本；
    安全规则与服务器 `safe_unpack` 一致（固定顶层目录、拒绝绝对路径/`..`/链接/特殊文件/
    重复条目/白名单外路径，条目数与展开大小受限）。
-4. 二次验证包内 `deploy/ci-release.json` 的 commit/run 与站点一致。
+4. 验证包内 `deploy/ci-release.json` 的 commit/run 与站点一致，再读一次公网版本。前后不一致时返回未知。
 5. 按服务器规则比较受保护产物的相对路径 + SHA-256（含增删）：
    `dist/db/` 与 `dist/studentHost/registry.js`。
 
@@ -50,7 +49,7 @@ Issue #313。让保护触发的原因尽早可见：同一处历史迁移影响�
 | `protected-changed` + `business-db` | `dist/db` 累积差异 | 单独审批：业务库迁移须单独验收，不能并入账号库复核 |
 | `unknown` | 证据不足 | 不宣称放行；补齐证据或按人工发布流程处理 |
 
-**本次源文件范围**与**相对生产的产物累计差异**分开表述：源范围（PR 文件列表或
+**本次源文件范围**与**相对生产的产物累计差异**分开表述：源范围（PR 合并前后本地差异或
 push 的 `before..HEAD`）仅供参考；保护判定只看产物。#277 的账号注册表变化尚未发布时，
 后续未改数据库的 #311 等 UI PR 源范围为空，但产物累计差异相同——这正是历史积压，
 不是这些 PR 引入了迁移。

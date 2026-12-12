@@ -75,7 +75,7 @@ def baseline_archive(registry='registry-v1', db_files=None, manifest=None, extra
 
 def run_meta(**overrides):
     meta = {'repository': {'full_name': REPO_NAME}, 'head_branch': 'main', 'event': 'push',
-            'head_sha': COMMIT, 'run_attempt': 1, 'path': '.github/workflows/deploy.yml'}
+            'id': 123, 'head_sha': COMMIT, 'run_attempt': 1, 'path': '.github/workflows/ci.yml'}
     meta.update(overrides)
     return meta
 
@@ -114,10 +114,6 @@ class FakeRunner:
             url = args[2]
             if '/artifacts' in url:
                 return ok(json.dumps(self.listing).encode())
-            if '/pulls/' in url:
-                if self.pr_files is None:
-                    return types.SimpleNamespace(returncode=1, stdout=b'', stderr=b'secret-raw-error')
-                return ok(('\n'.join(self.pr_files) + '\n').encode())
             return ok(json.dumps(self.meta).encode())
         if args[:3] == ['gh', 'run', 'download']:
             dest = Path(args[args.index('--dir') + 1])
@@ -125,10 +121,13 @@ class FakeRunner:
             return ok()
         if args[:2] == ['git', 'merge-base']:
             return types.SimpleNamespace(returncode=0 if self.ancestor else 1, stdout=b'', stderr=b'')
+        if args[:2] == ['git', 'rev-parse']:
+            return ok(b'a' * 40)
         if args[:2] == ['git', 'diff']:
-            if self.diff is None:
+            files = self.pr_files if 'HEAD^1' in args else self.diff
+            if files is None:
                 return types.SimpleNamespace(returncode=1, stdout=b'', stderr=b'')
-            return ok(('\n'.join(self.diff) + '\n').encode())
+            return ok(b''.join(p.encode() + b'\x00' for p in files))
         raise AssertionError('unexpected command: %r' % (args,))
 
 
@@ -254,13 +253,32 @@ class BaselineEvidenceChecks(PreflightCase):
     def test_run_metadata_mismatch_is_unverified(self):
         for override in ({'repository': {'full_name': 'other/repo'}}, {'head_branch': 'feature'},
                          {'event': 'pull_request'}, {'head_sha': 'b' * 40}, {'run_attempt': 2},
-                         {'path': '.github/workflows/ci.yml'}):
+                         {'id': 999}, {'path': '.github/workflows/deploy.yml'}):
             self.assert_unknown('run-unverified', runner=FakeRunner(meta=run_meta(**override)))
         self.assert_unknown('run-unverified', runner=FakeRunner(fail={'api'}))
 
-    def test_workflow_call_event_from_main_push_is_accepted(self):
-        report = self.report(self.dist, runner=FakeRunner(meta=run_meta(event='workflow_call')))
-        self.assertEqual(report['status'], 'unchanged')
+    def test_only_main_push_is_accepted_and_pinned_by_attempt(self):
+        self.assert_unknown('run-unverified', runner=FakeRunner(meta=run_meta(event='workflow_call')))
+        runner = FakeRunner()
+        self.assertEqual(self.report(self.dist, runner=runner)['status'], 'unchanged')
+        self.assertTrue(any('actions/runs/123/attempts/1' in arg for cmd in runner.calls for arg in cmd))
+
+    def test_changed_live_version_during_download_is_unknown(self):
+        responses = iter([version_body(), version_body(commit='c' * 40)])
+        self.assert_unknown('version-unavailable', urlopen=lambda *args, **kwargs: fake_urlopen(next(responses))(*args, **kwargs))
+
+    def test_missing_full_manifest_or_unsafe_paths_are_not_trusted(self):
+        path = self.dist / 'db' / 'invalid\\n# title.js'
+        path.write_text('not a release')
+        report = self.report(self.dist)
+        self.assertEqual(report['status'], 'unknown')
+        self.assertNotIn('title.js', preflight.render_summary(report))
+
+    def test_fingerprints_are_included_even_without_changes(self):
+        report = self.report(self.dist)
+        self.assertEqual(report['protected']['candidate'], preflight.protected_fingerprints(self.dist))
+        self.assertEqual(report['protected']['candidate'], report['protected']['baseline'])
+        self.assertEqual(len(report['protected']['candidateSha256']), 64)
 
     def test_artifact_missing_expired_or_download_failure_is_unknown(self):
         self.assert_unknown('artifact-unavailable', runner=FakeRunner(listing={'artifacts': []}))
@@ -441,14 +459,16 @@ class SourceScopeChecks(PreflightCase):
         self.assertEqual(scope['status'], 'ok')
         self.assertTrue(scope['registrySource'])
         self.assertTrue(scope['businessSource'])
-        self.assertEqual(len(scope['paths']), 3)
+        self.assertEqual(scope['count'], 3)
+        self.assertNotIn('paths', scope)
+        self.assertTrue(all(command[0] == 'git' for command in runner.calls))
 
     def test_push_with_known_parent_uses_diff(self):
         runner = FakeRunner(diff=['src/db/schema.ts'])
         scope = self.scope(runner, event='push', pr='', before='c' * 40)
         self.assertEqual(scope['status'], 'ok')
         self.assertTrue(scope['businessSource'])
-        self.assertIn(['git', 'diff', '--name-only', 'c' * 40, 'HEAD'], runner.calls)
+        self.assertIn(['git', 'diff', '--no-renames', '--name-only', '-z', 'c' * 40, 'HEAD'], runner.calls)
 
     def test_unknown_push_parent_is_unknown(self):
         for before in ('', '0' * 40, 'not-a-sha'):
@@ -477,7 +497,10 @@ class WorkflowPolicyChecks(unittest.TestCase):
 
     def test_server_permissions_are_read_only(self):
         permissions = self.server_job.split('permissions:')[1].split('env:')[0]
-        for line in ('contents: read', 'actions: read', 'pull-requests: read'):
+        self.assertNotIn('pull-requests:', permissions)
+        self.assertIn('persist-credentials: false', self.server_job)
+        self.assertIn('fetch-depth: 2', self.server_job)
+        for line in ('contents: read', 'actions: read'):
             self.assertIn(line, permissions)
         self.assertNotIn('write', permissions)
         self.assertNotIn('secrets.', self.server_job)
@@ -528,13 +551,13 @@ class MainOutputChecks(PreflightCase):
         runner = FakeRunner(pr_files=['client/src/App.tsx'])
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(preflight.subprocess, 'run', runner), \
-                patch.object(preflight.urllib.request, 'urlopen', fake_urlopen(version_body())), \
+                patch.object(preflight, 'public_get', fake_urlopen(version_body())), \
                 patch('sys.stdout', new_callable=io.StringIO) as stdout:
             code = preflight.main(['--dist', str(dist), '--output', str(output), '--summary', str(summary)])
         self.assertEqual(code, 0)
         report = json.loads(output.read_text())
         self.assertEqual(report['status'], 'protected-changed')
-        self.assertEqual(report, json.loads(stdout.getvalue()))
+        self.assertEqual(report, json.loads(stdout.getvalue().split(' ', 1)[1]))
         self.assertIn('迁移预检', summary.read_text())
         self.assertIn('reviewKey', summary.read_text())
 
