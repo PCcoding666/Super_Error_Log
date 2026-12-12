@@ -173,7 +173,9 @@ export function HomePage(): ReactNode {
     </IonLabel>;
     if (selecting) {
       return <IonItem key={item.id} className="notebook-row" button detail={false} onClick={() => toggle(item.id)} data-testid="item-card">
-        <IonCheckbox slot="start" checked={selected.has(item.id)} aria-label={`选择 ${item.chapter}`} onIonChange={() => toggle(item.id)} />
+        {/* 圆圈经 ionChange 切换一次（点按、空格、读屏都走它）；同一手势的 click 还会冒到行上再切一次，
+            两下抵消等于没选。在圆圈上挡住冒泡，正文仍走行点击，一次手势只切换一次。 */}
+        <IonCheckbox slot="start" checked={selected.has(item.id)} aria-label={`选择 ${item.chapter}`} onIonChange={() => toggle(item.id)} onClick={event => event.stopPropagation()} />
         {body}
       </IonItem>;
     }
