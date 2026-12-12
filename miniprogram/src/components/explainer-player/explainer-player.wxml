@@ -1,0 +1,111 @@
+<view wx:if="{{visible}}" class="xp-root">
+  <view class="xp-top">
+    <view class="xp-progress-track">
+      <view class="xp-progress-fill" style="width: {{progressPct}}%;"></view>
+    </view>
+    <view class="xp-top-row">
+      <view class="xp-pills">
+        <text
+          wx:for="{{frame.pills}}"
+          wx:key="label"
+          class="xp-pill {{item.state}}"
+        >{{item.label}}</text>
+      </view>
+      <view class="xp-close" bindtap="onClose">✕</view>
+    </view>
+  </view>
+
+  <view wx:if="{{phase === 'loading'}}" class="xp-center muted">
+    正在准备配音与板书…
+  </view>
+  <view wx:elif="{{phase === 'error'}}" class="xp-center">
+    <view class="tone-red">音频加载失败，请稍后重试。</view>
+    <button class="ghost-btn xp-retry" bindtap="onReload">重试</button>
+  </view>
+  <block wx:else>
+    <scroll-view scroll-y class="xp-stage">
+      <view class="xp-card" wx:if="{{frame.scene}}">
+        <block wx:if="{{frame.scene.type === 'question'}}">
+          <view class="xp-tag">原题</view>
+          <view class="xp-stem">{{frame.scene.stem}}</view>
+          <view wx:if="{{frame.scene.options && frame.scene.options.length}}" class="xp-opts">
+            <view wx:for="{{frame.scene.options}}" wx:key="label" class="xp-opt">
+              <text class="xp-opt-label">{{item.label}}</text>
+              <text>{{item.text}}</text>
+            </view>
+          </view>
+        </block>
+
+        <block wx:elif="{{frame.scene.type === 'steps'}}">
+          <view wx:if="{{frame.scene.title}}" class="xp-sec-title">{{frame.scene.title}}</view>
+          <view wx:for="{{frame.scene.rows}}" wx:key="index" class="xp-step-row {{item.visible ? 'show' : ''}}">
+            <text>{{item.text}}</text>
+          </view>
+          <view wx:if="{{frame.scene.result && frame.scene.result.visible}}" class="xp-stamp">
+            {{frame.scene.result.text}}
+          </view>
+        </block>
+
+        <block wx:elif="{{frame.scene.type === 'options'}}">
+          <view wx:for="{{frame.scene.optionItems}}" wx:key="label" class="xp-opt-block {{item.chipVisible ? 'show' : ''}}">
+            <view class="xp-opt-chip">
+              <text class="xp-opt-key">{{item.label}}</text>
+              <text class="xp-opt-val">{{item.text}}</text>
+              <text wx:if="{{item.verdictVisible}}" class="xp-verdict {{item.ok ? 'good' : 'bad'}}">
+                {{item.label}} {{item.ok ? '✓' : '✗'}}
+              </text>
+            </view>
+            <view wx:if="{{item.reasonVisible}}" class="xp-opt-reason">{{item.reason}}</view>
+          </view>
+        </block>
+
+        <block wx:elif="{{frame.scene.type === 'diagram'}}">
+          <view wx:if="{{frame.scene.title}}" class="xp-sec-title">{{frame.scene.title}}</view>
+          <canvas id="xp-diagram-canvas" type="2d" class="xp-diagram-canvas"></canvas>
+          <view wx:for="{{frame.scene.rows}}" wx:key="index" class="xp-step-row {{item.visible ? 'show' : ''}}">
+            <text>{{item.text}}</text>
+          </view>
+          <view wx:if="{{frame.scene.result && frame.scene.result.visible}}" class="xp-stamp">
+            {{frame.scene.result.text}}
+          </view>
+        </block>
+
+        <block wx:elif="{{frame.scene.type === 'summary'}}">
+          <view class="xp-sec-title">{{frame.scene.title || '套路总结'}}</view>
+          <view wx:for="{{frame.scene.patterns}}" wx:key="index" class="xp-sum-card {{item.visible ? 'show' : ''}}">
+            <view class="xp-sum-trigger">遇到：{{item.trigger}}</view>
+            <view class="xp-sum-action">做法：{{item.action}}</view>
+          </view>
+          <view wx:for="{{frame.scene.knowledge}}" wx:key="index" class="xp-sum-kp {{item.visible ? 'show' : ''}}">
+            <text class="badge-pill">{{item.chapter}} · {{item.point}}</text>
+            <text class="small muted">{{item.role}}</text>
+          </view>
+        </block>
+      </view>
+    </scroll-view>
+
+    <view class="xp-bottom">
+      <view wx:if="{{frame.caption}}" class="xp-caption">{{frame.caption}}</view>
+      <view wx:if="{{frame.showAnswerBar}}" class="xp-answer-bar">
+        <text class="xp-answer-tag">答案</text>
+        <text class="xp-answer-text">{{frame.answerText}}</text>
+      </view>
+      <view class="xp-controls">
+        <view class="xp-play-btn" bindtap="onTogglePlay">
+          {{playing ? '暂停' : (ended ? '重播' : '播放')}}
+        </view>
+        <slider
+          class="xp-slider"
+          min="0"
+          max="{{totalMs}}"
+          value="{{currentMs}}"
+          activeColor="#ff7a1a"
+          backgroundColor="rgba(120,120,128,0.28)"
+          block-size="16"
+          bindchange="onSeek"
+        />
+        <text class="xp-time">{{timeLabel}}</text>
+      </view>
+    </view>
+  </block>
+</view>

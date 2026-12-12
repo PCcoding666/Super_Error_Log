@@ -1,0 +1,186 @@
+<stage-gate wx:if="{{stageRequired}}" bindchosen="onStageChosen" />
+
+<view wx:else class="home-page">
+  <!-- 选择模式顶栏 -->
+  <view wx:if="{{selecting}}" class="select-bar">
+    <text class="select-cancel" bindtap="onLeaveSelect">取消</text>
+    <text class="select-title">已选 {{selectedIds.length}} 道</text>
+    <text class="select-delete {{selectedIds.length ? '' : 'disabled'}}" bindtap="onConfirmDiscardSelected">移除</text>
+  </view>
+
+  <!-- 正常顶栏胶囊 -->
+  <view wx:else class="home-top">
+    <view class="capsule">
+      <view class="capsule-btn" bindtap="onOpenFilterMenu">筛选</view>
+      <view class="capsule-sep"></view>
+      <view class="capsule-btn" bindtap="onOpenSettings">设置</view>
+    </view>
+  </view>
+
+  <!-- 学科标题 -->
+  <view wx:if="{{!selecting}}" class="home-head">
+    <view class="home-title" bindtap="onOpenSubjectSheet">
+      <text>{{data ? data.subject : '错题本'}}</text>
+      <text class="home-chev">▾</text>
+    </view>
+    <view wx:if="{{subtitle}}" class="home-subtitle muted">{{subtitle}}</view>
+
+    <view wx:if="{{activeFilters.length}}" class="active-filters">
+      <view
+        wx:for="{{activeFilters}}"
+        wx:key="key"
+        class="filter-chip"
+        data-key="{{item.key}}"
+        bindtap="onClearFilter"
+      >
+        <text>{{item.label}}</text>
+        <text class="chip-x">✕</text>
+      </view>
+    </view>
+  </view>
+
+  <!-- 搜索栏 -->
+  <view wx:if="{{searchOpen || query.q}}" class="search-wrap">
+    <input
+      class="search-input"
+      value="{{searchInput}}"
+      placeholder="搜索题目文字或知识点"
+      confirm-type="search"
+      bindinput="onSearchInput"
+      bindconfirm="onSearchConfirm"
+    />
+    <text class="search-cancel" bindtap="onCancelSearch">取消</text>
+  </view>
+
+  <!-- 录入中提示 -->
+  <view wx:if="{{data && (data.finding > 0 || data.pendingIntake > 0)}}" class="card-group intake-banner" bindtap="onGoIntake">
+    <view class="row-item" hover-class="row-hover">
+      <text class="banner-text">
+        {{data.finding > 0 ? ('AI 正在找题（' + data.finding + ' 张照片）') : ('照片里还有 ' + data.pendingIntake + ' 道没收进错题本')}}
+      </text>
+      <text class="muted">›</text>
+    </view>
+  </view>
+
+  <!-- 错误提示 -->
+  <problem-card
+    wx:if="{{errorMsg}}"
+    message="{{errorMsg}}"
+    requestId="{{errorRid}}"
+    bindretry="onReload"
+  />
+
+  <!-- 首次加载骨架 -->
+  <view wx:if="{{loading && !data && !errorMsg}}" class="sk-list">
+    <view class="sk-card"></view>
+    <view class="sk-card"></view>
+    <view class="sk-card"></view>
+  </view>
+
+  <!-- 空状态 -->
+  <view wx:if="{{data && totalRendered === 0 && !loading}}" class="empty-box">
+    <view class="empty-title">{{data.total ? '没有符合筛选的题' : '拍一张你的错题照片'}}</view>
+    <view class="empty-sub muted">{{data.total ? '换个章节或知识点试试。' : 'AI 会找出错题，放进这里。'}}</view>
+    <button wx:if="{{data.total}}" class="ghost-btn empty-clear" bindtap="onClearAllFilters">清除筛选</button>
+    <capture-dock wx:else showFab="{{false}}" inlineButton="{{true}}" />
+  </view>
+
+  <!-- 分组列表 / 网格 -->
+  <block wx:if="{{data && data.groups.length}}">
+    <view wx:for="{{data.groups}}" wx:key="key" class="group-section">
+      <view class="group-label">{{item.title}}</view>
+
+      <view wx:if="{{view === 'grid'}}" class="nb-grid">
+        <view
+          wx:for="{{item.items}}"
+          wx:for-item="card"
+          wx:key="id"
+          class="nb-card {{selectedMap[card.id] ? 'picked' : ''}}"
+          data-id="{{card.id}}"
+          bindtap="onTapItem"
+          bindlongpress="onLongPressItem"
+        >
+          <view class="nb-card-top">
+            <text class="small muted">{{card.dateLabel}}</text>
+            <text wx:if="{{selecting}}" class="pick-dot {{selectedMap[card.id] ? 'on' : ''}}">{{selectedMap[card.id] ? '✓' : ''}}</text>
+          </view>
+          <image
+            wx:if="{{thumbMap[card.thumb]}}"
+            src="{{thumbMap[card.thumb]}}"
+            mode="aspectFill"
+            class="nb-card-img"
+            lazy-load
+          />
+          <view wx:else class="nb-card-img nb-img-ph"></view>
+          <view class="nb-card-chap">{{card.chapter}}</view>
+          <view class="nb-card-excerpt muted">{{card.excerpt || '点击查看原图'}}</view>
+        </view>
+      </view>
+
+      <view wx:else class="card-group">
+        <view
+          wx:for="{{item.items}}"
+          wx:for-item="card"
+          wx:key="id"
+          class="row-item nb-row"
+          hover-class="row-hover"
+          data-id="{{card.id}}"
+          bindtap="onTapItem"
+          bindlongpress="onLongPressItem"
+        >
+          <view wx:if="{{selecting}}" class="row-check {{selectedMap[card.id] ? 'on' : ''}}">
+            {{selectedMap[card.id] ? '✓' : ''}}
+          </view>
+          <view class="nb-row-body">
+            <view class="nb-row-title">{{card.chapter}}</view>
+            <view class="nb-row-excerpt muted">{{card.excerpt || '题目文字暂不可用，可查看原图。'}}</view>
+          </view>
+          <text wx:if="{{!selecting}}" class="nb-row-arrow muted">›</text>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <view class="bottom-space {{trayOpen ? 'tall' : ''}}"></view>
+
+  <!-- 左下角搜索圆钮 -->
+  <view wx:if="{{!selecting}}" class="corner-search" bindtap="onToggleSearch">
+    <text class="corner-search-icon">🔍</text>
+  </view>
+
+  <!-- 撤销条 -->
+  <view wx:if="{{undoIds.length > 0}}" class="undo-bar">
+    <text class="undo-msg">{{undoMessage}}</text>
+    <text class="undo-btn" bindtap="onUndoDiscard">撤销</text>
+  </view>
+
+  <capture-dock
+    showFab="{{!selecting}}"
+    inlineButton="{{false}}"
+  />
+
+  <!-- 可滚动筛选项弹层（支持任意数量学科 / 学段 / 章节 / 知识点） -->
+  <view wx:if="{{pickerOpen}}" class="picker-mask" bindtap="onClosePicker">
+    <view class="picker-sheet" catchtap="noop">
+      <view class="picker-head">
+        <text class="picker-title">{{pickerTitle}}</text>
+        <text class="picker-close" bindtap="onClosePicker">关闭</text>
+      </view>
+      <scroll-view scroll-y class="picker-list">
+        <view
+          wx:for="{{pickerOptions}}"
+          wx:key="label"
+          class="row-item picker-row"
+          hover-class="row-hover"
+          data-val="{{item.value}}"
+          bindtap="onSelectPickerOption"
+        >
+          <text class="{{item.active ? 'picker-active-text' : ''}}">{{item.label}}</text>
+          <text wx:if="{{item.active}}" class="picker-check">✓</text>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+
+  <privacy-popup />
+</view>

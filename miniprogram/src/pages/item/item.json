@@ -1,0 +1,14 @@
+{
+  "navigationBarTitleText": "题目详情",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "stage-gate": "../../components/stage-gate/stage-gate",
+    "problem-card": "../../components/problem-card/problem-card",
+    "stem-text": "../../components/stem-text/stem-text",
+    "rich-math": "../../components/rich-math/rich-math",
+    "solid-figure": "../../components/solid-figure/solid-figure",
+    "explainer-player": "../../components/explainer-player/explainer-player",
+    "text-edit-modal": "../../components/text-edit-modal/text-edit-modal",
+    "privacy-popup": "../../components/privacy-popup/privacy-popup"
+  }
+}

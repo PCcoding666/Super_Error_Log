@@ -1,0 +1,20 @@
+<view wx:if="{{visible}}" class="edit-mask">
+  <view class="edit-sheet">
+    <view class="edit-head">
+      <text class="edit-cancel" bindtap="onCancel">取消</text>
+      <text class="edit-title">{{title}}</text>
+      <text class="edit-save {{saving ? 'disabled' : ''}}" bindtap="onConfirm">{{saving ? '保存中' : '保存'}}</text>
+    </view>
+    <view wx:if="{{hint}}" class="edit-hint muted small">{{hint}}</view>
+    <textarea
+      class="edit-area"
+      value="{{draft}}"
+      maxlength="{{maxLength}}"
+      auto-height
+      show-confirm-bar="{{false}}"
+      bindinput="onInput"
+      placeholder="请输入内容"
+    />
+    <view wx:if="{{error}}" class="edit-err tone-red small">{{error}}</view>
+  </view>
+</view>

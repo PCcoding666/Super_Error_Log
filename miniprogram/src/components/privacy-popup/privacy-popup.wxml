@@ -1,0 +1,19 @@
+<view wx:if="{{visible}}" class="privacy-mask">
+  <view class="privacy-sheet">
+    <view class="privacy-title">隐私保护指引</view>
+    <view class="privacy-body">
+      在使用拍照/相册选图和语音备注功能前，请阅读并同意
+      <text class="privacy-link" bindtap="onOpenContract">{{contractName}}</text>
+      。我们仅在你的个人学习空间内处理错题照片与录音。
+    </view>
+    <view class="privacy-actions">
+      <button class="privacy-btn cancel" bindtap="onDisagree">暂不</button>
+      <button
+        id="privacy-agree-btn"
+        class="privacy-btn agree"
+        open-type="agreePrivacyAuthorization"
+        bindagreeprivacyauthorization="onAgree"
+      >同意并继续</button>
+    </view>
+  </view>
+</view>

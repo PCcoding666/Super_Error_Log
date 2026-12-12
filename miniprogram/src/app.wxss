@@ -1,0 +1,158 @@
+page {
+  --bg: #f2f2f7;
+  --card: #ffffff;
+  --elevated: #ffffff;
+  --text: #1c1c1e;
+  --muted: #6e6e73;
+  --primary: #0066d6;
+  --primary-soft: rgba(0, 102, 214, 0.12);
+  --danger: #d7282f;
+  --orange: #c95f00;
+  --green: #0b7a50;
+  --line: rgba(60, 60, 67, 0.14);
+  --shadow: 0 2rpx 10rpx rgba(0, 0, 0, 0.06);
+  background-color: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 30rpx;
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+
+@media (prefers-color-scheme: dark) {
+  page {
+    --bg: #000000;
+    --card: #1c1c1e;
+    --elevated: #2c2c2e;
+    --text: #f5f5f7;
+    --muted: #aeaeb5;
+    --primary: #0a84ff;
+    --primary-soft: rgba(10, 132, 255, 0.22);
+    --danger: #ff453a;
+    --orange: #ff9f0a;
+    --green: #30d158;
+    --line: rgba(84, 84, 88, 0.65);
+    --shadow: 0 2rpx 12rpx rgba(0, 0, 0, 0.35);
+  }
+}
+
+view, text, button, input, textarea, scroll-view {
+  box-sizing: border-box;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 24rpx;
+}
+
+.tone-red {
+  color: var(--danger);
+}
+
+.tone-orange {
+  color: var(--orange);
+}
+
+.tone-green {
+  color: var(--green);
+}
+
+.card-group {
+  margin: 0 32rpx;
+  background: var(--card);
+  border-radius: 28rpx;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+
+.group-label {
+  margin: 36rpx 56rpx 12rpx;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.row-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 96rpx;
+  padding: 22rpx 32rpx;
+  border-bottom: 1rpx solid var(--line);
+  background: var(--card);
+}
+
+.row-item:last-child {
+  border-bottom: none;
+}
+
+.row-hover {
+  opacity: 0.72;
+}
+
+.primary-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 92rpx;
+  border-radius: 999rpx;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 32rpx;
+  font-weight: 600;
+  border: none;
+}
+
+.primary-btn::after,
+.ghost-btn::after,
+.danger-btn::after {
+  border: none;
+}
+
+.ghost-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 84rpx;
+  border-radius: 999rpx;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 30rpx;
+  font-weight: 600;
+  border: none;
+}
+
+.danger-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 88rpx;
+  border-radius: 999rpx;
+  background: transparent;
+  color: var(--danger);
+  font-size: 30rpx;
+  font-weight: 600;
+  border: none;
+}
+
+.badge-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 6rpx 18rpx;
+  border-radius: 999rpx;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.bottom-space {
+  height: 280rpx;
+}
+
+.bottom-space.tall {
+  height: 460rpx;
+}

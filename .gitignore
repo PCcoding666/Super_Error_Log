@@ -25,3 +25,9 @@ releases/
 
 # Python deployment check caches.
 __pycache__/
+
+# WeChat miniprogram build outputs, local IDE config, and private upload keys.
+miniprogram/node_modules/
+miniprogram/dist/
+miniprogram/project.private.config.json
+*.key

@@ -38,7 +38,7 @@ import { TRANSCRIBE_MAX_BYTES, transcribeClip } from '../v2/transcribe.js';
 import { registerStaticAssets } from './staticAssets.js';
 import { CLIENT_SHELL_ROUTES, sendClientShell, withVoiceContext } from './clientApp.js';
 import { createStudentApi } from './api.js';
-import { fragmentCropUrl } from '../materials/displayDerivatives.js';
+import { applyImageCache, cropVersion, fragmentCropUrl, imageCacheControl, readCropDisplay } from '../materials/displayDerivatives.js';
 import { displayImage, displaySize } from './images.js';
 import { COOKIE, clearCookie, markInstallHint, readCookies, readPhotoMarks, setCookie, writePhotoMarks } from './session.js';
 import { loadPhotos, type WebContext } from './state.js';
@@ -662,10 +662,18 @@ export function createWebClientRouter(options: WebClientOptions): Router {
       return;
     }
     if (source.kind === 'material') {
-      const question = materialStoreForItem(itemId)!.getQuestion(source.questionId)!;
+      const store = materialStoreForItem(itemId)!;
+      const question = store.getQuestion(source.questionId)!;
       const fragment = question.stem.find(entry => entry.role === 'question');
       if (!fragment) throw new NotFound();
-      response.redirect(303, fragmentCropUrl(fragment, displaySize(request.query.s) ?? 'big'));
+      const size = displaySize(request.query.s) ?? 'big';
+      if (request.headers['x-sel-native-web'] === '1') {
+        const image = await readCropDisplay(store, fragment, size);
+        applyImageCache(response, imageCacheControl(request.query.v, cropVersion(fragment), true));
+        response.type('image/jpeg').send(image);
+        return;
+      }
+      response.redirect(303, fragmentCropUrl(fragment, size));
       return;
     }
     response.type('image/jpeg').send(await displayImage(request.query.scope === 'full' ? await getItemFullCrop(itemId) : await getQuestionCrop(itemId), displaySize(request.query.s)));

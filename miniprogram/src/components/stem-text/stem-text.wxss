@@ -1,0 +1,49 @@
+.stem-root {
+  display: flex;
+  flex-direction: column;
+  gap: 14rpx;
+}
+
+.stem-para {
+  font-size: 32rpx;
+  line-height: 1.65;
+  color: var(--text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.stem-table-wrap {
+  width: 100%;
+  border: 1rpx solid var(--line);
+  border-radius: 16rpx;
+  overflow: hidden;
+}
+
+.stem-table {
+  display: table;
+  min-width: 100%;
+  border-collapse: collapse;
+}
+
+.stem-tr {
+  display: table-row;
+}
+
+.stem-thead {
+  background: rgba(120, 120, 128, 0.1);
+}
+
+.stem-th,
+.stem-td {
+  display: table-cell;
+  padding: 12rpx 18rpx;
+  border-bottom: 1rpx solid var(--line);
+  border-right: 1rpx solid var(--line);
+  font-size: 26rpx;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.stem-th {
+  font-weight: 700;
+}

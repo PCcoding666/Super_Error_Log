@@ -1,0 +1,93 @@
+.cd-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 800;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.cd-sheet {
+  background: var(--elevated);
+  border-radius: 32rpx 32rpx 0 0;
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.cd-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 28rpx 32rpx;
+  border-bottom: 1rpx solid var(--line);
+}
+
+.cd-title {
+  font-size: 32rpx;
+  font-weight: 700;
+}
+
+.cd-close {
+  font-size: 30rpx;
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.cd-body {
+  padding: 24rpx 32rpx;
+  max-height: 68vh;
+}
+
+.cd-status {
+  padding: 40rpx 0;
+  text-align: center;
+}
+
+.cd-crop {
+  width: 100%;
+  border-radius: 18rpx;
+  background: #ffffff;
+  margin-bottom: 16rpx;
+}
+
+.cd-block {
+  margin-bottom: 20rpx;
+}
+
+.cd-sec {
+  margin-top: 24rpx;
+  padding: 20rpx;
+  background: var(--bg);
+  border-radius: 20rpx;
+}
+
+.cd-sec-title {
+  font-size: 26rpx;
+  font-weight: 700;
+  color: var(--muted);
+  margin-bottom: 10rpx;
+}
+
+.cd-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8rpx;
+  margin-bottom: 10rpx;
+  font-size: 28rpx;
+}
+
+.cd-src-btn {
+  margin-top: 24rpx;
+  margin-bottom: 20rpx;
+}
+
+.cd-foot {
+  padding: 20rpx 32rpx calc(28rpx + env(safe-area-inset-bottom));
+  border-top: 1rpx solid var(--line);
+}
+
+.cd-pick-btn {
+  width: 100%;
+}

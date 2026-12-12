@@ -1,0 +1,67 @@
+.edit-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.edit-sheet {
+  background: var(--elevated);
+  border-radius: 32rpx 32rpx 0 0;
+  padding: 28rpx 32rpx calc(40rpx + env(safe-area-inset-bottom));
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+  gap: 20rpx;
+}
+
+.edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.edit-title {
+  font-size: 32rpx;
+  font-weight: 700;
+}
+
+.edit-cancel {
+  font-size: 30rpx;
+  color: var(--muted);
+  padding: 8rpx 12rpx;
+}
+
+.edit-save {
+  font-size: 30rpx;
+  font-weight: 600;
+  color: var(--primary);
+  padding: 8rpx 12rpx;
+}
+
+.edit-save.disabled {
+  opacity: 0.45;
+}
+
+.edit-hint {
+  line-height: 1.5;
+}
+
+.edit-area {
+  width: 100%;
+  min-height: 220rpx;
+  max-height: 48vh;
+  padding: 22rpx;
+  border-radius: 20rpx;
+  background: var(--bg);
+  color: var(--text);
+  font-size: 30rpx;
+  line-height: 1.6;
+}
+
+.edit-err {
+  padding: 4rpx 4rpx;
+}

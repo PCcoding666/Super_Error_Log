@@ -1,0 +1,33 @@
+<view wx:if="{{loading}}" class="fig-box muted small">正在加载交互图…</view>
+
+<view wx:elif="{{kind === 'solid'}}" class="fig-box">
+  <canvas
+    id="solid-canvas"
+    type="2d"
+    class="fig-canvas"
+    bindtouchstart="onTouchStart"
+    catchtouchmove="onTouchMove"
+    bindtouchend="onTouchEnd"
+  ></canvas>
+  <view class="fig-bar">
+    <text class="small muted">用手指拖动可以旋转</text>
+    <text class="fig-reset" bindtap="onResetAngle">回到原来的角度</text>
+  </view>
+  <view wx:if="{{caption}}" class="fig-cap small muted">{{caption}}</view>
+</view>
+
+<view wx:elif="{{kind === 'svg_png'}}" class="fig-box">
+  <image
+    wx:if="{{pngPath}}"
+    src="{{pngPath}}"
+    mode="widthFix"
+    class="fig-png"
+    bindtap="onPreviewPng"
+  />
+  <view wx:else class="small muted">正在生成图形…</view>
+</view>
+
+<view wx:elif="{{kind === 'html_fallback'}}" class="fig-box fig-fallback">
+  <view class="small muted">这道题包含网页交互图，小程序暂不支持直接运行网页脚本。</view>
+  <button class="ghost-btn fig-copy-btn" bindtap="onCopyWebLink">复制网页链接在浏览器查看</button>
+</view>

@@ -1,0 +1,23 @@
+.problem-card {
+  margin: 24rpx 32rpx;
+  padding: 28rpx 32rpx;
+  background: var(--card);
+  border-radius: 28rpx;
+  box-shadow: var(--shadow);
+}
+
+.problem-msg {
+  font-size: 30rpx;
+  color: var(--text);
+  margin-bottom: 12rpx;
+}
+
+.problem-rid {
+  font-size: 24rpx;
+  color: var(--muted);
+  margin-bottom: 16rpx;
+}
+
+.problem-retry {
+  margin-top: 8rpx;
+}
