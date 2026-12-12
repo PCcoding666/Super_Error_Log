@@ -316,6 +316,16 @@ class PublicTransport(unittest.TestCase):
         receipt = ev._classify(progress, 'deployed', 'success', interrupt_code='probe_timeout')
         self.assertEqual(receipt['state'], 'unknown')
         self.assertIn('probe_timeout', receipt['reasons'])
+        line, _, summary = ev.render(receipt, COMMIT, RUN)
+        payload = json.loads(line.split(' ', 1)[1])
+        self.assertEqual(payload['origin'], dict(IDENTITY, status='verified'))
+        self.assertEqual(payload['surface'], 'unknown')
+        self.assertEqual(payload['online_commit'], 'none')
+        before, _, after = summary.partition('<details>')
+        self.assertIn('源站与本次发布一致', before)
+        self.assertIn('学生入口仍待核实', before)
+        self.assertIn(COMMIT, after)
+        self.assertIn(RUN, after)
 
     def test_valid_complete_http_body_keeps_the_domain_authoritative(self):
         body = domain_body()

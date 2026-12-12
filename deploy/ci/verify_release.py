@@ -581,6 +581,18 @@ def render(result, expected_commit, expected_run):
         payload['origin'] = origin_payload
     line = 'SEL_RELEASE_EVIDENCE ' + json.dumps(payload, separators=(',', ':'), sort_keys=True)
     title, impact, action = STATE_TEXT[state]
+    # Keep transport evidence separate from the public domain. Describe the
+    # observed batch in plain language without changing classification.
+    version_line = ('- 学生域名版本：本轮未核实。' if online_commit == 'none'
+                    else '- 学生域名版本：commit `%s`，run `%s`' % (online_commit, online_run))
+    if (state == 'unknown' and publish == 'deployed' and surface != 'bad'
+            and origin_payload and origin_payload['status'] == 'verified'):
+        same_batch = (origin_payload['commit'], origin_payload['run']) == (commit, run)
+        title = '等待核实（学生域名版本）'
+        impact = '源站与本次发布一致。' if same_batch else '源站返回了另一批次。'
+        impact += '匿名入口检查通过，域名版本仍待核实。' if surface == 'ok' else '学生入口仍待核实。'
+        action = ('等机器人在 30 分钟后复查，当前无需重发。' if same_batch
+                  else '先核对后续发布批次和提交包含关系，避免重复发布。')
     if surface == 'bad' and state not in ('rollback_failed', 'probe_failed'):
         impact += ' 匿名入口核对异常。'
         action = '请优先检查异常入口，再处理发布。' + action
@@ -597,7 +609,7 @@ def render(result, expected_commit, expected_run):
     summary = ['### 发布后核对：学生入口与线上版本', '',
                '- 结论：**%s**' % title,
                '- 本次发布：commit `%s`，run `%s`' % (commit, run),
-               '- 线上版本：commit `%s`，run `%s`' % (online_commit, online_run),
+               version_line,
                '- 学生影响：%s' % impact,
                '- 行动建议：%s' % action, '', '| 探测项 | 结果 |', '| --- | --- |']
     for name, code in checks.items():

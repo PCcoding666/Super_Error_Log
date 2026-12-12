@@ -590,6 +590,33 @@ class ReleaseOriginEvidence(unittest.TestCase):
         for blob in (line, log_text, summary):
             self.assertNotIn(ov.FIXED_IP, blob)
 
+    def test_summary_distinguishes_the_student_domain_from_the_serving_origin(self):
+        for identity, wording in [(IDENTITY, '源站与本次发布一致'), (
+                dict(commit=COMMIT, run=OTHER_RUN), '源站返回了另一批次')]:
+            with self.subTest(identity=identity):
+                result, _ = collect_routes(version_transport_routes(), fake_origin_reader(identity))
+                line, log, summary = ev.render(result, COMMIT, RUN)
+                public = summary.split('<details>')[0]
+                self.assertIn('学生域名版本：本轮未核实', public)
+                self.assertNotIn('commit `none`', public)
+                self.assertIn(wording, public)
+                self.assertIn(wording, log)
+                self.assertNotIn('已上线，核对通过', public)
+                self.assertEqual(json.loads(line.split(' ', 1)[1])['online_commit'], 'none')
+
+    def test_summary_does_not_hide_a_known_failure_behind_an_origin_match(self):
+        for publish, outcome, wording in [('deployed', 'success', '线上探测异常'),
+                                           ('rollback_failed', 'failure', '发布和回退均失败')]:
+            with self.subTest(publish=publish):
+                routes = version_transport_routes()
+                routes['/s/'] = ev.Response(503, '', b'')
+                result, _ = collect_routes(routes, fake_origin_reader(), publish, outcome)
+                _, _, summary = ev.render(result, COMMIT, RUN)
+                public = summary.split('<details>')[0]
+                self.assertIn(wording, public)
+                self.assertNotIn('无需重发', public)
+                self.assertNotIn('无需处理', public)
+
     def test_render_omits_origin_when_absent(self):
         result, _ = collect_routes(re_helpers.good_routes(), None)
         line, _, summary = ev.render(result, COMMIT, RUN)
