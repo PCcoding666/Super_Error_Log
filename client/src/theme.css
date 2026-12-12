@@ -396,6 +396,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .item-stem-actions { display: flex; justify-content: flex-end; margin: 6px -12px -12px 0; }
 .item-stem-actions ion-button { font-size: 14px; }
 .item-remark-actions { display: flex; align-items: center; gap: 12px; margin: 6px 32px 0; min-height: 32px; font-size: 13px; }
+.item-remark-actions .remark-retry { margin: 0; min-height: 24px; font-size: 13px; --padding-start: 4px; --padding-end: 4px; }
 .trace-entry { display: flex; align-items: flex-start; gap: 4px; }
 .trace-entry pre { flex: 1; }
 .trace-entry ion-button { flex: none; margin-top: -4px; }

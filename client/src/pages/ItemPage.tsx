@@ -3,7 +3,7 @@ import {
   IonSkeletonText, IonSpinner, IonTextarea, IonTitle, IonToast, IonToolbar,
 } from '@ionic/react';
 import { cameraOutline, chevronBack, ellipsisHorizontal, expandOutline } from 'ionicons/icons';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
@@ -16,6 +16,7 @@ import { VoiceButton } from '../components/VoiceButton';
 import { api, RequestError } from '../lib/api';
 import { detailOrigin, stageRemoval } from '../lib/detailRemoval';
 import { useLoad } from '../lib/hooks';
+import { RemarkSaver, type RemarkStatus } from '../lib/remarkSave';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { prepare } from '../lib/uploader';
 
@@ -26,7 +27,7 @@ const ExplainerPlayer = lazy(() => import('../explainer/ExplainerPlayer'));
 const POLL_MS = 4000;
 const MAX_POLLS = 150;
 const PENDING = new Set<ItemInsight['state']>(['none', 'queued', 'generating']);
-const REMARK_STATUS = { idle: '', saving: '保存中…', saved: '已保存', failed: '没保存上，检查网络后再改一下。' } as const;
+const REMARK_STATUS: Record<RemarkStatus, string> = { idle: '', dirty: '未保存', saving: '保存中…', saved: '已保存', failed: '未保存' };
 const WORK_HINT = '只能把认错的字改回纸上实际写的，不能改成正确答案。';
 const TEXT_HINT = '对照照片，把认错的地方改过来。改完 AI 会按新的内容重新解。';
 
@@ -121,48 +122,27 @@ export function ItemPage(): ReactNode {
     api.requestExplainer(id, retry).then(setExplainer, () => setExplainer({ state: 'failed', message: '暂时连不上，稍后再试。', retryable: true, remainingToday: 0 }));
   };
 
-  // 我的笔记：停笔 1 秒或离开输入框就存；一次只发一个请求，按顺序存，最后存下的就是最后写的。
+  // 我的笔记：停笔 1 秒、失焦、语音追加或点「重试」都交给串行保存器；失败保留草稿、可原地重试（#302）。
   const [remark, setRemark] = useState('');
-  const [remarkStatus, setRemarkStatus] = useState<keyof typeof REMARK_STATUS>('idle');
-  const remarkFor = useRef('');
-  const latestRemark = useRef('');
-  const savedRemark = useRef('');
-  const pendingRemark = useRef<string | null>(null);
-  const remarkTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const remarkChain = useRef<Promise<void>>(Promise.resolve());
+  const [remarkStatus, setRemarkStatus] = useState<RemarkStatus>('idle');
+  const saverRef = useRef<RemarkSaver | null>(null);
+  if (!saverRef.current) saverRef.current = new RemarkSaver({ save: (itemId, text) => api.remark(itemId, text), onStatus: setRemarkStatus });
+  const saver = saverRef.current;
   useEffect(() => {
-    if (!data || remarkFor.current === id) return;
-    remarkFor.current = id;
-    setRemark(data.remark.text);
-    latestRemark.current = data.remark.text;
-    savedRemark.current = data.remark.text;
-  }, [data, id]);
-  const saveRemark = useCallback((text: string): void => {
-    if (remarkTimer.current) { clearTimeout(remarkTimer.current); remarkTimer.current = null; }
-    pendingRemark.current = null;
-    remarkChain.current = remarkChain.current.then(async () => {
-      if (text === savedRemark.current) return;
-      setRemarkStatus('saving');
-      try { savedRemark.current = (await api.remark(id, text)).remark.text; setRemarkStatus('saved'); }
-      catch { setRemarkStatus('failed'); }
-    });
-  }, [id]);
-  const editRemark = (text: string): void => {
-    setRemark(text);
-    latestRemark.current = text;
-    pendingRemark.current = text;
-    if (remarkTimer.current) clearTimeout(remarkTimer.current);
-    remarkTimer.current = setTimeout(() => saveRemark(text), 1000);
-  };
+    // 只在数据确实属于当前题目时绑定；换题才重置草稿，同题 refetch / 重渲染不覆盖学生正在写的内容。
+    if (!data || data.item.id !== id) return;
+    if (saver.bind(id, data.remark.text)) setRemark(data.remark.text);
+  }, [data, id, saver]);
+  const editRemark = (text: string): void => { setRemark(text); saver.edit(text); };
   // 语音转出来的文字接在已有笔记后面，马上存。
   const appendSpoken = (text: string): void => {
-    const current = latestRemark.current;
+    const current = saver.latestText;
     const next = (current.trim() ? `${current.replace(/\s+$/, '')}\n${text}` : text).slice(0, 1000);
     editRemark(next);
-    saveRemark(next);
+    saver.flush();
   };
-  // 离开页面时还有没存的就补发一次。
-  useEffect(() => () => { if (pendingRemark.current !== null) saveRemark(pendingRemark.current); }, [saveRemark]);
+  // 离开页面时还有没存好（尚未提交或已失败）的就补发一次。
+  useEffect(() => () => saver.leave(), [saver]);
 
   // 改识别出的文字：题干或某一段笔迹。改完整页刷新，解答会按新内容重新排队。
   const editRecognized = (title: string, target: string, value: string, hint: string): void => setTextEdit({
@@ -398,12 +378,16 @@ export function ItemPage(): ReactNode {
         <IonList inset lines="full" className="item-section" data-testid="item-cause">
           <IonItem lines="none">
             <IonTextarea aria-label="我的笔记" autoGrow rows={2} maxlength={1000} placeholder="写下想记的内容" value={remark}
-              onIonInput={event => editRemark(String(event.detail.value ?? ''))} onIonBlur={() => saveRemark(remark)} data-testid="item-remark" />
+              onIonInput={event => editRemark(String(event.detail.value ?? ''))} onIonBlur={() => saver.flush()} data-testid="item-remark" />
           </IonItem>
         </IonList>
         <div className="item-remark-actions">
           <VoiceButton onText={appendSpoken} onError={setToast} />
           <span className="muted" data-testid="remark-status" aria-live="polite">{REMARK_STATUS[remarkStatus]}</span>
+          {remarkStatus === 'failed' ? <>
+            <span className="muted" aria-hidden="true">·</span>
+            <IonButton size="small" fill="clear" className="remark-retry" onClick={() => saver.flush()} data-testid="remark-retry">重试</IonButton>
+          </> : null}
         </div>
         {data.canDiscard ? <IonButton fill="clear" color="danger" expand="block" className="item-remove" onClick={() => setSheet('confirm')} data-testid="discard">不是错题，移除</IonButton> : null}
         <TraceBadge trace={data.trace} label="最近记录" className="trace-badge-item" />
