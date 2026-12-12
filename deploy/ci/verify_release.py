@@ -16,7 +16,9 @@
 """
 import json
 import os
+from contextlib import contextmanager
 import re
+import signal
 import ssl
 import sys
 import time
@@ -139,6 +141,38 @@ def build_opener():
     return opener
 
 
+class ProbeDeadline(Exception):
+    """整个核对任务耗尽预算。"""
+
+
+class RequestDeadline(Exception):
+    """单次连接或读取耗尽预算。"""
+
+
+@contextmanager
+def wall_limit(seconds, error):
+    """在 Ubuntu runner 的主线程上计墙钟时间。内层请求永远不能延长外层预算。"""
+    previous, interval = signal.getitimer(signal.ITIMER_REAL)
+    if 0 < previous <= seconds:
+        yield  # 保持更早的外层闹钟和它的异常类型。
+        return
+
+    def expire(*_):
+        raise error()
+
+    start = time.monotonic()
+    handler = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, handler)
+        if previous:
+            remaining = previous - (time.monotonic() - start)
+            signal.setitimer(signal.ITIMER_REAL, max(remaining, 0.000001), interval)
+
+
 def fetch(opener, path, deadline):
     """GET 固定路径，返回 (Response, None) 或 (None, 固定原因码)。
 
@@ -154,8 +188,9 @@ def fetch(opener, path, deadline):
         headers['User-Agent'] = 'Mozilla/5.0 (%s) sel-release-evidence/1' % platform
         path = '/s/manifest.webmanifest'
     request = urllib.request.Request(PUBLIC_ORIGIN + path, headers=headers, method='GET')
+    budget = min(REQUEST_TIMEOUT, remaining)
     try:
-        with opener.open(request, timeout=min(REQUEST_TIMEOUT, remaining)) as resp:
+        with wall_limit(budget, RequestDeadline), opener.open(request, timeout=budget) as resp:
             body = resp.read(MAX_BODY + 1)
             status = resp.status
             content_type = resp.headers.get('Content-Type', '')
@@ -172,7 +207,7 @@ def fetch(opener, path, deadline):
         return None, 'probe_network'
     except ssl.SSLError:
         return None, 'probe_tls'
-    except TimeoutError:
+    except (TimeoutError, RequestDeadline):
         return None, 'probe_timeout'
     except OSError:
         return None, 'probe_network'
@@ -338,6 +373,14 @@ def probe_surface(fetcher):
     return checks, http_seen
 
 
+def validated_publish(state, outcome):
+    if outcome == 'success' and state in ('deployed', 'superseded'):
+        return state
+    if outcome == 'failure' and state in ('failed', 'rolled_back', 'rollback_failed', 'timeout'):
+        return state
+    return 'unknown'
+
+
 def collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher,
             sleep=time.sleep):
     """纯判定逻辑（便于离线测试）：返回固定分类结果，不做任何 I/O 输出。
@@ -369,11 +412,7 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
                 'online': online, 'checks': checks, 'reasons': reasons,
                 'version': version_verdict, 'exit_code': code}
 
-    # 接替仍记录实际在线版本。合法组合之外只给出待核实，绝不把失败升级为成功。
-    success = publish_state in ('deployed', 'superseded') and publish_outcome == 'success'
-    failure = publish_state in ('failed', 'rolled_back', 'rollback_failed', 'timeout') and publish_outcome == 'failure'
-    if not (success or failure):
-        publish_state = 'unknown'
+    publish_state = validated_publish(publish_state, publish_outcome)
     if not (COMMIT_RE.fullmatch(expected_commit or '') and RUN_RE.fullmatch(expected_run or '')):
         reasons.append('identity_invalid')
         return finish('unknown')
@@ -507,18 +546,21 @@ def main():
     expected_run = '%s-%s' % (os.environ.get('GITHUB_RUN_ID', ''),
                               os.environ.get('GITHUB_RUN_ATTEMPT', ''))
     try:
-        opener = build_opener()
-        deadline = time.monotonic() + PROBE_DEADLINE
+        with wall_limit(PROBE_DEADLINE, ProbeDeadline):
+            deadline = time.monotonic() + PROBE_DEADLINE
+            opener = build_opener()
 
-        def fetcher(path):
-            return fetch(opener, path, deadline)
+            def fetcher(path):
+                return fetch(opener, path, deadline)
 
-        result = collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher)
-    except Exception:
-        # 任何意外都记为等待核实，异常消息绝不进入日志。
-        result = {'state': 'unknown', 'publish': publish_state or 'unknown',
+            result = collect(publish_state, publish_outcome, expected_commit, expected_run, fetcher)
+    except Exception as error:
+        # 公网采集异常不能掩盖回退失败等已知结论，也不凭成功退出码声称线上已验证。
+        published = validated_publish(publish_state, publish_outcome)
+        reason = 'probe_timeout' if isinstance(error, ProbeDeadline) else 'collector_error'
+        result = {'state': 'unknown' if published == 'deployed' else published, 'publish': published,
                   'outcome': publish_outcome, 'online': {'commit': None, 'run': None},
-                  'checks': [], 'reasons': ['collector_error'], 'version': 'skipped',
+                  'checks': [], 'reasons': [reason, 'publish_' + published], 'version': 'skipped',
                   'exit_code': 1 if publish_outcome == 'failure' else 0}
     line, log_text, summary = render(result, expected_commit, expected_run)
     print(log_text)

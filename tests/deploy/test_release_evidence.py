@@ -5,6 +5,10 @@
 """
 import importlib.util
 import io
+import http.client
+import socket
+import threading
+import time
 import json
 import os
 from pathlib import Path
@@ -13,7 +17,7 @@ import ssl
 import tempfile
 import unittest
 import urllib.request
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from unittest.mock import patch
 
 SOURCE = Path(__file__).resolve().parents[2] / 'deploy/ci/verify_release.py'
@@ -399,6 +403,89 @@ class PublishStateSemantics(unittest.TestCase):
         self.assertEqual(result['exit_code'], 1)
         self.assertIn('identity_invalid', result['reasons'])
         self.assertEqual(fetcher.paths, [])
+
+
+class WallTimeAndFailureFallback(unittest.TestCase):
+    def test_real_slow_drip_cannot_extend_the_deadline(self):
+        # 本地 socket 对模拟一段始终有数据、从不触发空闲超时的 HTTP 响应。
+        for per_request, total in ((0.15, 5), (5, 0.15)):
+            with self.subTest(per_request=per_request), self.offline_response() as opener:
+                with patch.object(ev, 'REQUEST_TIMEOUT', per_request):
+                    start = time.monotonic()
+                    response, error = ev.fetch(opener, '/s/', start + total)
+                    self.assertIsNone(response)
+                    self.assertEqual(error, 'probe_timeout')
+                    self.assertLess(time.monotonic() - start, 1.5)
+
+    @contextmanager
+    def offline_response(self):
+        left, right = socket.socketpair()
+        finished = threading.Event()
+
+        class LocalOpener:
+            def open(self, request, timeout):
+                left.settimeout(timeout)
+                reply = http.client.HTTPResponse(left)
+                reply.begin()
+                return reply
+
+        def drip():
+            try:
+                for _ in range(100):
+                    if finished.wait(0.025):
+                        return
+                    right.sendall(b'.')
+            except OSError:
+                pass
+
+        with left, right:
+            right.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n')
+            feeder = threading.Thread(target=drip, daemon=True)
+            feeder.start()
+            try:
+                yield LocalOpener()
+            finally:
+                finished.set()
+                feeder.join(timeout=1)
+
+    def invoke(self, state, outcome, collector):
+        env = {'SEL_PUBLISH_STATE': state, 'SEL_PUBLISH_OUTCOME': outcome,
+               'GITHUB_SHA': COMMIT, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1'}
+        buffer = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), patch.object(ev, 'build_opener', return_value=None), \
+                patch.object(ev, 'collect', side_effect=collector), redirect_stdout(buffer):
+            with self.assertRaises(SystemExit) as caught:
+                ev.main()
+        text = buffer.getvalue()
+        self.assertNotIn('PRIVATE_FAILURE_MESSAGE', text)
+        self.assertEqual(caught.exception.code, int(outcome == 'failure'))
+        return json.loads(text.splitlines()[0].split(' ', 1)[1]), text
+
+    def test_all_publish_outcomes_survive_a_collector_exception(self):
+        for state in ('deployed', 'superseded', 'rolled_back', 'rollback_failed', 'failed', 'timeout', 'unknown', ''):
+            for outcome in ('success', 'failure'):
+                with self.subTest(state=state, outcome=outcome):
+                    data, log = self.invoke(state, outcome, ValueError('PRIVATE_FAILURE_MESSAGE'))
+                    valid = state in ('deployed', 'superseded') if outcome == 'success' else state in (
+                        'failed', 'rolled_back', 'rollback_failed', 'timeout')
+                    expected = state if valid and state != 'deployed' else 'unknown'
+                    self.assertEqual(data['publish'], state if valid else 'unknown')
+                    self.assertEqual(data['state'], expected)
+                    self.assertEqual(data['surface'], 'unknown')
+                    if expected == 'rollback_failed':
+                        self.assertIn('发布和回退均失败', log)
+                        self.assertEqual(data['rollback'], 'failed')
+
+    def test_wall_time_limit_also_covers_non_http_collection(self):
+        with patch.object(ev, 'PROBE_DEADLINE', 0.15):
+            def slow(*args, **kwargs):
+                time.sleep(2.0)
+                raise ValueError('PRIVATE_FAILURE_MESSAGE')
+            start = time.monotonic()
+            result, _ = self.invoke('deployed', 'success', slow)
+            self.assertLess(time.monotonic() - start, 1.5)
+            self.assertIn('probe_timeout', result['reasons'])
+            self.assertEqual(result['state'], 'unknown')
 
 
 class OutputSanitization(unittest.TestCase):
