@@ -402,6 +402,19 @@ class PublicTransport(unittest.TestCase):
         self.assertIn(COMMIT, after)
         self.assertIn(RUN, after)
 
+    def test_late_signal_cannot_remove_the_outer_probe_budget(self):
+        origin = release.ev._ORIGIN
+        signal = origin.signal
+        original = Mock()
+        with patch.object(signal, 'signal', return_value=original) as handler, \
+                patch.object(signal, 'getitimer', return_value=(50.0, 0.0)), \
+                patch.object(signal, 'setitimer', side_effect=[None, origin._VersionDeadline(), None]) as timer, \
+                patch.object(origin.time, 'monotonic', side_effect=[100.0, 102.0]):
+            with origin._version_limit(10):
+                pass
+            handler.assert_called_with(signal.SIGALRM, original)
+            timer.assert_called_with(signal.ITIMER_REAL, 48.0, 0.0)
+
     def test_release_timer_exit_preserves_the_first_http_result(self):
         ev = release.ev
         for status in (200, 503):

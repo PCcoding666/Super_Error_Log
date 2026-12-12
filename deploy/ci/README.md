@@ -99,7 +99,7 @@ ssh sel-deploy@SERVER 'status RUN_ID-ATTEMPT'
 
 ### 域名不可达时的源站旁证（#319）
 
-版本探测继续输出原有固定状态。新增原因码中，`version_tls_eof` 只指响应前 TLS 连接中断。响应开始后中断记为 `incomplete_version`，当前请求没有时间预算记为 `budget_exhausted`，未识别的失败记为 `unknown_version_error`。这后三种情况都不能改用第二来源。单次请求在退出时收到超时信号，也不能覆盖已确定的响应或证书错误。
+版本探测在回执中继续输出原有固定状态。以下为内部分类，仅决定是否能核对第二来源。`version_tls_eof` 只指响应前 TLS 连接中断。响应开始后中断记为 `incomplete_version`，当前请求没有时间预算记为 `budget_exhausted`，未识别的失败记为 `unknown_version_error`。这后三种情况都不能改用第二来源。单次请求在退出时收到超时信号，也不能覆盖已确定的响应或证书错误。
 
 发布跟进与学生域名探测分开回答两个问题：服务端有没有切到这个包、学生能不能通过正常域名访问。域名版本两次都在收到 HTTP 首字节前出现明确的 DNS、连接、TLS EOF 或超时错误时，才用共享读取器 `deploy/ci/origin_version.py` 额外只读核对固定源站入口 `GET /s/version`，把结果作为独立字段 `origin` 附在回执（状态 `verified`/`unstable`/`invalid`/`unavailable`，`verified` 附两次一致且校验过的 commit/run）。读取器只信任仓库固定的公开 IP 证书（先核对 DER 摘要，再以其为唯一信任根，`CERT_REQUIRED` + 主机名/IP SAN 校验，握手后逐字节核对叶子证书），固定目标与路径、无代理、不跟随重定向、不发凭证、限量且总时长受限；两个脚本都在隔离的 `python3 -I` 下用绝对 `__file__` 路径加载它，不注入 `sys.path`。
 

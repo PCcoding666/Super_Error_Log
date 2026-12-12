@@ -108,11 +108,14 @@ def wall_limit(seconds, error):
         signal.setitimer(signal.ITIMER_REAL, seconds)
         yield
     finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, handler)
-        if previous:
-            remaining = previous - (time.monotonic() - start)
-            signal.setitimer(signal.ITIMER_REAL, max(remaining, 0.000001), interval)
+        try:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+        finally:
+            # A late alarm during disarm must not discard the outer deadline.
+            signal.signal(signal.SIGALRM, handler)
+            if previous:
+                remaining = previous - (time.monotonic() - start)
+                signal.setitimer(signal.ITIMER_REAL, max(remaining, 0.000001), interval)
 
 
 class IncompleteResponse(http.client.HTTPException):
