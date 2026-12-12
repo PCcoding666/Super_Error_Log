@@ -153,7 +153,7 @@ test('错题本首页：Inset 分组列表对齐、激活筛选胶囊清除与 3
   const listMetrics = await page.evaluate(() => {
     const list = document.querySelector('.notebook-list') as HTMLElement | null;
     const label = document.querySelector('.group-label') as HTMLElement | null;
-    const title = document.querySelector('.notebook-row h2') as HTMLElement | null;
+    const title = document.querySelector('.notebook-row .row-excerpt') as HTMLElement | null;
     const row = document.querySelector('.notebook-row') as HTMLElement | null;
     if (!list || !label || !title || !row) return null;
     const lr = list.getBoundingClientRect();
