@@ -73,6 +73,14 @@
 /* #300: 搜索条替换吸顶 .home-top 内的胶囊，等高 44px、沿用安全区，框和取消都落在可见视口。
    显式允许触控（home-top 整体 pointer-events:none）。预挂载时 display:none —— 隐藏且不可聚焦，
    点击手势里先同步去掉该类再聚焦原生输入。胶囊让位时同样 display:none，工具区高度不变、列表不增删占位。 */
+/* 滚动中的题干不能干扰“取消”，也不能穿透间隙点到下方题目。负外边距保持列表原位。 */
+.home-top.is-searching {
+  pointer-events: auto;
+  background: var(--ion-background-color);
+  padding-bottom: 8px;
+  margin-bottom: -8px;
+}
+.home-top .home-search .searchbar-cancel-button { min-width: 44px; min-height: 44px; }
 .home-top .home-search {
   pointer-events: auto;
   touch-action: manipulation;

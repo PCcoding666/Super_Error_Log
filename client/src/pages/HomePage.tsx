@@ -313,7 +313,7 @@ export function HomePage(): ReactNode {
       </IonToolbar>
     </IonHeader> : null}
     <IonContent fullscreen className="home" scrollEvents={false} ref={setContent}>
-      {!selecting ? <div className="home-top"
+      {!selecting ? <div className={searchVisible ? 'home-top is-searching' : 'home-top'}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={event => {
           composing.current = false;

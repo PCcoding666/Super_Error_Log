@@ -102,6 +102,18 @@ test('长列表 30 题下滚 930px：列表与网格首次点即获焦、取消 
     // 搜索条替换吸顶胶囊：胶囊让位，工具区只有一条搜索条。
     await expect(page.locator('ion-searchbar')).toHaveCount(1);
     await expect(page.locator('.capsule')).toBeHidden();
+    // 题目经过吸顶区域时，文字不能透到搜索框、取消按钮或两者的间隙里。
+    const bar = page.locator('.home-top');
+    await expect(bar).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(bar).toHaveCSS('pointer-events', 'auto');
+    const cancelBox = (await cancelButton(page).boundingBox())!;
+    expect(cancelBox.width).toBeGreaterThanOrEqual(44);
+    expect(cancelBox.height).toBeGreaterThanOrEqual(44);
+    const searchBox = (await searchInput(page).boundingBox())!;
+    const gapHit = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.home-top'),
+      { x: (searchBox.x + searchBox.width + cancelBox.x) / 2, y: cancelBox.y + cancelBox.height / 2 });
+    expect(gapHit).toBe(true);
+    expect((await scrollerState(page))!.scrollTop).toBe(SCROLL);
 
     // ---- 中文输入：命中 1 道，URL 带词 ----
     await searchInput(page).fill('函数题 07');
