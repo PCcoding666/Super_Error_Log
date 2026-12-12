@@ -12,6 +12,8 @@ import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { api } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
+import { useRemovalTarget } from '../lib/useRemovalTarget';
+import { restoreRemoved } from '../lib/detailRemoval';
 import { useLoad, useLocalPreference } from '../lib/hooks';
 
 function dateLabel(day: string | null, groupKey: string): string {
@@ -53,6 +55,7 @@ export function HomePage(): ReactNode {
     showToast(intakeNotice);
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
   }, [intakeNotice, location.pathname, location.search, navigate]);
+  useRemovalTarget('/', showToast, reload);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
   const capture = useCaptureSession();
   // routerLink 会把 ion-button 画成 shadow DOM 里的 <a href>。点在图标上时，iOS 会先给按钮
@@ -145,14 +148,8 @@ export function HomePage(): ReactNode {
     leaveSelect();
     await reload();
   };
-  const undo = async (ids: string[]): Promise<void> => {
-    const failed: string[] = [];
-    for (const id of ids) {
-      try { await api.restore(id); } catch { failed.push(id); }
-    }
-    if (failed.length) showToast(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
-    await reload();
-  };
+  // 恢复与失败重试复用同一套逻辑（详情移出的撤销也走它），同步防重避免连点重复恢复。
+  const undo = (ids: string[]): Promise<void> => restoreRemoved(ids, api.restore, showToast, reload);
 
   if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
 

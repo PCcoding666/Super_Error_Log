@@ -17,6 +17,8 @@ import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { TraceBadge } from '../components/TraceBadge';
 import { api, RequestError } from '../lib/api';
+import { useRemovalTarget } from '../lib/useRemovalTarget';
+import { restoreRemoved } from '../lib/detailRemoval';
 import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
@@ -109,6 +111,12 @@ export function IntakePage(): ReactNode {
     setToastMs(duration);
     setToast(message);
   };
+  // #290：详情移出后回到录入页，一次性承接撤销；恢复与失败重试复用首页那套逻辑，同步防重。
+  const undoSequence = useRef(0);
+  const [undoToast, setUndoToast] = useState<{ id: number; message: string; undo?: string[] } | null>(null);
+  const showUndo = (message: string, undo?: string[]): void => setUndoToast({ id: ++undoSequence.current, message, undo });
+  const undo = (ids: string[]): Promise<void> => restoreRemoved(ids, api.restore, showUndo, reload);
+  useRemovalTarget('/new', showUndo, reload);
   const [detailRequest, setDetailRequest] = useState<DetailRequest | null>(null);
   const [detailBody, setDetailBody] = useState<IntakeCandidateDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -806,6 +814,10 @@ export function IntakePage(): ReactNode {
         </div>
       </div>
       <IonToast isOpen={!!toast} message={toast ?? ''} duration={toastMs} onDidDismiss={() => setToast(null)} />
+      {/* #290：详情移出后返回这里的一次性撤销，6 秒、从可见时开始计时；恢复失败再给一次重试入口。 */}
+      {undoToast && <IonToast key={undoToast.id} isOpen message={undoToast.message} duration={6000} position="bottom"
+        onDidDismiss={() => setUndoToast(current => current === undoToast ? null : current)}
+        buttons={undoToast.undo ? [{ text: '撤销', handler: () => { void undo(undoToast.undo!); } }] : []} />}
       <CandidateDetailModal
         open={!!detailRequest}
         title={detailRequest?.label ?? '题目'}
