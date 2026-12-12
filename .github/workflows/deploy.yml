@@ -61,9 +61,23 @@ jobs:
           if-no-files-found: error
 
       - name: Publish and check production
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           SEL_DEPLOY_HOST: ${{ vars.SEL_DEPLOY_HOST }}
           SEL_DEPLOY_KEY: ${{ secrets.SEL_DEPLOY_SSH_KEY }}
           SEL_DEPLOY_KNOWN_HOSTS: ${{ secrets.SEL_DEPLOY_KNOWN_HOSTS }}
         run: bash deploy/ci/publish.sh
+
+      # 发布后核对（#312）：独立、无凭证、只读、限时的后续步骤。
+      # 只在发布步骤实际执行后运行（always 且未跳过）；不引用任何 secret，不改发布结论与 webhook。
+      # 复用 publish 步骤的固定分类输出，对固定公网域名做匿名探测，结果留在日志与摘要。
+      # 探测不可用记为「等待核实」，绝不解释为发布失败或服务宕机；失败/超时保留原始发布结论。
+      - name: Verify student entry and online version
+        id: evidence
+        if: ${{ always() && !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
+        timeout-minutes: 3
+        env:
+          SEL_PUBLISH_STATE: ${{ steps.publish.outputs.sel_publish_state }}
+          SEL_PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: python3 deploy/ci/verify_release.py
