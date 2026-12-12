@@ -116,6 +116,8 @@ export interface ItemDetailResponse {
   item: NotebookItem;
   questionText: string;
   badge: 'ok' | 'low';
+  /** 仅已确认文字可靠且无图形依赖时为 true。缺失或 false 时保留整页原图。 */
+  textOnly?: boolean;
   revision: number | null;
   images: ItemImage[];
   /** 你写的：原作、订正、看不出是谁写的笔迹。 */
