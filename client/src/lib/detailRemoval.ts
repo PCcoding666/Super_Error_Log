@@ -1,0 +1,77 @@
+/**
+ * #290：详情页发起的移出，把「撤销」一次性交接给返回后仍可见的那一页。
+ * 只有服务器确认移出了目标题（removed.includes(id)）才登记操作；操作编号、目标题和返回目的地
+ * 写在当前学生所在应用的内存里，由目标页进入并可见时一次性取走并清除。数据重载、前进后退、
+ * 刷新和再次进入都不会重播；退出登录 / 换账号是整页跳转，内存随之清空。
+ * 这里不读浏览器 history.length 之类来判断来源：来源由列表 / 录入页在可见时如实登记。
+ */
+
+/** 一次详情移出的交接：操作编号、目标题、返回目的地（含筛选查询）。 */
+export interface RemovalHandoff {
+  op: number;
+  itemId: string;
+  returnTo: string;
+}
+
+let pending: RemovalHandoff | null = null;
+let sequence = 0;
+let origin: string | null = null;
+
+/** 列表 / 录入页可见时登记可信的站内来源（路径 + 查询）。直链进入时没有登记，来源为 null。 */
+export function rememberDetailOrigin(path: string): void {
+  origin = path;
+}
+
+/** 详情页据此决定返回哪里；null 表示直链或没有可用站内上一页。 */
+export function detailOrigin(): string | null {
+  return origin;
+}
+
+/** 仅在确认移出目标题后登记一次撤销操作，返回操作编号。 */
+export function stageRemoval(itemId: string, returnTo: string): number {
+  const op = ++sequence;
+  pending = { op, itemId, returnTo };
+  return op;
+}
+
+/** 目标页进入并可见时取走交接：只认返回目的地这一页，取走即清除，绝不重播。 */
+export function takeRemoval(pathname: string): RemovalHandoff | null {
+  if (!pending) return null;
+  const target = pending.returnTo.split('?')[0]!.split('#')[0]!;
+  if (target !== pathname) return null;
+  const handoff = pending;
+  pending = null;
+  return handoff;
+}
+
+/** 清空交接与来源（账号切换等整页跳转天然会重置模块；此函数供显式清理与测试）。 */
+export function clearRemoval(): void {
+  pending = null;
+  origin = null;
+}
+
+let restoreInFlight = false;
+
+/**
+ * 复用首页的恢复与失败重试：逐题 restore，失败的题再给一次「撤销」入口。
+ * 同步防重——恢复进行中时重复点击直接忽略，避免连点引发竞态；结束后才允许重试。
+ */
+export async function restoreRemoved(
+  ids: readonly string[],
+  restore: (id: string) => Promise<unknown>,
+  notify: (message: string, undo?: string[]) => void,
+  reload: () => Promise<unknown>,
+): Promise<void> {
+  if (restoreInFlight) return;
+  restoreInFlight = true;
+  try {
+    const failed: string[] = [];
+    for (const id of ids) {
+      try { await restore(id); } catch { failed.push(id); }
+    }
+    if (failed.length) notify(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
+    await reload();
+  } finally {
+    restoreInFlight = false;
+  }
+}

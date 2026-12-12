@@ -1,6 +1,6 @@
 import {
   IonActionSheet, IonButton, IonButtons, IonCheckbox, IonContent, IonFab, IonFabButton, IonHeader, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding,
-  IonLabel, IonList, IonPage, IonPopover, IonSearchbar, IonSkeletonText, IonTitle, IonToast, IonToolbar, useIonViewWillEnter,
+  IonLabel, IonList, IonPage, IonPopover, IonSearchbar, IonSkeletonText, IonTitle, IonToast, IonToolbar, useIonViewDidEnter, useIonViewWillEnter,
 } from '@ionic/react';
 import { cameraOutline, checkmark, checkmarkCircleOutline, chevronDown, closeCircle, gridOutline, listOutline, optionsOutline, searchOutline, settingsOutline, trashOutline } from 'ionicons/icons';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -12,6 +12,7 @@ import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { api } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
+import { rememberDetailOrigin, restoreRemoved, takeRemoval } from '../lib/detailRemoval';
 import { useLoad, useLocalPreference } from '../lib/hooks';
 
 function dateLabel(day: string | null, groupKey: string): string {
@@ -53,6 +54,15 @@ export function HomePage(): ReactNode {
     showToast(intakeNotice);
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
   }, [intakeNotice, location.pathname, location.search, navigate]);
+  // #290：错题本可见时如实登记站内来源（含筛选），详情移出后据此回到原筛选位置；直链进入时没有这份登记。
+  useEffect(() => {
+    if (location.pathname === '/') rememberDetailOrigin(`${location.pathname}${location.search}`);
+  }, [location.pathname, location.search]);
+  // #290：详情移出后返回这里，一次性取走撤销交接并展示 6 秒（与首页移出一致，从可见时开始计时）。
+  useIonViewDidEnter(() => {
+    const handoff = takeRemoval('/');
+    if (handoff) showToast('已移除 1 道', [handoff.itemId]);
+  });
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
   const capture = useCaptureSession();
   // routerLink 会把 ion-button 画成 shadow DOM 里的 <a href>。点在图标上时，iOS 会先给按钮
@@ -145,14 +155,8 @@ export function HomePage(): ReactNode {
     leaveSelect();
     await reload();
   };
-  const undo = async (ids: string[]): Promise<void> => {
-    const failed: string[] = [];
-    for (const id of ids) {
-      try { await api.restore(id); } catch { failed.push(id); }
-    }
-    if (failed.length) showToast(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
-    await reload();
-  };
+  // 恢复与失败重试复用同一套逻辑（详情移出的撤销也走它），同步防重避免连点重复恢复。
+  const undo = (ids: string[]): Promise<void> => restoreRemoved(ids, api.restore, showToast, reload);
 
   if (error?.code === 'stage_required') return <StageGate onChosen={() => void reload()} />;
 

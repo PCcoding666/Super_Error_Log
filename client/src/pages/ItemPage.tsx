@@ -14,6 +14,7 @@ import { StemText } from '../components/StemText';
 import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
 import { api } from '../lib/api';
+import { detailOrigin, stageRemoval } from '../lib/detailRemoval';
 import { useLoad } from '../lib/hooks';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { prepare } from '../lib/uploader';
@@ -194,9 +195,23 @@ export function ItemPage(): ReactNode {
     },
   });
 
+  // 移出同步防重：连续确认只发一次请求。只有服务器确认移出了这道题才登记撤销并返回；
+  // 请求异常或 200 但没移出目标题，留在详情显示原因，允许重试。
+  const removing = useRef(false);
   const remove = async (): Promise<void> => {
-    try { await api.discard([id]); navigate(-1); }
+    if (removing.current) return;
+    removing.current = true;
+    try {
+      const result = await api.discard([id]);
+      if (!result.removed.includes(id)) { setToast(result.failed[0]?.message ?? '没有移除'); return; }
+      const from = detailOrigin();
+      stageRemoval(id, from ?? '/');
+      // 有可信站内来源就回到那一页（保留筛选 / 录入勾选）；直链没有站内上一页，用 replace 回错题本。
+      if (from) navigate(-1);
+      else navigate('/', { replace: true });
+    }
     catch (caught) { setToast(caught instanceof Error ? caught.message : '没有移除'); }
+    finally { removing.current = false; }
   };
   const save = async (): Promise<void> => {
     if (!values) return;
@@ -399,7 +414,7 @@ export function ItemPage(): ReactNode {
       </IonModal>
       <IonActionSheet isOpen={deleting !== null} onDidDismiss={() => setDeleting(null)} header="删掉这张答案照片？"
         buttons={[{ text: '删除', role: 'destructive', handler: () => { const photo = deleting; if (photo) void photoAction(() => api.deleteAnswerPhoto(id, photo.id), '删掉了'); } }, { text: '取消', role: 'cancel' }]} />
-      <IonActionSheet isOpen={sheet === 'confirm'} onDidDismiss={() => setSheet(null)} header="把这道题移出错题本？" subHeader="原图保留，移出后可以在错题本撤销。"
+      <IonActionSheet isOpen={sheet === 'confirm'} onDidDismiss={() => setSheet(null)} header="把这道题移出错题本？" subHeader="原图保留，返回后可撤销。"
         buttons={[{ text: '移除', role: 'destructive', handler: () => { void remove(); } }, { text: '取消', role: 'cancel' }]} />
       <IonToast isOpen={!!toast} message={toast ?? ''} duration={3000} onDidDismiss={() => setToast(null)} />
     </IonContent>
