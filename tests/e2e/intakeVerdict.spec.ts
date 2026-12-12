@@ -127,8 +127,8 @@ test('wrong verdicts are distinct and come first, and right rows are offered but
     }
     expect(text.map(line => line.match(/第 \d+ 题/)?.[0])).toEqual(['第 1 题', '第 8 题', '第 2 题', '第 3 题', '第 4 题', '第 5 题', '第 6 题', '第 7 题']);
     // #216: 「识别为错题」 first, a divider, then 「其他题」; wrong rows carry the 错题 tag, right rows 判为对.
-    await expect(page.getByTestId('intake-group-wrong')).toHaveText('识别为错题默认已勾选');
-    await expect(page.getByTestId('intake-group-other')).toHaveText('其他题勾选后也能加入错题本');
+    await expect(page.getByTestId('intake-group-wrong')).toHaveText('识别为错题');
+    await expect(page.getByTestId('intake-group-other')).toHaveText('其他题');
     await expect(page.getByTestId('intake-group-divider')).toBeVisible();
     await expect(rows.nth(0).getByTestId('intake-tag-wrong')).toHaveText('错题');
     await expect(rows.nth(1).getByTestId('intake-tag-wrong')).toHaveText('错题');
@@ -142,7 +142,10 @@ test('wrong verdicts are distinct and come first, and right rows are offered but
     await expect(rows.nth(2)).toHaveAttribute('data-verdict', 'right');
     const focusBg = await focus.first().evaluate(element => getComputedStyle(element).backgroundColor);
     const plainBg = await rows.nth(4).evaluate(element => getComputedStyle(element).backgroundColor);
-    expect(focusBg).not.toBe(plainBg);
+    expect(focusBg).toBe(plainBg);
+    const wrongTag = await rows.nth(0).getByTestId('intake-tag-wrong').evaluate(element => getComputedStyle(element).color);
+    const rightTag = await rows.nth(2).getByTestId('intake-tag-right').evaluate(element => getComputedStyle(element).color);
+    expect(wrongTag).not.toBe(rightTag);
     await page.locator('ion-content.intake').evaluate(async element => {
       const scroller = await (element as HTMLElement & { getScrollElement: () => Promise<HTMLElement> }).getScrollElement();
       scroller.scrollTop = 0;

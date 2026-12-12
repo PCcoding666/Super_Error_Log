@@ -104,6 +104,9 @@ describe('产品说明页文案', () => {
     expect(html).not.toContain('会自动收进来');
     expect(html).toContain('加入已选 N 道并完成');
     expect(html).toContain('仅加入本页 N 道');
+    expect(html).toContain('仅加入本组 N 道');
+    expect(html).toContain('「查看详情」');
+    expect(html).toContain('「删除此题」');
     expect(html).toContain('生成讲解视频');
     expect(html).toContain('播放讲解视频');
     expect(html).toContain('/help/img/item-explainer.webp');

@@ -6,6 +6,7 @@ import { inclusionIntents } from '../materials/learning.js';
 import type { MaterialStore } from '../materials/store.js';
 import { stemFirstSentence } from './views/materials.js';
 import type { IntakeCandidate, IntakeGroup, IntakeQuestion } from './apiTypes.js';
+import { candidateDiagram } from './intakeProgressView.js';
 import { questionSourceKey } from './intakeSourceKey.js';
 import { questionLabel } from './questionLabel.js';
 
@@ -122,6 +123,7 @@ export function buildIntakeGroups(store: MaterialStore, questions: readonly Ques
         label: subpart ? subpart : (questionLabel(number)),
         excerpt,
         crop: cropOf(question),
+        ...candidateDiagram(question.stem),
         photoId,
         verdict: row.verdict.verdict,
         preselected: row.verdict.preselected,

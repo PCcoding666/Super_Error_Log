@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  canAddCandidate, detailLead, focusScrollPlan, orderCandidates, otherGroupTitle, processLabel, readVerdict, shouldPreselect,
+  canAddCandidate, detailLead, focusScrollPlan, orderCandidates, processLabel, readVerdict, shouldPreselect,
   showsVerdictGroups, verdictGroups,
 } from '../../client/src/lib/intakeVerdict.js';
 
@@ -138,11 +138,12 @@ describe('intake verdict presentation', () => {
       for (const stamp of rowStamps) expect(source).not.toContain(stamp);
     }
   });
-  it('calls the second group 识别为不是错题 only when every row there was judged right', () => {
-    const row = (verdict: 'right' | 'confirm' | null) => ({ candidate: {}, verdict, focus: false });
-    expect(otherGroupTitle([row('right'), row('right')])).toBe('识别为不是错题');
-    expect(otherGroupTitle([row('right'), row('confirm')])).toBe('其他题');
-    expect(otherGroupTitle([row(null)])).toBe('其他题');
-    expect(otherGroupTitle([])).toBe('其他题');
+  it('preserves each verdict in the neutral other group, including a page with only correct answers', () => {
+    const twoRight = [{ id: '1', verdict: 'right' }, { id: '3', verdict: 'right' }];
+    expect(verdictGroups(twoRight).other.map(row => row.verdict)).toEqual(['right', 'right']);
+    expect(verdictGroups([...twoRight, { id: '4', verdict: 'confirm' }]).other.map(row => row.verdict))
+      .toEqual(['right', 'right', 'confirm']);
+    expect(verdictGroups([{ id: '5' }]).other[0]?.verdict).toBeNull();
+    expect(verdictGroups([]).other).toEqual([]);
   });
 });

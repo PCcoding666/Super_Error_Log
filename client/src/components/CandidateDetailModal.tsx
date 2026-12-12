@@ -32,7 +32,7 @@ function questionText(stem: IntakeCandidateFragment[]): string {
   return stem.filter(fragment => fragment.role === 'question').map(fragment => fragment.text.trim()).filter(Boolean).join('\n\n');
 }
 
-/** The list already painted `preview`. The detail URL is the same crop at `s=big`, swapped in after it loads. */
+/** The list may already have painted this stem crop. Swap to the same crop at `s=big` once loaded. */
 function QuestionCrop(props: { preview: string | null; detail: string | null; pending: boolean }): ReactNode {
   const detail = withDisplaySize(props.detail, 'big');
   const [src, setSrc] = useState(props.preview ?? detail);
@@ -133,7 +133,7 @@ export function CandidateDetailModal(props: {
   loading: boolean;
   error: string | null;
   detail: IntakeCandidateDetail | null;
-  /** Already-loaded list crop. Materials details paint this before the detail JSON returns. */
+  /** List-sized stem crop. Paint it while the detail JSON is loading. */
   previewCrop?: string | null;
   legacy: { crop: string | null; source: string | null } | null;
   selected: boolean;
@@ -142,6 +142,10 @@ export function CandidateDetailModal(props: {
   /** #216: every verdict is offered for the notebook; false only for rows the server no longer offers. */
   addable?: boolean;
   onToggleSelected: (selected: boolean) => void;
+  /** #292: single delete lives here, behind the page's original confirm sheet. Omit to hide the action. */
+  onDelete?: () => void;
+  /** True until the question's identity is confirmed (detail loaded, or a legacy row still listed). */
+  deleteDisabled?: boolean;
   /** Hide the sheet. Scroll is restored from `onClosed`, after the sheet has finished leaving. */
   onRequestClose: () => void;
   onClosed: () => void;
@@ -184,6 +188,11 @@ export function CandidateDetailModal(props: {
           <p className="muted">{props.submitted ? (props.terminal && props.detail?.status !== 'verified' ? '已保存选择，但暂未收录。请重试或补拍清楚的照片。' : '已保存选择，校验通过后会加入错题本。') : '只是勾选，还不会加入错题本。'}</p>
         </div>
       </div></section>}
+      {/* #292: 单题删除与勾选分隔，放在详情底部；题号就在旁边，确认前不会动列表。 */}
+      {props.onDelete && props.addable !== false ? <section className="sheet-card candidate-delete-card">
+        <IonButton fill="outline" color="danger" expand="block" data-testid="candidate-delete" disabled={props.deleteDisabled === true} onClick={props.onDelete}>删除此题</IonButton>
+        <p className="muted">{props.title} · 只从录入列表移除，不会加入错题本。</p>
+      </section> : null}
     </div></IonContent>
   </IonModal>;
 }
