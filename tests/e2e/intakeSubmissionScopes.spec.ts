@@ -57,12 +57,12 @@ test('two independent photos: local save locks Finish, stays here and leaves onl
     expect((await local.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     await local.click();
     await expect.poll(() => calls.length).toBe(1);
-    await expect(done).toBeDisabled();
-    await expect(local).toBeDisabled();
+    await expect(done).toHaveJSProperty('disabled', true);
+    await expect(local).toHaveJSProperty('disabled', true);
     await done.dispatchEvent('click');
     resume();
     await expect(page.getByTestId('intake-question')).toHaveCount(1);
-    await expect(done).toBeEnabled();
+    await expect(done).toHaveJSProperty('disabled', false);
     await expect(page).toHaveURL(/\/s\/new/);
     expect(calls).toEqual([[first]]);
     await expect(done).toHaveText('加入已选 1 道并完成');
@@ -109,12 +109,12 @@ test('paired card: a failed second page is retryable without resending the accep
     expect(calls[0]!.photo).not.toBe(calls[1]!.photo);
     expect(calls.map(call => call.ids.length)).toEqual([1, 1]);
     expect(calls.flatMap(call => call.ids).sort()).toEqual(ids.sort());
-    await expect(done).toBeEnabled();
+    await expect(done).toHaveJSProperty('disabled', false);
     await expect(done).toHaveText('加入已选 1 道并完成');
     await expect(local).toHaveText('仅加入本组 1 道');
     await local.click();
     await expect(done).toHaveText('完成');
-    await expect(done).toBeEnabled();
+    await expect(done).toHaveJSProperty('disabled', false);
     expect(calls).toHaveLength(3);
     expect(calls[2]).toEqual(calls[1]);
     await expect(page).toHaveURL(/\/s\/new/);
@@ -140,6 +140,13 @@ test('at 320px a two-digit total fits beside a real camera input', async ({ page
     expect(Math.min(camera.width, camera.height)).toBeGreaterThan(40);
     expect(camera.x + camera.width).toBeLessThanOrEqual(primary.x);
     expect(primary.x + primary.width).toBeLessThanOrEqual(320);
+    expect(await done.evaluate(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button.lastChild!);
+      const text = range.getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return text.left >= box.left && text.right <= box.right && text.height <= box.height;
+    })).toBe(true);
     expect(Math.abs((camera.y + camera.height / 2) - (primary.y + primary.height / 2))).toBeLessThan(25);
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), input.click()]);
     await chooser.setFiles([]);

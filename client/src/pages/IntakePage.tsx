@@ -115,13 +115,14 @@ export function IntakePage(): ReactNode {
   const [toast, setToast] = useState<string | null>(null);
   const [toastMs, setToastMs] = useState(3000);
   const [finishing, setFinishing] = useState(false);
-  const finishingRef = useRef(finishing);
-  finishingRef.current = finishing;
-  // #293: 局部「加入」和底部「完成」共用一把同步互斥锁：任一提交在途时再按另一种不会发出重复请求，成功或失败都释放。
-  const submitGate = useRef(createSubmitGate());
-  // 主按钮提交期间整页上锁：勾选、加入、删除一律不生效。运行中新加的勾选不会被悄悄丢掉，去掉的勾选也不会被多提交。
+  // 局部加入和全局完成共用同步锁。React 状态只负责展示，连点和旧回调也要读到当前锁。
+  const [submitGate] = useState(createSubmitGate);
+  const submit = (work: () => Promise<void>) => submitGate.run(async () => {
+    setFinishing(true);
+    try { await work(); } finally { setFinishing(false); }
+  });
   function guard<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
-    return lockedWhileFinishing(() => finishingRef.current, handler);
+    return lockedWhileFinishing(submitGate.busy, handler);
   }
   const notify = (message: string, duration = 3000): void => {
     setToastMs(duration);
@@ -456,8 +457,18 @@ export function IntakePage(): ReactNode {
       ],
     });
   });
-  const include = guard((photo: IntakePhoto) => submitGate.current.run(async () => {
-    const addable = new Set(orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
+  // 同一题组可以跨照片。每张成功后立即清除对应选择，不能等整组成功才清，也不能清掉同页其他题。
+  const clearSubmitted = (photoId: string, ids: readonly string[]): void => {
+    const gone = new Set(ids);
+    for (const candidate of dataRef.current?.photos.find(photo => photo.id === photoId)?.candidates ?? []) {
+      if (gone.has(candidate.id)) intakePickMemory.touch(pickKeyOf(photoId, candidate));
+    }
+    setPicked(current => ({
+      ...current, [photoId]: new Set([...(current[photoId] ?? [])].filter(id => !gone.has(id))),
+    }));
+  };
+  const include = guard((photo: IntakePhoto) => submit(async () => {
+    const addable = new Set(orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id));
     const ids = [...(picked[photo.id] ?? [])].filter(id => addable.has(id));
     if (!ids.length) return;
     if (ids.length > selectLimit) {
@@ -468,43 +479,34 @@ export function IntakePage(): ReactNode {
       const result = await api.select(photo.id, ids);
       if (result.pending) notify(photo.progress?.stage === 'done' || photo.state === 'failed' ? '已保存选择；未通过校验的题暂未收录，请重试或补拍清楚的照片。' : `已保存 ${result.pending} 道选择，校验通过后会加入错题本。`);
       else if (result.skipped) notify(`${result.skipped} 道未加入，请查看更新后的题目再试。`);
-      setPicked(currentPicks => ({ ...currentPicks, [photo.id]: new Set() }));
+      clearSubmitted(photo.id, ids);
     }
     catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
     await reload();
   }));
   // 主按钮：先把没提交的勾选按照片逐张交给现有的 api.select，全部成功才 finishBatch 回首页。
   // 任何一张失败就留在录入页，保留那一张的勾选并提示原因。pending 照常算成功，提示带到首页显示。
-  const finish = (): Promise<void | undefined> => submitGate.current.run(async () => {
-    if (finishing) return;
-    setFinishing(true);
-    try {
-      const outcome = await finishIntake({
-        plan: intakeFinishPlan(picksRef.current, listReady ? data?.photos ?? [] : []),
-        selectLimit,
-        select: (photoId, ids) => api.select(photoId, ids),
-        // 校验什么时候结束由最新列表说了算：运行中刚校验完的照片要用「暂未收录」的文案，不能用按下按钮那一刻的旧状态。
-        isTerminal: terminalLookup(() => dataRef.current?.photos),
-        clearPicks: (photoId, ids) => {
-          // #288: 这张已成功提交：撤销它的预选资格。部分失败时只保留未完成部分的建议，成功的不会又被勾回。
-          uploader.revokePreselect(photoId);
-          setPicked(currentPicks => {
-            const gone = new Set(ids);
-            return { ...currentPicks, [photoId]: new Set([...(currentPicks[photoId] ?? [])].filter(id => !gone.has(id))) };
-          });
-        },
-        notify,
-        finishBatch: () => {
-          uploader.finishBatch();
-          intakePickMemory.reset();
-          setPicked({});
-        },
-        goHome: notice => navigate('/', { replace: true, state: notice ? { intakeNotice: notice } : null }),
-      });
-      if (!outcome.finished) await reload();
-    } finally {
-      setFinishing(false);
-    }
+  const finish = (): Promise<void | undefined> => submit(async () => {
+    const outcome = await finishIntake({
+      plan: intakeFinishPlan(picksRef.current, listReady ? data?.photos ?? [] : []),
+      selectLimit,
+      select: (photoId, ids) => api.select(photoId, ids),
+      // 校验什么时候结束由最新列表说了算：运行中刚校验完的照片要用「暂未收录」的文案，不能用按下按钮那一刻的旧状态。
+      isTerminal: terminalLookup(() => dataRef.current?.photos),
+      clearPicks: (photoId, ids) => {
+        // #288: 这张已成功提交：撤销它的预选资格。部分失败时只保留未完成部分的建议，成功的不会又被勾回。
+        uploader.revokePreselect(photoId);
+        clearSubmitted(photoId, ids);
+      },
+      notify,
+      finishBatch: () => {
+        uploader.finishBatch();
+        intakePickMemory.reset();
+        setPicked({});
+      },
+      goHome: notice => navigate('/', { replace: true, state: notice ? { intakeNotice: notice } : null }),
+    });
+    if (!outcome.finished) await reload();
   });
   const setPick = guard((photoId: string, id: string, selected: boolean): void => {
     const candidate = dataRef.current?.photos.find(photo => photo.id === photoId)?.candidates.find(item => item.id === id);
@@ -600,7 +602,7 @@ export function IntakePage(): ReactNode {
       {addableRow ? <IonCheckbox
         className="intake-check"
         checked={checked}
-        disabled={candidate.submitted}
+        disabled={finishing || candidate.submitted}
         aria-label={`选择${candidate.label}`}
         data-testid="pick-checkbox"
         onIonChange={event => { if (event.detail.checked !== checked) setPick(photoId, candidate.id, event.detail.checked); }}
@@ -646,7 +648,7 @@ export function IntakePage(): ReactNode {
       : extraIds.has(photo.id) ? (extraNumbers.get(photo.id) ?? photo.number) : index + 1;
     const ordered = orderCandidates(photo.candidates);
     const displayed = ordered.filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id);
-    const addable = new Set(ordered.filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
+    const addable = new Set(ordered.filter(row => canAddCandidate(row.verdict) && !row.candidate.submitted).map(row => row.candidate.id));
     const selected = [...(picked[photo.id] ?? [])].filter(id => addable.has(id));
     const pickState = pagePickState(selected, displayed);
     return <section key={photo.id} className="intake-photo" data-testid={`photo-row-${photo.number}`} data-state={photo.state}>
@@ -679,8 +681,8 @@ export function IntakePage(): ReactNode {
             {renderCandidateGroups(photo.candidates, () => photo.id, () => photo)}
           </div>
           <div className="intake-actions">
-            <IonButton fill="clear" color="danger" size="default" disabled={!selected.length} data-testid="candidate-delete-selected" onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId: photo.id, ids: selected }] })}>删除所选</IonButton>
-            <IonButton fill="clear" size="default" className="intake-local-submit" disabled={!selected.length} onClick={() => void include(photo)} data-testid="pick-submit">{localSubmitLabel('page', selected.length)}</IonButton>
+            <IonButton fill="clear" color="danger" size="default" disabled={finishing || !selected.length} data-testid="candidate-delete-selected" onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId: photo.id, ids: selected }] })}>删除所选</IonButton>
+            <IonButton fill="clear" size="default" className="intake-local-submit" disabled={finishing || !selected.length} onClick={() => void include(photo)} data-testid="pick-submit">{localSubmitLabel('page', selected.length)}</IonButton>
           </div>
         </> : null}
         {photo.failure ? <IonItem lines="none" className="intake-failure">
@@ -717,7 +719,7 @@ export function IntakePage(): ReactNode {
         return next;
       });
     });
-    const includeGroup = guard(() => submitGate.current.run(async () => {
+    const includeGroup = guard(() => submit(async () => {
       const byPhoto = new Map<string, string[]>();
       for (const candidate of selected) {
         if (!candidate.photoId) continue;
@@ -732,15 +734,8 @@ export function IntakePage(): ReactNode {
           const result = await api.select(photoId, ids);
           if (result.pending) notify(`已保存 ${result.pending} 道选择，校验通过后会加入错题本。`);
           else if (result.skipped) notify(`${result.skipped} 道未加入，请查看更新后的题目再试。`);
+          clearSubmitted(photoId, ids);
         }
-        setPicked(currentPicks => {
-          const next = { ...currentPicks };
-          for (const [photoId, ids] of byPhoto) {
-            const gone = new Set(ids);
-            next[photoId] = new Set([...(next[photoId] ?? [])].filter(id => !gone.has(id)));
-          }
-          return next;
-        });
       } catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
       await reload();
     }));
@@ -774,7 +769,7 @@ export function IntakePage(): ReactNode {
             {renderCandidateGroups(group.candidates, candidate => candidate.photoId ?? '', photoId => photos.find(item => item.id === photoId))}
           </div>
           <div className="intake-actions">
-            <IonButton fill="clear" color="danger" size="default" disabled={!selected.length} data-testid="candidate-delete-selected" onClick={() => {
+            <IonButton fill="clear" color="danger" size="default" disabled={finishing || !selected.length} data-testid="candidate-delete-selected" onClick={() => {
               const batches = batchesByPhoto(selected);
               if (!batches.length) return;
               if (batches.some(batch => batch.ids.length > selectLimit)) {
@@ -783,7 +778,7 @@ export function IntakePage(): ReactNode {
               }
               confirmDelete({ kind: 'candidates', batches });
             }}>删除所选</IonButton>
-            <IonButton fill="clear" size="default" className="intake-local-submit" disabled={!selected.length} onClick={() => void includeGroup()} data-testid="pick-submit">{localSubmitLabel('group', selected.length)}</IonButton>
+            <IonButton fill="clear" size="default" className="intake-local-submit" disabled={finishing || !selected.length} onClick={() => void includeGroup()} data-testid="pick-submit">{localSubmitLabel('group', selected.length)}</IonButton>
           </div>
         </> : null}
       </IonList>

@@ -83,12 +83,14 @@ export function localSubmitLabel(scope: 'page' | 'group', count: number): string
  * tick cannot both start work.
  */
 export interface SubmitGate {
+  busy: () => boolean;
   run: <T>(task: () => Promise<T>) => Promise<T | undefined>;
 }
 
 export function createSubmitGate(): SubmitGate {
   let running = false;
   return {
+    busy: () => running,
     run: async <T>(task: () => Promise<T>): Promise<T | undefined> => {
       if (running) return undefined;
       running = true;
