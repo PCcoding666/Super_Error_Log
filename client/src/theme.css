@@ -399,6 +399,12 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .trace-entry { display: flex; align-items: flex-start; gap: 4px; }
 .trace-entry pre { flex: 1; }
 .trace-entry ion-button { flex: none; margin-top: -4px; }
+/* #301: 补拍答案行。相对定位容器让真实文件输入（.file-hit）盖住整行含左右内边距；
+   IonItem 包在容器里后不再是 inset 列表的 :last-of-type，底边框在这里补掉。上传中沿用原来禁用行的淡化。 */
+.answer-photo-row { position: relative; }
+.answer-photo-row ion-item { --border-width: 0; --inner-border-width: 0; }
+.answer-photo-row:active ion-item { opacity: .72; }
+.answer-photo-row.is-uploading ion-item { opacity: .3; }
 .answer-photo { display: flex; gap: 12px; margin-bottom: 14px; }
 .answer-photo-thumb { flex: none; width: 72px; height: 72px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--ion-item-background); cursor: pointer; }
 .answer-photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }

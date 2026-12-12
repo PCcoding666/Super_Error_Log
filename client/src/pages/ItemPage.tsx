@@ -13,7 +13,7 @@ import { SolutionModal } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
 import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
-import { api } from '../lib/api';
+import { api, RequestError } from '../lib/api';
 import { detailOrigin, stageRemoval } from '../lib/detailRemoval';
 import { useLoad } from '../lib/hooks';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
@@ -176,12 +176,15 @@ export function ItemPage(): ReactNode {
   const editTrace = (trace: ItemTrace, title: string): void => editRecognized(title, trace.id, trace.text, traceKind === 'work' && trace.label === null ? WORK_HINT : TEXT_HINT);
 
   // 拍照录入答案：转成 JPEG 上传，后台找出这道题的答案转写。
-  const answerInput = useRef<HTMLInputElement>(null);
   const [uploadingAnswer, setUploadingAnswer] = useState(false);
   const addAnswer = async (file: File): Promise<void> => {
     setUploadingAnswer(true);
     try { await api.addAnswerPhoto(id, await prepare(file)); polls.current = 0; await reload(); setToast('答案照片收到了，稍后识别好'); }
-    catch (caught) { setToast(caught instanceof Error ? caught.message : '没传上去，再试一次。'); }
+    catch (caught) {
+      // #301: 丢响应（断网等）时写入结果不明，服务器可能已经收下。提示先核对答案照片列表，不自动重传，免得重复登记。
+      if (caught instanceof RequestError && caught.status === 0) setToast('网络断了，这张可能已经传上去了。先核对答案照片列表，没有再重拍。');
+      else setToast(caught instanceof Error ? caught.message : '没传上去，再试一次。');
+    }
     finally { setUploadingAnswer(false); }
   };
   const photoAction = async (action: () => Promise<unknown>, done: string): Promise<void> => {
@@ -330,14 +333,19 @@ export function ItemPage(): ReactNode {
             <IonLabel className="ion-text-wrap">查看答案和解题过程<p>{answerNote}</p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
             {insight?.state === 'failed' && insight.retryable ? <IonButton slot="end" size="small" onClick={event => { event.stopPropagation(); retryInsight(); }} data-testid="insight-retry">重试</IonButton> : null}
           </IonItem>
-          <IonItem button detail={false} disabled={uploadingAnswer} onClick={() => answerInput.current?.click()} data-testid="answer-photo-add">
-            <IonIcon icon={cameraOutline} slot="start" color="primary" />
-            <IonLabel color="primary">{uploadingAnswer ? '正在上传…' : '拍照录入答案'}</IonLabel>
-            {data.answerPhotos.length ? <IonLabel slot="end" className="muted">已录 {data.answerPhotos.length} 张</IonLabel> : null}
-          </IonItem>
+          {/* #301: 真实文件输入覆盖整行（含左右内边距），手指直接点在输入上，和首页一样可靠；
+              不再用 0×0 隐藏输入加脚本 click() 转点。转换和上传期间禁用输入本身，连点不会开第二次选择器。 */}
+          <div className={`answer-photo-row${uploadingAnswer ? ' is-uploading' : ''}`} data-testid="answer-photo-add">
+            <IonItem detail={false}>
+              <IonIcon icon={cameraOutline} slot="start" color="primary" />
+              <IonLabel color="primary">{uploadingAnswer ? '正在上传…' : '拍照录入答案'}</IonLabel>
+              {data.answerPhotos.length ? <IonLabel slot="end" className="muted">已录 {data.answerPhotos.length} 张</IonLabel> : null}
+            </IonItem>
+            <input type="file" accept="image/*" className="file-hit" data-testid="answer-photo-input"
+              aria-label="拍照录入答案" disabled={uploadingAnswer}
+              onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void addAnswer(file); }} />
+          </div>
         </IonList>
-        <input ref={answerInput} type="file" accept="image/*" hidden data-testid="answer-photo-input"
-          onChange={event => { const file = event.target.files?.[0]; event.target.value = ''; if (file) void addAnswer(file); }} />
 
         <h2 className="item-section-title">讲解视频</h2>
         <IonList inset lines="full" className="item-section">
