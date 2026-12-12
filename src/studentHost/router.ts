@@ -39,7 +39,7 @@ import { ACCOUNT_ROLE_LABELS, isAccountRole } from './accountRole.js';
 import { BindTicketStore, createWechatExchangerFromEnv, WechatAuthError, type WechatCodeExchanger } from './wechatAuth.js';
 import { displayImageCacheAllowed } from './displayImageCache.js';
 import { INVITATION_WARN_MS, RegistryError, StudentRegistry, resolveStudentHostDir } from './registry.js';
-import { AttemptGuard, codeKey, LOGIN_LIMITS, RECOVERY_LIMITS, REGISTRATION_LIMITS, registrationKey } from './attemptGuard.js';
+import { AttemptGuard, codeKey, LOGIN_LIMITS, RECOVERY_LIMITS, REGISTRATION_LIMITS, registrationKey, SlidingWindowCounter } from './attemptGuard.js';
 import { isInAppBrowserAgent } from '../web/inAppBrowser.js';
 import { StudentWorkerPool, WorkerStartError } from './workers.js';
 import { defaultReleaseManifestPath, readReleaseVersion } from './releaseManifest.js';
@@ -178,6 +178,25 @@ function nativeUpstreamUrl(rawUrl: string, method = 'GET'): { url: string; web: 
   return NATIVE_UPSTREAM.test(pathname) ? { url: upstream, web: false } : null;
 }
 
+function rewriteNativeWebLocation(locationValue: string): string | null {
+  const prefix = `/s${NATIVE_API_PREFIX}${NATIVE_WEB_PREFIX}`;
+  if (locationValue === '/s' || locationValue.startsWith('/s?') || locationValue.startsWith('/s/')) {
+    const suffix = locationValue.slice(2);
+    return `${prefix}${suffix.startsWith('/') || suffix === '' ? suffix : `/${suffix}`}`;
+  }
+  try {
+    const parsed = new URL(locationValue);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && (parsed.pathname === '/s' || parsed.pathname.startsWith('/s/'))) {
+      const rest = parsed.pathname.slice(2) || '/';
+      return `${parsed.origin}${prefix}${rest}${parsed.search}${parsed.hash}`;
+    }
+  } catch {
+    /* not an absolute URL */
+  }
+  return null;
+}
+
 function isNativePath(pathname: string): boolean {
   return pathname === NATIVE_API_PREFIX || pathname.startsWith(`${NATIVE_API_PREFIX}/`);
 }
@@ -284,7 +303,11 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
   // Public release identity (issue #195): read once at startup, before any request can arrive.
   const releaseVersion = readReleaseVersion(options.releaseManifestPath ?? defaultReleaseManifestPath());
   const wechatExchanger = options.wechatExchanger === undefined ? createWechatExchangerFromEnv() : options.wechatExchanger;
-  const bindTickets = new BindTicketStore(options.throttleNow);
+  const clockNow = options.throttleNow ?? (() => Date.now());
+  const bindTickets = new BindTicketStore(clockNow);
+  const wechatCallPerIp = new SlidingWindowCounter(clockNow, 30, 60_000);
+  const wechatFailPerIp = new SlidingWindowCounter(clockNow, 10, 600_000);
+  let wechatGuardCalls = 0;
   let built: Router | null = null;
   /** Students turned away by the worker cap and still retrying (counts only, memory only). */
   const capacityWaitlist = new CapacityWaitlist();
@@ -539,15 +562,29 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
         response.status(503).json({ error: { code: 'wechat_not_configured', message: '微信登录尚未配置，请先使用邀请码登录。' } });
         return null;
       }
+      if ((wechatGuardCalls += 1) % 200 === 0) {
+        wechatCallPerIp.sweep();
+        wechatFailPerIp.sweep();
+      }
+      const ip = deps.ipOf(request);
+      const blockedSec = Math.max(wechatCallPerIp.blockedSeconds(ip), wechatFailPerIp.blockedSeconds(ip));
+      if (blockedSec > 0) {
+        logLogin(request, response, 'rate_limited', { native: true });
+        rateLimitedNative(response, { seconds: blockedSec });
+        return null;
+      }
       const codeText = typeof jsCode === 'string' ? jsCode.trim() : '';
       if (!codeText || codeText.length > 256) {
+        wechatFailPerIp.record(ip);
         response.status(400).json({ error: { code: 'invalid_js_code', message: '微信授权无效或已过期，请重试。' } });
         return null;
       }
+      wechatCallPerIp.record(ip);
       try {
         return await wechatExchanger.exchange(codeText);
       } catch (error) {
         if (error instanceof WechatAuthError) {
+          wechatFailPerIp.record(ip);
           response.status(error.code === 'invalid_js_code' ? 400 : 502).json({ error: { code: error.code, message: error.message } });
           return null;
         }
@@ -1016,9 +1053,12 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
         response.status(upstreamResponse.statusCode ?? 502);
         for (const [name, value] of Object.entries(upstreamResponse.headers)) {
           if (HOP_BY_HOP.has(name)) continue;
-          if (nativeWeb && name === 'location' && typeof value === 'string' && value.startsWith('/s/')) {
-            response.setHeader(name, `/s${NATIVE_API_PREFIX}${NATIVE_WEB_PREFIX}${value.slice(2)}`);
-            continue;
+          if (nativeWeb && name === 'location' && typeof value === 'string') {
+            const rewritten = rewriteNativeWebLocation(value);
+            if (rewritten !== null) {
+              response.setHeader(name, rewritten);
+              continue;
+            }
           }
           response.setHeader(name, value as string | string[]);
         }

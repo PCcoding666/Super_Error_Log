@@ -11,6 +11,7 @@
  */
 
 const MAX_SVG_CHARS = 30_000;
+const MAX_ROOT_DIMENSION_PX = 1200;
 
 const ALLOWED_TAGS: Record<string, string> = {
   svg: 'svg',
@@ -180,8 +181,23 @@ function parseAllowedAttributes(rawAttrs: string, isRootSvg: boolean): Array<[st
       return null;
     }
 
+    let finalValue = decoded;
+    if (isRootSvg && (canonical === 'width' || canonical === 'height')) {
+      // Allow percentage (e.g. "100%") or finite px/unitless numbers clamped to MAX_ROOT_DIMENSION_PX;
+      // reject physical units (cm, mm, in, pt, pc) that could inflate raster dimensions.
+      if (/^\d+(?:\.\d+)?%$/.test(decoded)) {
+        finalValue = decoded;
+      } else {
+        const pxMatch = /^(\d+(?:\.\d+)?)(?:px)?$/i.exec(decoded);
+        if (!pxMatch) return null;
+        const num = Number(pxMatch[1]);
+        if (!Number.isFinite(num) || num <= 0) return null;
+        finalValue = String(Math.min(MAX_ROOT_DIMENSION_PX, Math.round(num)));
+      }
+    }
+
     seen.add(canonical);
-    out.push([canonical, decoded]);
+    out.push([canonical, finalValue]);
   }
   return out;
 }

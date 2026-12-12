@@ -73,4 +73,13 @@ describe('extractSafeInlineSvg allowlist sanitizer', () => {
       expect(extractSafeInlineSvg(c)).toBeNull();
     }
   });
+
+  it('clamps oversized root SVG dimensions to 1200px and rejects physical units or non-positive sizes', () => {
+    const clamped = extractSafeInlineSvg('<svg width="99999" height="4800px" viewBox="0 0 100 100"><circle cx="50" cy="50" r="20"/></svg>');
+    expect(clamped).toContain('width="1200"');
+    expect(clamped).toContain('height="1200"');
+    expect(extractSafeInlineSvg('<svg width="100%" height="240"><circle cx="10" cy="10" r="5"/></svg>')).toContain('width="100%"');
+    expect(extractSafeInlineSvg('<svg width="500cm" height="500cm"><circle cx="10" cy="10" r="5"/></svg>')).toBeNull();
+    expect(extractSafeInlineSvg('<svg width="0" height="100"><circle cx="10" cy="10" r="5"/></svg>')).toBeNull();
+  });
 });

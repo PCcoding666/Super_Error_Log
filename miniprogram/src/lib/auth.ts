@@ -4,7 +4,6 @@ import type { ApiError } from './types';
 const TOKEN_KEY = 'sel_mp_token';
 const SERVICE_ID_KEY = 'sel_mp_service_id';
 const EXPIRES_AT_KEY = 'sel_mp_expires_at';
-const WECHAT_BOUND_KEY = 'sel_mp_wechat_bound';
 const DEV_MODE_KEY = 'sel_mp_dev_mode';
 const EXPLICIT_LOGOUT_KEY = 'sel_mp_explicit_logout';
 
@@ -89,9 +88,6 @@ export function saveSession(info: SessionInfo): void {
   wx.setStorageSync(TOKEN_KEY, info.token);
   wx.setStorageSync(SERVICE_ID_KEY, info.serviceId);
   wx.setStorageSync(EXPIRES_AT_KEY, info.expiresAt);
-  if (typeof info.wechatBound === 'boolean') {
-    wx.setStorageSync(WECHAT_BOUND_KEY, info.wechatBound ? '1' : '0');
-  }
 }
 
 export function clearSession(): void {
@@ -99,7 +95,6 @@ export function clearSession(): void {
     wx.removeStorageSync(TOKEN_KEY);
     wx.removeStorageSync(SERVICE_ID_KEY);
     wx.removeStorageSync(EXPIRES_AT_KEY);
-    wx.removeStorageSync(WECHAT_BOUND_KEY);
   } catch {
     /* ignore */
   }

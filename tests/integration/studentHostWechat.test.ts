@@ -112,11 +112,29 @@ async function waitFor<T>(fn: () => Promise<T | null | undefined>, timeoutMs = 3
 }
 
 describe('微信小程序网关与共用后端', () => {
-  it('未配置微信 AppID/AppSecret 时 /s/native/wechat/* 返回 503', async () => {
+  it('未配置微信 AppID/AppSecret 时 /s/native/wechat/* 返回 503，且连续无效 jsCode 触发按 IP 429 限流不打穿上游', async () => {
     const env = await setupWechatHost({ wechatExchanger: null });
     const res = await wxClient(env.base).postJson('/s/native/wechat/login', { jsCode: 'mock:user1' });
     expect(res.status).toBe(503);
     expect(await res.json()).toMatchObject({ error: { code: 'wechat_not_configured' } });
+
+    let upstreamCalls = 0;
+    const countingExchanger: WechatCodeExchanger = {
+      async exchange(jsCode: string) {
+        upstreamCalls += 1;
+        return createMockWechatExchanger().exchange(jsCode);
+      },
+    };
+    const rateEnv = await setupWechatHost({ wechatExchanger: countingExchanger, lightweightWorker: true });
+    const client = wxClient(rateEnv.base);
+    let lastRes: Response | null = null;
+    for (let i = 0; i < 12; i += 1) {
+      lastRes = await client.postJson('/s/native/wechat/login', { jsCode: 'bad_js_code' });
+    }
+    expect(lastRes!.status).toBe(429);
+    expect(lastRes!.headers.get('retry-after')).toMatch(/^\d+$/);
+    // 超过 10 次失败预算后的第 11、12 次直接网关拦截，不再调微信 jscode2session 上游
+    expect(upstreamCalls).toBe(10);
   }, 60_000);
 
   it('微信登录→bindTicket绑定邀请码→限流→二次一键登录→跨号冲突拒绝→换码/找回失效→导出元数据→停用拒登', async () => {

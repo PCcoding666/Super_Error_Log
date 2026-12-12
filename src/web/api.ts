@@ -362,7 +362,10 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       if (!safeSvg) fail(404, 'not_found', '这道题的交互图需要在浏览器中查看。');
       let png: Buffer;
       try {
-        png = await sharp(Buffer.from(safeSvg!, 'utf8'), { density: 192 }).png().toBuffer();
+        png = await sharp(Buffer.from(safeSvg!, 'utf8'), { density: 144, limitInputPixels: 4_000_000 })
+          .resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer();
       } catch {
         fail(404, 'not_found', '这道题的交互图需要在浏览器中查看。');
         return;

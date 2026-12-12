@@ -8,6 +8,46 @@ export interface VoiceRecordingHandle {
 
 const MAX_DURATION_MS = 59_000;
 
+interface ActiveVoiceSession {
+  stopped: boolean;
+  cancelled: boolean;
+  resolveStop: (path: string) => void;
+  rejectStop: (err: Error) => void;
+  onError: (msg: string) => void;
+}
+
+let activeSession: ActiveVoiceSession | null = null;
+let recorderBound = false;
+
+function getSharedRecorder(): WechatMiniprogram.RecorderManager {
+  const recorder = wx.getRecorderManager();
+  if (!recorderBound) {
+    recorderBound = true;
+    recorder.onStop(res => {
+      const cur = activeSession;
+      if (!cur) return;
+      activeSession = null;
+      cur.stopped = true;
+      if (cur.cancelled) return;
+      if (res.tempFilePath) cur.resolveStop(res.tempFilePath);
+      else cur.rejectStop(new Error('没录到声音，再说一次。'));
+    });
+    recorder.onError(err => {
+      const cur = activeSession;
+      if (!cur) return;
+      activeSession = null;
+      cur.stopped = true;
+      if (cur.cancelled) return;
+      const msg = err.errMsg?.includes('auth')
+        ? '请先在小程序设置中允许使用麦克风。'
+        : '录音没启动成功，请直接打字或再试一次。';
+      cur.rejectStop(new Error(msg));
+      cur.onError(msg);
+    });
+  }
+  return recorder;
+}
+
 function transcribeAudioFile(tempFilePath: string): Promise<string> {
   const token = getToken();
   if (!token) return Promise.reject(new Error('登录已失效，请重新登录。'));
@@ -46,34 +86,31 @@ function transcribeAudioFile(tempFilePath: string): Promise<string> {
 }
 
 export function startVoiceRecording(onAutoStop: () => void, onError: (msg: string) => void): VoiceRecordingHandle {
-  const recorder = wx.getRecorderManager();
-  let stopped = false;
-  let cancelled = false;
-  let resolveStop: ((path: string) => void) | null = null;
-  let rejectStop: ((err: Error) => void) | null = null;
+  const recorder = getSharedRecorder();
+  if (activeSession && !activeSession.stopped) {
+    activeSession.cancelled = true;
+    activeSession = null;
+    try { recorder.stop(); } catch { /* ignore */ }
+  }
 
+  let resolveStop!: (path: string) => void;
+  let rejectStop!: (err: Error) => void;
   const stoppedPromise = new Promise<string>((resolve, reject) => {
     resolveStop = resolve;
     rejectStop = reject;
   });
 
-  recorder.onStop(res => {
-    stopped = true;
-    if (cancelled) return;
-    if (res.tempFilePath) resolveStop?.(res.tempFilePath);
-    else rejectStop?.(new Error('没录到声音，再说一次。'));
-  });
-
-  recorder.onError(err => {
-    stopped = true;
-    if (cancelled) return;
-    const msg = err.errMsg?.includes('auth') ? '请先在小程序设置中允许使用麦克风。' : '录音没启动成功，请直接打字或再试一次。';
-    rejectStop?.(new Error(msg));
-    onError(msg);
-  });
+  const session: ActiveVoiceSession = {
+    stopped: false,
+    cancelled: false,
+    resolveStop,
+    rejectStop,
+    onError,
+  };
+  activeSession = session;
 
   const timer = setTimeout(() => {
-    if (!stopped && !cancelled) {
+    if (activeSession === session && !session.stopped && !session.cancelled) {
       onAutoStop();
       try { recorder.stop(); } catch { /* ignore */ }
     }
@@ -90,16 +127,20 @@ export function startVoiceRecording(onAutoStop: () => void, onError: (msg: strin
   return {
     async finish(): Promise<string> {
       clearTimeout(timer);
-      if (!stopped) {
+      if (!session.stopped) {
         try { recorder.stop(); } catch { /* ignore */ }
       }
       const path = await stoppedPromise;
       return transcribeAudioFile(path);
     },
     cancel(): void {
-      cancelled = true;
+      session.cancelled = true;
       clearTimeout(timer);
-      if (!stopped) {
+      if (activeSession === session) {
+        activeSession = null;
+      }
+      if (!session.stopped) {
+        session.stopped = true;
         try { recorder.stop(); } catch { /* ignore */ }
       }
     },
