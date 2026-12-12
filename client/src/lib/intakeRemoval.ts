@@ -15,9 +15,11 @@ export interface IntakeRemovalEntry {
   op: number;
   itemId: string;
   expiresAt: number;
+  retry?: true;
 }
 
 const entries = new Map<string, IntakeRemovalEntry>();
+const inFlight = new Map<string, IntakeRemovalEntry>();
 let sequence = 0;
 const listeners = new Set<() => void>();
 
@@ -32,6 +34,7 @@ export function subscribeIntakeRemoval(listener: () => void): () => void {
 
 /** 仅在确认移出目标题后登记一次，返回操作编号。同一题再次移出会换成新的操作和截止时间。 */
 export function stageIntakeRemoval(itemId: string, now: number): number {
+  inFlight.delete(itemId);
   const op = ++sequence;
   entries.set(itemId, { op, itemId, expiresAt: now + INTAKE_UNDO_TTL_MS });
   emit();
@@ -49,16 +52,35 @@ export function intakeRemovalSnapshot(now: number): IntakeRemovalEntry[] {
 }
 
 /** 一次撤销只取点击这一刻仍有效的 ID，取走即移出待撤销集合；后到的成功另计，过期 / 已处理的不重播。 */
-export function takeIntakeRemoval(now: number): string[] {
-  const valid = intakeRemovalSnapshot(now);
+export function takeIntakeRemoval(now: number, displayed?: readonly IntakeRemovalEntry[]): string[] {
+  const visible = displayed && new Set(displayed.map(entry => entry.op));
+  const valid = intakeRemovalSnapshot(now).filter(entry => !visible || visible.has(entry.op));
   if (!valid.length) return [];
-  for (const entry of valid) entries.delete(entry.itemId);
+  for (const entry of valid) {
+    entries.delete(entry.itemId);
+    inFlight.set(entry.itemId, entry);
+  }
   emit();
   return valid.map(entry => entry.itemId);
+}
+
+/** 成功项不再重播。只为仍属于这次移出的失败项重试一次，不覆盖同题的新操作。 */
+export function finishIntakeRemoval(claimed: readonly IntakeRemovalEntry[], failed: readonly string[], now: number): string[] {
+  const retried: string[] = [];
+  for (const { itemId, op, retry } of claimed) {
+    if (inFlight.get(itemId)?.op !== op) continue;
+    inFlight.delete(itemId);
+    if (retry || !failed.includes(itemId)) continue;
+    entries.set(itemId, { itemId, op: ++sequence, retry: true, expiresAt: now + INTAKE_UNDO_TTL_MS });
+    retried.push(itemId);
+  }
+  if (retried.length) emit();
+  return retried;
 }
 
 /** 清空待撤销集合（账号边界等整页跳转天然会重置模块；此函数供显式清理与测试）。 */
 export function clearIntakeRemovals(): void {
   entries.clear();
+  inFlight.clear();
   emit();
 }

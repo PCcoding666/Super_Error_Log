@@ -387,3 +387,22 @@ test('请求晚到按当前可见页承接；刷新不重播；换账号不保�
     await expect(banner(page)).toHaveCount(0);
   } finally { await g.close(); }
 });
+
+test('恢复连续失败两次后不再给第 3 次入口，无关题没有恢复请求', async ({ page }) => {
+  const g = await materialGateway({ pages: [{ parts: [...filed('REPEAT-A', 1), ...filed('REPEAT-KEEP', 2)] }] });
+  const { discards, restores } = collectors(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 2);
+    await tapDelete(page, 'REPEAT-A');
+    await page.route('**/s/api/items/*/restore', route => route.abort());
+    await undoButton(page).tap();
+    await expect(page.getByText('1 道题没能恢复，可以再试一次。')).toBeVisible();
+    await undoButton(page).tap();
+    await expect(page.getByText('1 道题仍未恢复，原图仍然保留。')).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    expect(restores).toEqual([discards[0], discards[0]]);
+    await expect(question(page, 'REPEAT-KEEP')).toBeVisible();
+  } finally { await g.close(); }
+});

@@ -247,7 +247,7 @@ export function HomePage(): ReactNode {
       </> : null}
       {searchOpen || query.q ? <IonSearchbar value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
         onIonInput={event => patch({ q: String(event.detail.value ?? '') })} onIonCancel={() => { setSearchOpen(false); patch({ q: '' }); }} className="home-search" /> : null}
-      {intakeUndo.count > 0 ? <IntakeRemovalUndo count={intakeUndo.count} onUndo={intakeUndo.undo} /> : null}
+      {intakeUndo.count > 0 ? <div slot="fixed" className="home-intake-undo"><IntakeRemovalUndo count={intakeUndo.count} onUndo={intakeUndo.undo} /></div> : null}
       {data && (data.finding || data.pendingIntake) ? <IonList inset lines="none" className="intake-hint">
         <IonItem routerLink="/new" detail data-testid="intake-hint"><IonLabel>{data.finding ? `AI 正在找题（${data.finding} 张照片）` : `照片里还有 ${data.pendingIntake} 道没收进错题本`}</IonLabel></IonItem>
       </IonList> : null}

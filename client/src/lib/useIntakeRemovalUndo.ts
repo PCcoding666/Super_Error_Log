@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { api } from './api';
 import { restoreRemoved } from './detailRemoval';
-import { intakeRemovalSnapshot, stageIntakeRemoval, subscribeIntakeRemoval, takeIntakeRemoval, type IntakeRemovalEntry } from './intakeRemoval';
+import { intakeRemovalSnapshot, finishIntakeRemoval, subscribeIntakeRemoval, takeIntakeRemoval, type IntakeRemovalEntry } from './intakeRemoval';
 
 /**
  * #304：录入页移出的就地撤销，录入页（/new）和首页（/）共用。只有当前可见页显示提示；
@@ -27,6 +27,8 @@ export function useIntakeRemovalUndo(
       return;
     }
     const next = intakeRemovalSnapshot(Date.now());
+    // 快照清理到期项时，订阅回调也可能已经排了计时器。
+    if (timer.current !== null) window.clearTimeout(timer.current);
     setEntries(next);
     if (next.length) {
       // 最近一次到期时重读：数量随之减少，全部到期后提示消失。
@@ -42,16 +44,16 @@ export function useIntakeRemovalUndo(
   useIonViewWillLeave(() => { visible.current = false; refresh.current(); });
   const undo = (): void => {
     // 只恢复点击这一刻提示中仍有效的 ID；取走即清空，连点不会重复发请求。
-    const ids = takeIntakeRemoval(Date.now());
+    if (!visible.current || location.pathname !== path) return;
+    const ids = takeIntakeRemoval(Date.now(), entries);
     if (!ids.length) return;
-    void restoreRemoved(ids, api.restore, (message, failed) => {
-      // 部分失败：只对失败项给一次新的 6 秒重试入口（仍是这页内提示），成功的不重播。
-      if (failed?.length) {
-        const now = Date.now();
-        for (const id of failed) stageIntakeRemoval(id, now);
-      }
-      notify(message);
-    }, reload);
+    const claimed = entries.filter(entry => ids.includes(entry.itemId));
+    void restoreRemoved(ids, api.restore, (message, failed = []) => {
+      const retried = finishIntakeRemoval(claimed, failed, Date.now());
+      if (failed.length === retried.length) notify(message);
+      else if (!retried.length) notify(`${failed.length} 道题仍未恢复，原图仍然保留。`);
+      else notify(`${failed.length} 道题仍未恢复，其中 ${retried.length} 道可以再试一次。`);
+    }, reload).finally(() => finishIntakeRemoval(claimed, [], Date.now()));
   };
   return { count: entries.length, undo };
 }
