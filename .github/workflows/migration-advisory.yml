@@ -1,0 +1,39 @@
+name: Migration advisory
+
+# 只在默认分支运行。无 PR 检出、构建或缓存，不接触部署凭证。仅为预报，不触发发布。
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  compare:
+    if: >-
+      github.repository == 'PCcoding666/Super_Error_Log' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - name: Check out trusted comparison code only
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ci-migration-preflight.py
+          sparse-checkout-cone-mode: false
+      - name: Compare PR fingerprint data against verified production
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEL_CANDIDATE_RUN: ${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          SEL_CANDIDATE_HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          python3 -I scripts/ci-migration-preflight.py --compare-candidate \
+            --summary "$GITHUB_STEP_SUMMARY"

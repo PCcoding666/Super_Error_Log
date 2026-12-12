@@ -12,11 +12,14 @@
      不解包到磁盘、不执行其中任何代码；再核对包内 deploy/ci-release.json。
   4. 按服务器规则比较相对路径 + SHA-256（含增删）。
 
-本脚本只读、只提示：退出码恒为 0，不阻断 CI，不新增必需检查，不替代服务器
+本脚本只读、只提示：比较结果不改变退出码，不阻断 CI，不新增必需检查，不替代服务器
 最终独立比较。GH_TOKEN 只用于固定的 gh 只读命令；原始响应与错误一律不输出。
 """
 import argparse
 import hashlib
+import io
+import stat
+import zipfile
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -44,7 +47,7 @@ REPOSITORY = 'PCcoding666/Super_Error_Log'
 # 固定原因码：只输出这些词，不输出原始响应/错误文本。
 REASONS = (
     'version-unavailable', 'run-unverified', 'artifact-unavailable',
-    'archive-unsafe', 'manifest-mismatch', 'dist-missing', 'internal-error',
+    'archive-unsafe', 'manifest-mismatch', 'dist-missing', 'internal-error', 'candidate-unavailable',
 )
 
 
@@ -97,7 +100,7 @@ def read_release_archive(archive_path):
     wanted = {}
     dir_keys = set()
     manifest = None
-    seen, size, count = set(), 0, 0
+    seen, file_keys, size, count = set(), set(), 0, 0
     try:
         with tarfile.open(str(archive_path), 'r:gz') as tar:
             for entry in tar:
@@ -127,6 +130,7 @@ def read_release_archive(archive_path):
                 if not entry.isfile():
                     dir_keys.add(key)
                     continue
+                file_keys.add(key)
                 if key == 'deploy/ci-release.json':
                     manifest = json.loads(tar.extractfile(entry).read().decode('utf-8'))
                 elif key == PROTECTED_FILE or key.startswith(PROTECTED_DIR + '/'):
@@ -137,7 +141,7 @@ def read_release_archive(archive_path):
         # 畸形 gzip/tar、损坏 JSON 等一律按不安全归档处理，不输出原始错误。
         raise PreflightError('archive-unsafe')
     # 与服务器一样的完整性要求：缺任何必需文件都不是可用基准。
-    if manifest is None or not {'dist/main.js', 'package.json', 'package-lock.json'} <= seen:
+    if manifest is None or not {'dist/main.js', 'package.json', 'package-lock.json'} <= file_keys:
         raise PreflightError('manifest-mismatch')
     return wanted, dir_keys, manifest
 
@@ -317,9 +321,13 @@ def fetch_verified_baseline(repo, dest, runner, urlopen):
     return identity, baseline_fingerprints(wanted, dir_keys)
 
 
+def unknown_scope():
+    return {'status': 'unknown', 'count': None, 'registrySource': None, 'businessSource': None}
+
+
 def source_scope(event, repo, pr_number, before_sha, runner):
     """仅在本地读取本次文件范围。PR 只比较合并结果与第一父提交；不输出任意文件名。"""
-    unknown = {'status': 'unknown', 'count': None, 'registrySource': None, 'businessSource': None}
+    unknown = unknown_scope()
     try:
         if event == 'pull_request' and pr_number:
             if runner(['git', 'rev-parse', '--verify', 'HEAD^2'], timeout=10, capture_output=True).returncode:
@@ -389,6 +397,9 @@ def unknown_report(reason, scope):
 
 def render_summary(report):
     lines = ['## 迁移预检（仅提示，不阻断）', '']
+    if report.get('candidateRun'):
+        lines.append('候选来自 PR 的合并构建，按外部输入处理。PR head `%s`，CI `%s`，不能作为授权依据。'
+                     % (report['candidateHead'][:12], report['candidateRun']))
     status = report['status']
     if status == 'unknown':
         lines.append('**结论：未知**（原因码 `%s`）。证据缺失，不宣称可以放行。' % report['reason'])
@@ -433,6 +444,94 @@ def render_summary(report):
     return '\n'.join(lines) + '\n'
 
 
+# PR 的构建产物永远是外部输入。可信 job 仅将一份有界指纹清单当数据读。
+CANDIDATE_LIMIT = 64 * 1024
+
+
+def require_candidate(valid):
+    if not valid:
+        raise PreflightError('candidate-unavailable')
+
+
+def unique_fields(pairs):
+    require_candidate(len(dict(pairs)) == len(pairs))
+    return dict(pairs)
+
+
+def validate_candidate(data, run, head):
+    require_candidate(RUN_SHAPE.fullmatch(run) and COMMIT_SHAPE.fullmatch(head))
+    require_candidate(isinstance(data, dict) and set(data) == {'schema', 'run', 'head', 'scope', 'protected'}
+                      and data['schema'] == 'sel-candidate/v1' and data['run'] == run and data['head'] == head)
+    scope = data['scope']
+    require_candidate(isinstance(scope, dict) and set(scope) == {'status', 'count', 'registrySource', 'businessSource'})
+    if scope['status'] == 'ok':
+        require_candidate(type(scope['count']) is int and 0 <= scope['count'] <= 5000
+                          and type(scope['registrySource']) is bool and type(scope['businessSource']) is bool)
+    else:
+        require_candidate(scope == unknown_scope())
+    current = data['protected']
+    require_candidate(isinstance(current, dict) and set(current) == {PROTECTED_DIR, PROTECTED_FILE})
+    for location, files in current.items():
+        if files is None:
+            continue
+        require_candidate(isinstance(files, dict) and len(files) <= 512)
+        if location == PROTECTED_FILE:
+            require_candidate(set(files) == {'registry.js'})
+        for key, digest in files.items():
+            require_candidate(FILE_PATH.fullmatch(key) and not {'', '.', '..'}.intersection(key.split('/'))
+                              and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest))
+    return current, scope
+
+
+def read_candidate(repo, run, head, runner):
+    require_candidate(repo == REPOSITORY and RUN_SHAPE.fullmatch(run) and COMMIT_SHAPE.fullmatch(head))
+    listing = gh_json(['gh', 'api', 'repos/%s/actions/runs/%s/artifacts?per_page=100' %
+                       (repo, run.split('-')[0])], runner)
+    found = [item for item in listing['artifacts'] if item['name'] == 'sel-candidate-' + run]
+    require_candidate(len(found) == 1)
+    item = found[0]
+    require_candidate(item['expired'] is False and type(item['id']) is int and item['id'] > 0
+                      and type(item['size_in_bytes']) is int and 0 < item['size_in_bytes'] <= CANDIDATE_LIMIT)
+    # 只读本次 CI 运行中指定 attempt 的产物。校验 GitHub 记录的大小和 SHA，不解压到文件系统。
+    result = runner(['gh', 'api', 'repos/%s/actions/artifacts/%d/zip' % (repo, item['id'])],
+                    timeout=30, capture_output=True)
+    require_candidate(result.returncode == 0 and len(result.stdout) == item['size_in_bytes']
+                      and item['digest'] == 'sha256:' + sha256_hex(result.stdout))
+    with zipfile.ZipFile(io.BytesIO(result.stdout)) as archive:
+        require_candidate(len(archive.infolist()) == 1)
+        entry = archive.infolist()[0]
+        require_candidate(entry.orig_filename == 'fingerprints.json' and not entry.is_dir()
+                          and entry.compress_type in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                          and 0 < entry.file_size <= CANDIDATE_LIMIT
+                          and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG))
+        with archive.open(entry) as stream:
+            raw = stream.read(CANDIDATE_LIMIT + 1)
+            require_candidate(len(raw) == entry.file_size)
+    return validate_candidate(json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields), run, head)
+
+
+def compare_candidate(repo, run, head, runner, urlopen):
+    try:
+        current, scope = read_candidate(repo, run, head, runner)
+    except Exception:
+        return unknown_report('candidate-unavailable', unknown_scope())
+    report = compare_online(repo, current, scope, runner, urlopen)
+    report.update(candidateRun=run, candidateHead=head)
+    return report
+
+
+def compare_online(repo, current, scope, runner, urlopen):
+    try:
+        with tempfile.TemporaryDirectory(prefix='sel-preflight-') as tmp:
+            identity, baseline = fetch_verified_baseline(repo, Path(tmp), runner, urlopen)
+        return build_report(identity, baseline, current, scope)
+    except PreflightError as error:
+        return unknown_report(error.reason, scope)
+    except Exception:
+        return unknown_report('internal-error', scope)
+
+
+
 def run_preflight(dist_root, repo, event, pr_number, before_sha, runner, urlopen):
     """可注入 runner/urlopen 的主流程：任何失败都收敛为 unknown 报告，绝不抛出。"""
     scope = source_scope(event, repo, pr_number, before_sha, runner)
@@ -442,9 +541,7 @@ def run_preflight(dist_root, repo, event, pr_number, before_sha, runner, urlopen
         if not dist_root.is_dir():
             raise PreflightError('dist-missing')
         current = protected_fingerprints(dist_root)
-        with tempfile.TemporaryDirectory(prefix='sel-preflight-') as tmp:
-            identity, baseline = fetch_verified_baseline(repo, Path(tmp), runner, urlopen)
-        return build_report(identity, baseline, current, scope)
+        return compare_online(repo, current, scope, runner, urlopen)
     except PreflightError as error:
         return unknown_report(error.reason, scope)
     except Exception:
@@ -456,13 +553,41 @@ def main(argv=None):
     parser.add_argument('--dist', default='dist')
     parser.add_argument('--output', help='机器可读 JSON 报告输出路径')
     parser.add_argument('--summary', help='追加 Markdown 摘要的文件（如 GITHUB_STEP_SUMMARY）')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--export-candidate')
+    mode.add_argument('--compare-candidate', action='store_true')
     args = parser.parse_args(argv)
     repo = os.environ.get('GITHUB_REPOSITORY', '')
     event = os.environ.get('GITHUB_EVENT_NAME', '')
-    report = run_preflight(
-        Path(args.dist), repo, event,
-        os.environ.get('SEL_PREFLIGHT_PR', ''), os.environ.get('SEL_PREFLIGHT_BEFORE', ''),
-        subprocess.run, public_get)
+    pr = os.environ.get('SEL_PREFLIGHT_PR', '')
+    before = os.environ.get('SEL_PREFLIGHT_BEFORE', '')
+    run = os.environ.get('SEL_CANDIDATE_RUN', '')
+    head = os.environ.get('SEL_CANDIDATE_HEAD', '')
+    if args.export_candidate:
+        try:
+            dist = Path(args.dist)
+            require_candidate(dist.is_dir())
+            data = {'schema': 'sel-candidate/v1', 'run': run, 'head': head,
+                    'scope': source_scope(event, repo, pr, before, subprocess.run),
+                    'protected': protected_fingerprints(dist)}
+            validate_candidate(data, run, head)
+            raw = json.dumps(data, separators=(',', ':')).encode()
+            require_candidate(len(raw) <= CANDIDATE_LIMIT)
+            with open(args.export_candidate, 'xb') as output:
+                output.write(raw)
+            if args.summary:
+                with open(args.summary, 'a', encoding='utf-8') as handle:
+                    handle.write('已生成候选指纹。基准待核对，请查看本次 CI 完成后的 Migration advisory。\\n')
+            return 0
+        except Exception:
+            print('候选指纹不可用，预检结论未知。')
+            return 1
+    if event == 'pull_request':
+        report = unknown_report('candidate-unavailable', unknown_scope())
+    elif args.compare_candidate:
+        report = compare_candidate(repo, run, head, subprocess.run, public_get)
+    else:
+        report = run_preflight(Path(args.dist), repo, event, pr, before, subprocess.run, public_get)
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         Path(args.output).write_text(text + '\n', encoding='utf-8')

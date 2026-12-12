@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 import types
 import unittest
+import zipfile
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
@@ -50,7 +51,8 @@ def archive_bytes(files, manifest=None, extra=()):
     if manifest is None:
         manifest = {'commit': COMMIT, 'run': RUN, 'createdAt': '2026-01-01T00:00:00.000Z'}
     entries = dict(files)
-    entries.setdefault('dist/main.js', 'export {};')
+    if not any(info.name == 'super-error-log/dist/main.js' for info, _ in extra):
+        entries.setdefault('dist/main.js', 'export {};')
     entries.setdefault('package.json', '{}')
     entries.setdefault('package-lock.json', '{"packages": {}}')
     entries['deploy/ci-release.json'] = json.dumps(manifest)
@@ -305,8 +307,19 @@ class BaselineEvidenceChecks(PreflightCase):
                 tar.addfile(info, io.BytesIO(data))
         self.assert_unknown('manifest-mismatch', runner=FakeRunner(archive=buffer.getvalue()))
 
+    def test_directory_is_not_a_required_file(self):
+        fake = tarfile.TarInfo('super-error-log/dist/main.js')
+        fake.type = tarfile.DIRTYPE
+        archive = baseline_archive(extra=[(fake, None)])
+        self.assert_unknown('manifest-mismatch', runner=FakeRunner(archive=archive))
+
     def test_raw_errors_and_tokens_never_appear_in_report_or_summary(self):
-        report = self.assert_unknown('run-unverified', runner=FakeRunner(fail={'api'}))
+        def failed(args, **kwargs):
+            if args[0] == 'gh':
+                return types.SimpleNamespace(returncode=1, stdout=b'GH_TOKEN=secret-raw-error',
+                                             stderr=b'GH_TOKEN=secret-raw-error')
+            return FakeRunner()(args, **kwargs)
+        report = self.assert_unknown('run-unverified', runner=failed)
         text = json.dumps(report, ensure_ascii=False) + preflight.render_summary(report)
         self.assertNotIn('secret-raw-error', text)
         self.assertNotIn('GH_TOKEN', text)
@@ -509,7 +522,17 @@ class WorkflowPolicyChecks(unittest.TestCase):
         step = self.server_job.split('- name: Migration preflight (advisory)')[1].split('- name:')[0]
         self.assertIn('continue-on-error: true', step)
         self.assertIn('timeout-minutes: 4', step)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main'", step)
         self.assertIn('GH_TOKEN: ${{ github.token }}', step)
+        self.assertIn('--export-candidate', self.server_job)
+        trusted = (REPO / '.github/workflows/migration-advisory.yml').read_text()
+        for required in ('workflow_run:', 'types: [completed]', 'actions: read', 'contents: read',
+                         "github.event.workflow_run.event == 'pull_request'", "github.event.workflow_run.path == '.github/workflows/ci.yml'",
+                         'persist-credentials: false', 'ref: ${{ github.sha }}', 'continue-on-error: true',
+                         '--compare-candidate', 'python3 -I', 'GH_TOKEN: ${{ github.token }}'):
+            self.assertIn(required, trusted)
+        for forbidden in ('secrets.', ': write', 'pull_request_target', 'cache:', 'npm ', 'ref: ${{ github.event'):
+            self.assertNotIn(forbidden, trusted)
         self.assertIn('scripts/ci-migration-preflight.py', step)
         # GH_TOKEN 只出现在预检步骤里。
         self.assertEqual(self.ci.count('GH_TOKEN'), 1)
@@ -541,13 +564,89 @@ class WorkflowPolicyChecks(unittest.TestCase):
         self.assertIn("PUBLIC_VERSION_URL = 'https://study.pccoding666.com/s/version'", text)
 
 
+class CandidateChecks(PreflightCase):
+    def setUp(self):
+        super().setUp()
+        self.dist = make_dist(self.base / 'local', {'schema.js': 'schema-v1'}, 'registry-v1')
+        self.scope = {'status': 'ok', 'count': 2, 'registrySource': False, 'businessSource': False}
+        self.candidate = {'schema': 'sel-candidate/v1', 'run': '867-2', 'head': 'c' * 40,
+                          'scope': self.scope, 'protected': preflight.protected_fingerprints(self.dist)}
+
+    @staticmethod
+    def pack(content, name='fingerprints.json', twice=False):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr(name, content)
+            if twice:
+                z.writestr('ignored.py', b'x')
+        return buf.getvalue()
+
+    def compare(self, raw=None, digest=None, expired=False, size=None):
+        raw = raw if raw is not None else self.pack(json.dumps(self.candidate))
+        other = FakeRunner()
+        def runner(args, **kwargs):
+            if args[0] != 'gh':
+                self.fail('不应运行来自 PR 的任何命令')
+            if args[1:3] == ['api', 'repos/' + REPO_NAME + '/actions/runs/867/artifacts?per_page=100']:
+                artifact = {'id': 775, 'expired': expired, 'name': 'sel-candidate-867-2',
+                            'size_in_bytes': size or len(raw),
+                            'digest': digest or 'sha256:' + preflight.sha256_hex(raw)}
+                return types.SimpleNamespace(returncode=0, stdout=json.dumps({'artifacts': [artifact]}).encode())
+            if args[1:3] == ['api', 'repos/' + REPO_NAME + '/actions/artifacts/775/zip']:
+                return types.SimpleNamespace(returncode=0, stdout=raw)
+            return other(args, **kwargs)
+        return preflight.compare_candidate(REPO_NAME, '867-2', 'c' * 40, runner, fake_urlopen(version_body()))
+
+    def test_clean_runner_compares_data_only(self):
+        report = self.compare()
+        self.assertEqual(report['status'], 'unchanged')
+        self.assertEqual(report['candidateRun'], '867-2')
+        self.assertEqual(report['candidateHead'], 'c' * 40)
+        self.assertIn('候选', preflight.render_summary(report))
+        self.candidate['protected']['dist/db']['schema.js'] = '1' * 64
+        self.assertEqual(self.compare()['protected']['categories'], ['business-db'])
+
+    def test_strict_artifact_archive_contents(self):
+        data = json.dumps(self.candidate)
+        for raw in (b'no', self.pack(data, '../fingerprints.json'), self.pack(data, twice=True),
+                    self.pack(data + ' ' * 75000), self.pack('{"schema":1,' + data[1:]),
+                    self.pack('{"schema":"sel-candidate/v1",' + data[1:])):
+            self.assertEqual(self.compare(raw)['status'], 'unknown')
+        for opts in ({'digest': 'sha256:' + '1' * 64}, {'expired': True}, {'size': 190000}):
+            self.assertEqual(self.compare(**opts)['status'], 'unknown')
+
+    def test_malformed_candidate_identity_scope_and_hashes_are_unknown(self):
+        for path, value in [(('head',), 'a' * 40), (('run',), '867-1'), (('other',), ''),
+                            (('scope','count'), True), (('scope','registrySource'), 'yes'),
+                            (('protected','dist/db'), {'../one': '1' * 64}),
+                            (('protected','dist/db'), {'one': 'x' * 64}),
+                            (('protected','dist/studentHost/registry.js'), {'x': '2' * 64})]:
+            candidate = json.loads(json.dumps(self.candidate))
+            target = candidate if len(path) == 1 else candidate[path[0]]
+            target[path[-1]] = value
+            self.assertEqual(self.compare(self.pack(json.dumps(candidate)))['status'], 'unknown')
+
+    def test_pr_writes_fingerprints_with_no_authenticated_calls(self):
+        out = self.base / 'fingerprints.json'
+        runner = FakeRunner()
+        env = {'GITHUB_EVENT_NAME': 'pull_request', 'GITHUB_REPOSITORY': REPO_NAME,
+               'SEL_PREFLIGHT_PR': '12', 'SEL_CANDIDATE_RUN': '867-2', 'SEL_CANDIDATE_HEAD': 'c' * 40}
+        with patch.dict(os.environ, env, clear=True), patch.object(preflight.subprocess, 'run', runner), \
+                patch.object(preflight, 'public_get') as network, patch('sys.stdout', new_callable=io.StringIO):
+            preflight.main(['--dist', str(self.dist), '--export-candidate', str(out)])
+        self.assertTrue(all(call[0] == 'git' for call in runner.calls))
+        network.assert_not_called()
+        self.assertEqual(json.loads(out.read_text())['protected'], self.candidate['protected'])
+
+
+
 class MainOutputChecks(PreflightCase):
     def test_main_writes_json_and_summary_and_exits_zero(self):
         dist = make_dist(self.base / 'local', {'schema.js': 'schema-v1'}, 'registry-v2')
         output = self.base / 'report.json'
         summary = self.base / 'summary.md'
-        env = {'GITHUB_REPOSITORY': REPO_NAME, 'GITHUB_EVENT_NAME': 'pull_request',
-               'SEL_PREFLIGHT_PR': '313', 'SEL_PREFLIGHT_BEFORE': ''}
+        env = {'GITHUB_REPOSITORY': REPO_NAME, 'GITHUB_EVENT_NAME': 'push',
+               'SEL_PREFLIGHT_PR': '', 'SEL_PREFLIGHT_BEFORE': 'd' * 40}
         runner = FakeRunner(pr_files=['client/src/App.tsx'])
         with patch.dict(os.environ, env, clear=True), \
                 patch.object(preflight.subprocess, 'run', runner), \

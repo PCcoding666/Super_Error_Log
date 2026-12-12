@@ -9,16 +9,11 @@ Issue #313。让保护触发的原因尽早可见：同一处历史迁移影响�
 
 ## CI 中的位置与权限
 
-- `.github/workflows/ci.yml` 的 `server` job 在 Build 之后新增一个步骤
-  `Migration preflight (advisory)`：`continue-on-error: true` + `timeout-minutes: 4`。
-  命中保护、未知、超时都只作提示；`server` 结果与 `deploy` job 的判定完全不受影响。
-- 权限只读：`server` job 声明 `contents: read`、`actions: read`（下载历史发布包必需）。
-  checkout 读取两层历史，不保留凭证。PR 文件范围取合并结果与第一父提交的本地差异，无需额外 API 权限。没有任何部署凭证；发布密钥仍只经 `deploy` job 传入。
-- `GH_TOKEN` 只在该步骤注入（job 的临时只读 `github.token`），脚本只调用固定的
-  `gh api` / `gh run download` 只读命令；原始响应与错误文本一律不输出，只输出固定原因码。
-  站点请求不带任何凭证，也不访问其他主机。时间与大小受限（见脚本常量）。
-- 脚本：`scripts/ci-migration-preflight.py`（Python 标准库）。输出机器可读 JSON
-  （`migration-preflight.json`，日志单行前缀 `SEL_MIGRATION_PREFLIGHT `，含受保护文件完整 SHA 清单与候选集合摘要）与 `GITHUB_STEP_SUMMARY` 摘要。
+1. PR 构建后，`server` 用本地合并结果和第一父提交比较源文件范围。检出两层历史，关闭凭证留存。PR 的脚本只收集两处产物指纹、范围和身份，生成 `fingerprints.json`，不向 PR 代码注入 `GH_TOKEN`。上传以这次 CI run 和 attempt 命名的小型清单，保留三天。
+2. 该 CI 成功后，默认分支的 [Migration advisory](../../.github/workflows/migration-advisory.yml) 在独立 runner 上运行。仅检出默认分支的比对脚本，不检出 PR，不运行依赖安装、不复用构建缓存。按事件中的 run、attempt、PR head 核对候选身份，按 GitHub 元数据校验 ZIP 大小和 SHA-256。只在内存里读一个名称固定、解压后不超过 64 KiB 的 JSON 文件。路径、摘要、键集合与类型都要通过检查，重复键或身份不符时报告未知。PR 提交的指纹和范围仍属外部输入，可靠性受 PR 构建本身限制。可参考 [GitHub 的工作流安全指南](https://docs.github.com/en/actions/reference/security/secure-use)。
+3. 合并后，`main` push 在服务器构建后直接复算。生产发布不依赖 PR 清单或预检结论。默认分支首次安装该流程前的 PR 没有独立比对结果，重跑未生成当次清单也会得到未知。
+4. 仅在独立比对步骤和已合入主干的 push 比对步骤使用临时只读令牌，权限为 `contents: read` 与 `actions: read`。只执行固定的 `gh api` 和 `gh run download` 读取，不传给站点。服务器发布密钥仍限定在 `deploy`。预检限定四分钟，失败或超时不修改发布条件。缺失回执按未知处理。
+5. 比对步骤在 `GITHUB_STEP_SUMMARY` 写摘要，在日志中以 `SEL_MIGRATION_PREFLIGHT ` 开头输出单行 JSON，含受保护文件与集合摘要。只输出固定失败码。查 PR 看独立流程的 CI 编号与 head，查主干看 `server` 的 `Migration preflight (advisory)` 步骤。
 
 ## 证据链（任何一环缺失 → 未知）
 
