@@ -297,13 +297,13 @@ export class Uploader {
       entry.state = 'preparing'; entry.message = '正在准备照片…'; this.emit();
       entry.blob = entry.blob ?? await (this.deps.prepare ?? prepare)(entry.file!);
       entry.state = 'uploading'; entry.progress = 0; entry.message = '正在上传…'; this.emit();
-      const photoId = await this.send(entry);
+      const { photoId, duplicate } = await this.send(entry);
       entry.photoId = photoId; entry.state = 'succeeded'; entry.progress = 100; entry.message = '已上传 · AI 正在找题'; entry.blob = null; entry.file = null;
       this.attempts.delete(entry.key);
       const firstReceipt = !this.batchIds.includes(photoId);
       if (firstReceipt) { this.batchIds = [...this.batchIds, photoId]; this.saveBatch(); }
       // #288: 只有当前未结束批次里、绑定本批标识的成功回执才带来预选资格；重复回执去重，旧批迟到回执不算。
-      if (firstReceipt && !this.batchClosed && this.entryBatch.get(entry.key) === this.batchToken) {
+      if (!duplicate && firstReceipt && !this.batchClosed && this.entryBatch.get(entry.key) === this.batchToken) {
         this.preselectIds = new Set([...this.preselectIds, photoId]);
       }
     } catch (error) {
@@ -372,7 +372,7 @@ export class Uploader {
     slot.id = body.id;
     return slot.id;
   }
-  private async send(entry: UploadEntry): Promise<string> {
+  private async send(entry: UploadEntry): Promise<{ photoId: string; duplicate: boolean }> {
     const onProgress = (p: number): void => { entry.progress = p; entry.message = p >= 100 ? '上传完成，正在处理照片…' : `正在上传 ${p}%`; this.emit(); };
     const mode = await this.resolveMode();
     const hintsJson = JSON.stringify(entry.hints);
@@ -381,10 +381,11 @@ export class Uploader {
       data.append('key', entry.key);
       data.append('hints', hintsJson);
       data.append('photo', entry.blob!, 'photo.jpg');
-      return (this.deps.xhrUpload ?? xhrUpload)('/s/capture', data, {}, onProgress, (_status, body) => {
+      const photoId = await (this.deps.xhrUpload ?? xhrUpload)('/s/capture', data, {}, onProgress, (_status, body) => {
         const value = body as { ok?: boolean; jobId?: string } | null;
         return value && value.ok === true && typeof value.jobId === 'string' && value.jobId ? value.jobId : null;
       });
+      return { photoId, duplicate: false };
     }
     const namespace = mode.namespace;
     const captureId = await this.ensureCapture(namespace, entry.setId ?? 'ambient', entry.setId ?? this.materialsCaptureRequestId);
@@ -392,10 +393,15 @@ export class Uploader {
     data.append('captureId', captureId);
     data.append('hints', hintsJson);
     data.append('photo', entry.blob!, 'photo.jpg');
-    return (this.deps.xhrUpload ?? xhrUpload)('/s/materials/uploads', data, { 'x-draft-namespace': namespace, 'x-upload-id': entry.key }, onProgress, (_status, body) => {
-      const value = body as { ok?: boolean; assetId?: string; job?: { id?: string; kind?: string } } | null;
+    // A byte-for-byte duplicate reopens history. An idempotent retry of the same upload
+    // can also return created=false, but still belongs to the original batch.
+    let duplicate = false;
+    const photoId = await (this.deps.xhrUpload ?? xhrUpload)('/s/materials/uploads', data, { 'x-draft-namespace': namespace, 'x-upload-id': entry.key }, onProgress, (_status, body) => {
+      const value = body as { ok?: boolean; assetId?: string; duplicate?: boolean; job?: { id?: string; kind?: string } } | null;
+      duplicate = value?.duplicate === true;
       return value && value.ok === true && typeof value.assetId === 'string' && value.assetId && value.job?.kind === 'extract' ? value.assetId : null;
     });
+    return { photoId, duplicate };
   }
 }
 

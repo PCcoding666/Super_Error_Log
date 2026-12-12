@@ -85,6 +85,8 @@ describe('pick migration across id changes (#288)', () => {
   it.each([
     [['mfr_stem:3'], ['q-split-a:1', 'q-split-b:1']],
     [['q:1'], ['q:2', 'r:1']],
+    [['q:1'], ['q:1', 'r:1']],
+    [['q:1', 'r:1'], ['q:1']],
     [['q:1', 'r:1'], ['q:2']],
   ])('drops picks on a split or merge and prevents the next auto-check', (from, to) => {
     const result = transition(from, to);
@@ -93,6 +95,12 @@ describe('pick migration across id changes (#288)', () => {
     const after = preselectBatchPicks(result.picks, [{ id: 'photo', candidates: to.map(id => wrong(id, source)) }],
       new Set(['photo']), result.blocked, new Set(), 120);
     expect([...after.photo!]).toEqual([]);
+  });
+
+  it('retains an explicit re-pick when a split has not changed since the previous poll', () => {
+    const result = transition(['q:1', 'r:1'], ['r:1', 'q:1']);
+    expect([...result.picks.photo!]).toEqual(['q:1']);
+    expect(result.ambiguous).toEqual([]);
   });
 
   it('does not carry an old pick to a new source that reused the id prefix', () => {

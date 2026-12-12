@@ -69,6 +69,18 @@ describe('uploader active-batch preselect eligibility (#288)', () => {
     expect(uploader.preselectPhotoIds.size).toBe(0);
   });
 
+  it('keeps same-request retries eligible even when the server reports created=false', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'cap' }), { status: 200 })));
+    const uploader = new Uploader({
+      prepare: async () => new Blob(['jpeg']),
+      xhrUpload: async (_url, _body, _headers, _progress, accept) =>
+        accept(200, { ok: true, assetId: 'asset', created: false, job: { kind: 'extract' } })!,
+    });
+    uploader.setMode({ kind: 'materials', namespace: 'example' });
+    uploader.add([new File(['page'], 'page.jpg')]);
+    await vi.waitFor(() => expect([...uploader.preselectPhotoIds]).toEqual(['asset']));
+  });
+
   it('dedups a duplicate receipt for the same photo', async () => {
     const { uploader, flights } = harness();
     const a = await enqueue(uploader, flights);

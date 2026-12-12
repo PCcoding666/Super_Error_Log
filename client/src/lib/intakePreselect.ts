@@ -139,7 +139,13 @@ export function migratePhotoPicks(
     for (const id of selected) {
       const old = before.find(row => row.id === id);
       const key = old?.sourceKey;
-      if (byId.has(id) && byId.get(id)?.sourceKey === key) {
+      // The server can retain one complete id when a stem splits. An explicit re-pick
+      // within an unchanged group of siblings should survive subsequent polls.
+      const sameRows = !key || (oldUnique.has(key) && newUnique.has(key)) || (
+        before.filter(row => row.sourceKey === key).every(row => byId.get(row.id)?.sourceKey === key)
+        && photo.candidates.filter(row => row.sourceKey === key).every(row => before.some(old => old.id === row.id && old.sourceKey === key))
+      );
+      if (sameRows && byId.has(id) && byId.get(id)?.sourceKey === key) {
         if (!byId.get(id)?.submitted) revised.add(id);
         continue;
       }
