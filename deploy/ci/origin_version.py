@@ -44,10 +44,6 @@ RUN_RE = re.compile(r'[0-9]{1,16}-[0-9]{1,4}\Z')
 # 固定原因码：只输出这些词，不输出原始响应/错误文本。
 REASONS = frozenset({'pin', 'timeout', 'network', 'tls', 'leaf', 'san', 'http', 'size', 'version'})
 
-# 便于离线测试替换的连接类（默认即标准库 HTTPSConnection，不走代理）。
-_HTTPSConnection = http.client.HTTPSConnection
-
-
 class PinnedVersionError(Exception):
     """固定源站核对失败；reason 为固定原因码，绝不携带响应正文或原始异常消息。"""
 
@@ -145,7 +141,24 @@ def open_version(opener, target, timeout):
         _http_started.reset(token)
 
 
-class _Response(http.client.HTTPResponse):
+class _FramedVersion(http.client.HTTPResponse):
+    """A version identity must reach the end of the wire message."""
+    chunk_end_seen = False
+
+    def _read_and_discard_trailer(self):
+        # http.client accepts EOF after "0\r\n" in place of a final blank line.
+        # /s/version has no trailers. Require the terminating CRLF on both
+        # paths, even when a complete-looking JSON body has already arrived.
+        if self.fp.read(2) != b'\r\n':
+            raise IncompleteResponse()
+        self.chunk_end_seen = True
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    response_class = _FramedVersion
+
+
+class _Response(_FramedVersion):
     def begin(self):
         # urllib.open() includes waiting for headers. An interrupted 503 header
         # must not look like a timeout before the first byte. peek() consumes none.
@@ -239,6 +252,8 @@ def complete(response):
     # HTTPResponse.read(n) / read1(n) can return a valid JSON prefix even
     # though the Content-Length has not been satisfied.
     if getattr(response, 'length', None) not in (None, 0):
+        return False
+    if getattr(response, 'chunked', False) is True and not getattr(response, 'chunk_end_seen', False):
         return False
     # urllib handlers may wrap a response. Check its header interface,
     # independent of the concrete class or whether the body has been read.

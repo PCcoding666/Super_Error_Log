@@ -80,6 +80,36 @@ def domain_body(identity=IDENTITY):
     return legacy.version_body(identity['commit'], identity['run'])
 
 
+def chunked_responses():
+    body = domain_body()
+    header = b'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n'
+    chunk = b'%X\r\n' % len(body) + body
+    return [
+        ('valid', header + chunk + b'\r\n0\r\n\r\n', True),
+        ('mid-chunk', header + b'%X\r\n' % (len(body) + 1) + body, False),
+        ('no terminator', header + chunk + b'\r\n', False),
+        ('missing final blank', header + chunk + b'\r\n0\r\n', False),
+        ('half final blank', header + chunk + b'\r\n0\r\n\r', False),
+    ]
+
+
+def read_pinned_packet(packet):
+    # Replace only the TLS boundary. Use the real pinned HTTPResponse and
+    # socket reads, then let the production code decide if the body completed.
+    origin = legacy.preflight._ORIGIN
+    client, peer = socket.socketpair()
+    with client, peer:
+        peer.sendall(packet)
+        peer.shutdown(socket.SHUT_WR)
+
+        def connect(connection):
+            connection.sock = client
+
+        with patch.object(origin._HTTPSConnection, 'connect', connect), \
+                patch.object(origin, '_verify_peer'):
+            return origin.read_pinned_version()
+
+
 class Preflight(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -92,6 +122,25 @@ class Preflight(unittest.TestCase):
         return legacy.preflight.run_preflight(
             self.dist, REPO_NAME, 'pull_request', '319', '',
             runner if runner is not None else legacy.FakeRunner(), probe, pinned_reader=reader)
+
+    def test_chunked_origin_requires_a_complete_last_chunk_in_both_consumers(self):
+        for label, packet, valid in chunked_responses():
+            with self.subTest(label=label):
+                def reader():
+                    return read_pinned_packet(packet)
+
+                report = self.report(Probe(TimeoutError()), reader)
+                routes = {path: (None, 'probe_network') for path in release.good_routes()}
+                result = collect_evidence(routes, reader)
+                self.assertEqual(result['state'], 'unknown')
+                if valid:
+                    self.assertEqual(report['status'], 'unchanged')
+                    self.assertEqual(report['baseline']['commit'], COMMIT)
+                    self.assertEqual(result['origin']['status'], 'verified')
+                else:
+                    self.assertIsNone(report['baseline'])
+                    self.assertEqual(report['status'], 'unknown')
+                    self.assertNotEqual(result['origin']['status'], 'verified')
 
     def assert_unknown_without_pinned(self, *items):
         reader = Reader()
@@ -333,6 +382,19 @@ class PublicTransport(unittest.TestCase):
         response, error = self.fetch(raw)
         self.assertIsNone(error)
         self.assertEqual(release.ev.parse_version(response), IDENTITY)
+
+    def test_chunked_domain_cannot_accept_a_truncated_chunk_as_a_version(self):
+        for label, packet, valid in chunked_responses():
+            with self.subTest(label=label):
+                response, reason = self.fetch(packet)
+                if valid:
+                    self.assertIsNone(reason)
+                    self.assertEqual(release.ev.parse_version(response), IDENTITY)
+                else:
+                    self.assertIsNone(response)
+                    reader = Reader()
+                    collect_evidence({'/s/version': (response, reason)}, reader)
+                    self.assertEqual(reader.calls, 0)
 
     def test_response_wrappers_must_not_hide_ambiguous_framing(self):
         body = domain_body()
