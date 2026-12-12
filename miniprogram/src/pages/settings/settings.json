@@ -1,0 +1,7 @@
+{
+  "navigationBarTitleText": "设置",
+  "usingComponents": {
+    "problem-card": "../../components/problem-card/problem-card",
+    "privacy-popup": "../../components/privacy-popup/privacy-popup"
+  }
+}

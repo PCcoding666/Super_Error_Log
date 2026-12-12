@@ -1,0 +1,35 @@
+{
+  "description": "超级错题本微信小程序项目配置",
+  "packOptions": {
+    "ignore": [
+      { "type": "folder", "value": "node_modules" },
+      { "type": "folder", "value": "src" },
+      { "type": "glob", "value": "*.key" }
+    ]
+  },
+  "miniprogramRoot": "dist/",
+  "compileType": "miniprogram",
+  "setting": {
+    "urlCheck": true,
+    "es6": false,
+    "enhance": false,
+    "postcss": true,
+    "minified": true,
+    "newFeature": true,
+    "autoAudits": false,
+    "uglifyFileName": false,
+    "checkInvalidKey": true,
+    "uploadWithSourceMap": false,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    },
+    "packNpmManually": false,
+    "ignoreDevUnusedFiles": true
+  },
+  "appid": "wx0000000000000000",
+  "projectname": "super-error-log",
+  "libVersion": "3.5.0",
+  "condition": {}
+}

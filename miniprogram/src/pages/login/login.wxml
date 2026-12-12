@@ -1,0 +1,60 @@
+<view class="login-page">
+  <view class="login-hero">
+    <view class="login-title">超级错题本</view>
+    <view class="login-sub muted">拍下试卷与作业，错题自动整理到你的独立空间</view>
+  </view>
+
+  <view wx:if="{{phase === 'checking'}}" class="card-group login-card">
+    <view class="login-checking">正在通过微信登录…</view>
+  </view>
+
+  <view wx:elif="{{phase === 'bind' || phase === 'invite'}}" class="card-group login-card">
+    <view class="login-card-title">
+      {{phase === 'bind' ? '首次使用，请绑定邀请码' : '使用邀请码登录'}}
+    </view>
+    <view class="login-card-desc muted small">
+      {{phase === 'bind'
+        ? '绑定后，以后打开小程序即可微信一键进入，且与网页端错题本实时同步。'
+        : '输入老师发给你的 12 位邀请码（不绑定当前微信号）。'}}
+    </view>
+
+    <view class="code-input-wrap">
+      <input
+        class="code-input"
+        value="{{code}}"
+        placeholder="例如 ABCD-EFGH-JK12"
+        maxlength="20"
+        bindinput="onCodeInput"
+      />
+      <view class="scan-btn" bindtap="onScanCode">扫码</view>
+    </view>
+
+    <view wx:if="{{error}}" class="login-err tone-red small">{{error}}</view>
+
+    <button
+      class="primary-btn login-submit"
+      disabled="{{submitting}}"
+      bindtap="onSubmit"
+    >{{submitting ? '正在验证…' : (phase === 'bind' ? '绑定并进入' : '进入我的错题本')}}</button>
+
+    <view class="login-switch">
+      <text wx:if="{{phase === 'bind'}}" class="switch-link" bindtap="onSwitchToInvite">仅用邀请码登录（不绑定微信）</text>
+      <text wx:elif="{{wechatAvailable}}" class="switch-link" bindtap="onRetryWechat">改用微信一键登录</text>
+    </view>
+  </view>
+
+  <view wx:else class="card-group login-card">
+    <view class="login-card-title">登录暂时遇到点问题</view>
+    <view wx:if="{{error}}" class="login-err tone-red small">{{error}}</view>
+    <button class="primary-btn login-submit" bindtap="onRetryWechat">重试微信登录</button>
+    <view class="login-switch">
+      <text class="switch-link" bindtap="onSwitchToInvite">改用邀请码登录</text>
+    </view>
+  </view>
+
+  <view class="login-footnote muted small">
+    已有网页端账号？输入同一张邀请码即可共用全部历史错题、解答与备注。
+  </view>
+
+  <privacy-popup />
+</view>

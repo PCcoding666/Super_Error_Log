@@ -1,0 +1,19 @@
+<view class="stage-gate">
+  <view class="stage-title">你在读哪个学段？</view>
+  <view class="stage-sub muted">新收录的题默认用这个学段，以后可以在设置里改。</view>
+  <view class="stage-btns">
+    <button
+      class="primary-btn stage-btn"
+      disabled="{{busy}}"
+      data-grade="初中"
+      bindtap="onChoose"
+    >初中</button>
+    <button
+      class="ghost-btn stage-btn"
+      disabled="{{busy}}"
+      data-grade="高中"
+      bindtap="onChoose"
+    >高中</button>
+  </view>
+  <view wx:if="{{error}}" class="stage-err tone-red">{{error}}</view>
+</view>

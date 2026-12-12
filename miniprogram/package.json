@@ -1,0 +1,17 @@
+{
+  "name": "super-error-log-miniprogram",
+  "version": "1.0.0",
+  "private": true,
+  "description": "超级错题本微信小程序（原生 TypeScript）",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "node ../scripts/mp-build.mjs",
+    "upload": "node ../scripts/mp-upload.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "miniprogram-api-typings": "^4.0.0",
+    "miniprogram-ci": "^2.1.25",
+    "typescript": "^5.9.2"
+  }
+}

@@ -1,0 +1,326 @@
+<stage-gate wx:if="{{stageRequired}}" bindchosen="onStageChosen" />
+
+<view wx:else class="item-page">
+  <problem-card
+    wx:if="{{errorMsg}}"
+    message="{{errorMsg}}"
+    requestId="{{errorRid}}"
+    bindretry="onReload"
+  />
+
+  <view wx:if="{{loading && !data && !errorMsg}}" class="sk-item">
+    <view class="sk-title"></view>
+    <view class="sk-block"></view>
+    <view class="sk-block"></view>
+  </view>
+
+  <block wx:if="{{data}}">
+    <view class="item-header">
+      <view class="item-header-text">
+        <view class="item-title">{{data.item.chapter}}</view>
+        <view class="item-sub muted">{{subtitle}}</view>
+      </view>
+      <view class="item-more-btn" bindtap="onOpenMore">⋯</view>
+    </view>
+
+    <!-- 题目原图 -->
+    <view wx:if="{{data.images.length}}" class="item-photos">
+      <block wx:for="{{data.images}}" wx:key="url">
+        <image
+          wx:if="{{mediaMap[item.url]}}"
+          src="{{mediaMap[item.url]}}"
+          mode="widthFix"
+          class="item-photo"
+          data-full="{{item.fullUrl}}"
+          bindtap="onPreviewImage"
+        />
+        <view wx:else class="item-photo item-photo-ph muted small">加载照片中…</view>
+      </block>
+      <view wx:if="{{hasOriginPhoto}}" class="small muted item-photo-note">这是你拍的整张照片，点开可以放大。</view>
+    </view>
+
+    <!-- 题干 -->
+    <view class="card-group item-stem-card">
+      <stem-text text="{{data.questionText || '还没有可读的识别文字，请打开上方原图查看。'}}" />
+      <view wx:if="{{data.editable}}" class="stem-edit-row">
+        <text class="stem-edit-btn" bindtap="onEditStem">识别错了？改</text>
+      </view>
+    </view>
+    <view wx:if="{{data.badge === 'low'}}" class="item-warn tone-orange small">
+      字可能认错了，以照片为准。
+    </view>
+
+    <!-- 你写的 & 批改痕迹 -->
+    <view class="card-group item-sec-mt">
+      <view class="row-item" hover-class="{{data.work.length ? 'row-hover' : ''}}" bindtap="onOpenWork">
+        <text>你写的</text>
+        <text class="muted">{{data.work.length ? (data.work.length + ' 段 ›') : '没识别到'}}</text>
+      </view>
+      <view class="row-item" hover-class="{{data.marking.length ? 'row-hover' : ''}}" bindtap="onOpenMarking">
+        <text>批改痕迹</text>
+        <text class="muted">{{data.marking.length ? (data.marking.length + ' 段 ›') : '没识别到'}}</text>
+      </view>
+    </view>
+
+    <!-- 章节与知识点 -->
+    <view class="group-label">章节与知识点</view>
+    <view class="card-group">
+      <view class="row-item cat-row" hover-class="row-hover" bindtap="onOpenCategory">
+        <view class="cat-body">
+          <view class="cat-name">{{data.category.chapter}}</view>
+          <view class="cat-tags">
+            <text wx:for="{{data.item.knowledgeTags}}" wx:key="*this" class="badge-pill">{{item}}</text>
+            <text wx:if="{{!data.item.knowledgeTags.length}}" class="small muted">还没有知识点</text>
+          </view>
+        </view>
+        <text class="muted">›</text>
+      </view>
+    </view>
+
+    <!-- 正确答案 -->
+    <view class="group-label">正确答案</view>
+    <view class="card-group">
+      <view class="row-item" hover-class="row-hover" bindtap="onOpenSolution">
+        <view class="ans-row-body">
+          <view class="ans-row-title">查看答案和解题过程</view>
+          <view class="small muted">{{answerNote}}</view>
+          <view wx:if="{{devMode && insight && insight.trace}}" class="trace-line small muted">
+            解答追踪：{{insight.trace.traceId}} ({{insight.trace.outcome}})
+          </view>
+        </view>
+        <button
+          wx:if="{{insight && insight.state === 'failed' && insight.retryable}}"
+          class="ghost-btn inline-retry"
+          catchtap="onRetryInsight"
+        >重试</button>
+        <text wx:else class="muted">›</text>
+      </view>
+
+      <view class="row-item" hover-class="row-hover" bindtap="onAddAnswerPhoto">
+        <text class="ans-photo-add">{{uploadingAnswer ? '正在上传…' : '📷 拍照录入答案'}}</text>
+        <text wx:if="{{data.answerPhotos.length}}" class="small muted">已录 {{data.answerPhotos.length}} 张</text>
+      </view>
+    </view>
+
+    <!-- 讲解视频 -->
+    <view class="group-label">讲解视频</view>
+    <view class="card-group">
+      <view class="row-item xp-box">
+        <view wx:if="{{!explainer}}" class="small muted">稍后就好</view>
+        <view wx:elif="{{explainer.state === 'unavailable'}}" class="small muted">{{explainer.message}}</view>
+        <view wx:elif="{{explainer.state === 'none'}}" class="xp-action-col">
+          <button class="primary-btn xp-gen-btn" bindtap="onGenerateExplainer">生成讲解视频</button>
+          <view class="small muted">今天还能生成 {{explainer.remainingToday}} 条</view>
+        </view>
+        <view wx:elif="{{explainer.state === 'queued' || explainer.state === 'generating'}}" class="small muted">
+          {{explainer.stage === 'voice' ? '正在配音…' : '正在写讲解稿…'}}
+        </view>
+        <view wx:elif="{{explainer.state === 'ready'}}" class="xp-action-col">
+          <button class="primary-btn xp-gen-btn" bindtap="onPlayExplainer">▶ 播放讲解视频</button>
+          <view wx:for="{{explainer.warnings}}" wx:key="*this" class="small tone-orange">{{item}}</view>
+          <view class="small muted">AI 讲解，仅供参考</view>
+        </view>
+        <view wx:elif="{{explainer.state === 'failed'}}" class="xp-action-col">
+          <view class="small tone-red">{{explainer.message}}</view>
+          <button wx:if="{{explainer.retryable}}" class="ghost-btn xp-retry-btn" bindtap="onRetryExplainer">重试</button>
+        </view>
+        <view wx:elif="{{explainer.state === 'limit'}}" class="small muted">{{explainer.message}}</view>
+
+        <view wx:if="{{devMode && explainer && explainer.trace}}" class="trace-line small muted">
+          讲解追踪：{{explainer.trace.traceId}} ({{explainer.trace.outcome}})
+        </view>
+      </view>
+    </view>
+
+    <!-- 错因（我的备注） -->
+    <view class="group-label">错因（我的备注）</view>
+    <view class="card-group remark-card">
+      <textarea
+        class="remark-area"
+        value="{{remark}}"
+        maxlength="1000"
+        auto-height
+        placeholder="错在哪？下次注意什么？"
+        bindinput="onRemarkInput"
+        bindblur="onRemarkBlur"
+      />
+    </view>
+    <view class="remark-actions">
+      <button
+        class="{{recording ? 'danger-btn' : 'ghost-btn'}} voice-btn"
+        disabled="{{transcribing}}"
+        bindtap="onToggleVoice"
+      >{{transcribing ? '正在转写…' : (recording ? '停止录音' : '🎙️ 语音输入')}}</button>
+      <text class="small muted">{{remarkStatusText}}</text>
+    </view>
+
+    <button wx:if="{{data.canDiscard}}" class="danger-btn item-discard-btn" bindtap="onConfirmDiscard">
+      不是错题，移除
+    </button>
+
+    <view wx:if="{{devMode && data.trace}}" class="trace-footer small muted">
+      最近记录：{{data.trace.traceId}} · {{data.trace.outcome}}
+    </view>
+  </block>
+
+  <view class="bottom-space"></view>
+
+  <!-- 笔迹弹窗 -->
+  <view wx:if="{{traceKind}}" class="sheet-mask">
+    <view class="sheet-panel">
+      <view class="sheet-head">
+        <text class="sheet-title">{{traceKind === 'work' ? '你写的' : '批改痕迹'}}</text>
+        <text class="sheet-close" bindtap="onCloseTrace">关闭</text>
+      </view>
+      <scroll-view scroll-y class="sheet-body">
+        <view wx:for="{{traceEntries}}" wx:key="id" class="trace-entry">
+          <view wx:if="{{item.label}}" class="badge-pill trace-label">{{item.label}}</view>
+          <view class="trace-row">
+            <text class="trace-text" user-select>{{item.text}}</text>
+            <text
+              wx:if="{{data && data.editable}}"
+              class="trace-edit-link"
+              data-id="{{item.id}}"
+              data-label="{{item.label || ''}}"
+              data-text="{{item.text}}"
+              bindtap="onEditTrace"
+            >改</text>
+          </view>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+
+  <!-- 正确答案与过程弹窗 -->
+  <view wx:if="{{solutionOpen}}" class="sheet-mask">
+    <view class="sheet-panel sheet-tall">
+      <view class="sheet-head">
+        <text class="sheet-title">正确答案与解答</text>
+        <text class="sheet-close" bindtap="onCloseSolution">关闭</text>
+      </view>
+      <scroll-view scroll-y class="sheet-body">
+        <!-- 资料参考答案 -->
+        <view wx:if="{{data && data.sourceAnswers.length}}" class="sol-sec">
+          <view class="sol-sec-title">照片里的参考答案</view>
+          <view wx:for="{{data.sourceAnswers}}" wx:key="id" class="sol-box">
+            <text user-select>{{item.text}}</text>
+            <text
+              wx:if="{{data.editable}}"
+              class="sol-edit-link"
+              data-id="{{item.id}}"
+              data-text="{{item.text}}"
+              bindtap="onEditSourceAnswer"
+            >改</text>
+          </view>
+        </view>
+
+        <!-- 学生拍照录入的答案 -->
+        <view wx:if="{{data && data.answerPhotos.length}}" class="sol-sec">
+          <view class="sol-sec-title">你拍的答案</view>
+          <view wx:for="{{data.answerPhotos}}" wx:key="id" class="ap-card">
+            <image
+              wx:if="{{mediaMap[item.imageUrl]}}"
+              src="{{mediaMap[item.imageUrl]}}"
+              mode="aspectFill"
+              class="ap-thumb"
+              data-full="{{item.imageUrl}}"
+              bindtap="onPreviewImage"
+            />
+            <view class="ap-body">
+              <view class="small muted">
+                {{item.status === 'reading' ? '正在识别…' : item.status === 'not_found' ? '照片里没找到这道题的答案' : item.status === 'failed' ? '没识别出来' : '已识别'}}
+              </view>
+              <view wx:if="{{item.text}}" class="ap-text">{{item.text}}</view>
+              <view class="ap-actions">
+                <text class="ap-btn" data-id="{{item.id}}" data-text="{{item.text || ''}}" bindtap="onEditAnswerPhoto">改字</text>
+                <text class="ap-btn" data-id="{{item.id}}" bindtap="onRetryAnswerPhoto">重识</text>
+                <text class="ap-btn tone-red" data-id="{{item.id}}" bindtap="onDeleteAnswerPhoto">删</text>
+              </view>
+            </view>
+          </view>
+        </view>
+
+        <!-- AI 解答 -->
+        <view class="sol-sec">
+          <view class="sol-sec-title">AI 参考解答</view>
+          <block wx:if="{{insight && insight.state === 'ready'}}">
+            <view wx:for="{{insight.warnings}}" wx:key="*this" class="sol-warn small tone-orange">{{item}}</view>
+            <view class="sol-answer">
+              <view class="small muted">最终答案</view>
+              <rich-math text="{{insight.answer}}" />
+            </view>
+            <solid-figure wx:if="{{insight.figureUrl}}" itemId="{{itemId}}" />
+            <view class="sol-process">
+              <view class="small muted sol-proc-label">解题过程</view>
+              <rich-math text="{{insight.solution}}" />
+            </view>
+            <view class="small muted sol-disclaimer">AI 解答，仅供参考</view>
+          </block>
+          <view wx:elif="{{insight && insight.state === 'failed'}}" class="sol-box">
+            <view class="tone-red">{{insight.message}}</view>
+            <button wx:if="{{insight.retryable}}" class="ghost-btn sol-retry" bindtap="onRetryInsight">重试</button>
+          </view>
+          <view wx:elif="{{insight && insight.state === 'unavailable'}}" class="sol-box muted">
+            {{insight.message}}
+          </view>
+          <view wx:else class="sol-box muted">AI 正在后台排队解答，稍后就好…</view>
+        </view>
+      </scroll-view>
+    </view>
+  </view>
+
+  <!-- 分类修改弹窗 -->
+  <view wx:if="{{catOpen}}" class="sheet-mask">
+    <view class="sheet-panel">
+      <view class="sheet-head">
+        <text class="sheet-cancel" bindtap="onCloseCategory">取消</text>
+        <text class="sheet-title">修改分类</text>
+        <text class="sheet-save" bindtap="onSaveCategory">保存</text>
+      </view>
+      <view class="cat-modal-body">
+        <picker range="{{data.category.stages}}" value="{{catStageIdx}}" bindchange="onCatStageChange">
+          <view class="row-item cat-pick-row">
+            <text>学段</text>
+            <text class="muted">{{catValues.grade}} ›</text>
+          </view>
+        </picker>
+        <picker range="{{data.category.subjects}}" value="{{catSubjectIdx}}" bindchange="onCatSubjectChange">
+          <view class="row-item cat-pick-row">
+            <text>学科</text>
+            <text class="muted">{{catValues.subject}} ›</text>
+          </view>
+        </picker>
+        <picker wx:if="{{catChapters.length}}" range="{{catChapters}}" value="{{catChapterIdx}}" bindchange="onCatChapterChange">
+          <view class="row-item cat-pick-row">
+            <text>章节</text>
+            <text class="muted">{{catValues.chapter || '请选择'}} ›</text>
+          </view>
+        </picker>
+        <view class="cat-input-row">
+          <text class="small muted">或手动输入章节名称</text>
+          <input class="cat-input" value="{{catValues.chapter}}" placeholder="章节名称" bindinput="onCatChapterInput" />
+        </view>
+      </view>
+    </view>
+  </view>
+
+  <text-edit-modal
+    visible="{{editOpen}}"
+    title="{{editTitle}}"
+    value="{{editValue}}"
+    hint="{{editHint}}"
+    maxLength="{{editMaxLen}}"
+    saving="{{editSaving}}"
+    error="{{editError}}"
+    bindclose="onCloseEdit"
+    bindsave="onSaveEdit"
+  />
+
+  <explainer-player
+    visible="{{playerOpen}}"
+    state="{{readyExplainer}}"
+    bindclose="onClosePlayer"
+  />
+
+  <privacy-popup />
+</view>

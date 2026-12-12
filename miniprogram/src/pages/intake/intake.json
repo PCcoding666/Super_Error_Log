@@ -1,0 +1,11 @@
+{
+  "navigationBarTitleText": "录入错题",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "stage-gate": "../../components/stage-gate/stage-gate",
+    "problem-card": "../../components/problem-card/problem-card",
+    "capture-dock": "../../components/capture-dock/capture-dock",
+    "candidate-detail": "../../components/candidate-detail/candidate-detail",
+    "privacy-popup": "../../components/privacy-popup/privacy-popup"
+  }
+}

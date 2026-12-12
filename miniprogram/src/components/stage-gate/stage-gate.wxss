@@ -1,0 +1,30 @@
+.stage-gate {
+  padding: 120rpx 48rpx 64rpx;
+}
+
+.stage-title {
+  font-size: 52rpx;
+  font-weight: 700;
+  margin-bottom: 16rpx;
+}
+
+.stage-sub {
+  font-size: 28rpx;
+  line-height: 1.6;
+  margin-bottom: 56rpx;
+}
+
+.stage-btns {
+  display: flex;
+  flex-direction: column;
+  gap: 24rpx;
+}
+
+.stage-btn {
+  width: 100%;
+}
+
+.stage-err {
+  margin-top: 24rpx;
+  font-size: 28rpx;
+}

@@ -1,0 +1,80 @@
+<view class="settings-page">
+  <view class="settings-title">设置</view>
+
+  <problem-card
+    wx:if="{{errorMsg}}"
+    message="{{errorMsg}}"
+    requestId="{{errorRid}}"
+    bindretry="onReload"
+  />
+
+  <block wx:if="{{settings}}">
+    <view class="group-label">学习</view>
+    <view class="card-group">
+      <picker range="{{settings.stages}}" value="{{stageIdx}}" bindchange="onStageChange">
+        <view class="row-item" hover-class="row-hover">
+          <text>学段</text>
+          <text class="muted">{{settings.grade}} ›</text>
+        </view>
+      </picker>
+    </view>
+
+    <view class="group-label">应用</view>
+    <view class="card-group">
+      <view class="row-item" hover-class="row-hover" bindtap="onOpenPrivacy">
+        <text>隐私保护指引</text>
+        <text class="muted">›</text>
+      </view>
+      <view wx:if="{{showDevSwitch}}" class="row-item">
+        <view>
+          <view>开发者模式</view>
+          <view class="small muted">显示调试追踪编号与规则码</view>
+        </view>
+        <switch checked="{{devMode}}" color="#0066d6" bindchange="onToggleDevMode" />
+      </view>
+    </view>
+
+    <view class="group-label">账号</view>
+    <view class="card-group">
+      <view wx:if="{{account && account.accountRoleLabel}}" class="row-item">
+        <text>身份</text>
+        <text class="muted">{{account.accountRoleLabel}}</text>
+      </view>
+
+      <view wx:if="{{account && account.inviteCode}}" class="row-item" hover-class="row-hover" bindtap="onCopyInviteCode">
+        <view>
+          <view>我的邀请码</view>
+          <view class="small muted">{{account.inviteCode}}（点击复制）</view>
+        </view>
+        <text wx:if="{{expiresSoon}}" class="small tone-orange">快到期</text>
+        <text wx:else class="muted">复制</text>
+      </view>
+      <view wx:elif="{{account}}" class="row-item">
+        <view>
+          <view>邀请码</view>
+          <view class="small muted">当前通过微信一键登录，如需换码请在网页端设置中生成</view>
+        </view>
+      </view>
+
+      <view wx:if="{{account}}" class="row-item" hover-class="row-hover" bindtap="onToggleWechatBind">
+        <view>
+          <view>微信一键登录</view>
+          <view class="small muted">{{account.wechatBound ? '已绑定当前微信' : '未绑定微信'}}</view>
+        </view>
+        <text class="{{account.wechatBound ? 'tone-red' : 'bind-action'}}">
+          {{wechatBusy ? '处理中…' : (account.wechatBound ? '解绑' : '立即绑定')}}
+        </text>
+      </view>
+
+      <view class="row-item" hover-class="row-hover" bindtap="onLogout">
+        <text class="tone-red">退出登录</text>
+      </view>
+    </view>
+
+    <view class="version-label muted small" bindtap="onVersionTap">
+      超级错题本 {{settings.version}}
+    </view>
+  </block>
+
+  <privacy-popup />
+</view>

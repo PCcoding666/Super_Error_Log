@@ -10,7 +10,9 @@ import { displaySize } from './images.js';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import express, { Router, type Request, type Response } from 'express';
+import sharp from 'sharp';
 import { getDb } from '../db/connection.js';
+import { extractSafeInlineSvg } from './safeSvg.js';
 import { audit } from '../services/eventLog.js';
 import { errorSummary, logEvent, requestIdOf, uaFamily } from '../observability/log.js';
 import { latestTraceForEntity, runWithRequestRid } from '../observability/aiTrace.js';
@@ -323,6 +325,53 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       response.setHeader('content-security-policy', FIGURE_CSP);
       response.setHeader('x-frame-options', 'SAMEORIGIN');
       response.type('html').send(figureDocument((state as Extract<InsightState, { state: 'ready' }>).insight.figure!));
+    } catch (error) { next(error); }
+  });
+  r.get('/items/:id/figure-data', handler((request) => {
+    const card = learningItem(String(request.params.id));
+    const state = insightState(card.id);
+    if (state.state !== 'ready') return fail(404, 'not_found', '这道题没有交互图。');
+    const figure = state.insight.figure;
+    if (!figure) return fail(404, 'not_found', '这道题没有交互图。');
+    if (figure.kind === 'solid') {
+      return {
+        kind: 'solid' as const,
+        points: figure.points,
+        edges: figure.edges,
+        highlights: figure.highlights,
+        faces: figure.faces,
+        caption: figure.caption,
+      };
+    }
+    const safeSvg = extractSafeInlineSvg(figure.html);
+    const hash = crypto.createHash('sha256').update(JSON.stringify(figure)).digest('hex').slice(0, 12);
+    return {
+      kind: 'html' as const,
+      svgPngUrl: safeSvg ? `/s/api/items/${card.id}/figure-svg.png?v=${hash}` : null,
+      webPath: `/s/q/${card.id}`,
+    };
+  }));
+  r.get('/items/:id/figure-svg.png', async (request, response, next) => {
+    try {
+      const card = learningItem(String(request.params.id));
+      const state = insightState(card.id);
+      if (state.state !== 'ready') return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
+      const figure = state.insight.figure;
+      if (!figure || figure.kind !== 'html') return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
+      const safeSvg = extractSafeInlineSvg(figure.html);
+      if (!safeSvg) fail(404, 'not_found', '这道题的交互图需要在浏览器中查看。');
+      let png: Buffer;
+      try {
+        png = await sharp(Buffer.from(safeSvg!, 'utf8'), { density: 144, limitInputPixels: 4_000_000 })
+          .resize({ width: 1200, height: 1200, fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer();
+      } catch {
+        fail(404, 'not_found', '这道题的交互图需要在浏览器中查看。');
+        return;
+      }
+      response.setHeader('cache-control', 'private, max-age=86400');
+      response.type('image/png').send(png);
     } catch (error) { next(error); }
   });
   // 讲解短视频：脚本 JSON 和每句配音在后台排队生成（explainerService），只在 AI 解答就绪后生成；浏览器里播放，服务器不产视频文件。

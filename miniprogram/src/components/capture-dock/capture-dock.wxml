@@ -1,0 +1,45 @@
+<view wx:if="{{pages.length > 0}}" class="tray-card">
+  <view class="tray-head">
+    <view class="tray-title">多页录入托盘（{{pages.length}}/8）</view>
+    <text class="tray-discard" bindtap="onDiscardTray">清空</text>
+  </view>
+  <scroll-view scroll-x class="tray-scroll">
+    <view class="tray-list">
+      <view wx:for="{{pages}}" wx:key="id" class="tray-page">
+        <image src="{{item.filePath}}" mode="aspectFill" class="tray-thumb" />
+        <view class="tray-remove" data-id="{{item.id}}" bindtap="onRemovePage">×</view>
+        <view class="tray-kinds">
+          <text
+            class="tray-kind {{item.kind === 'paper' ? 'on' : ''}}"
+            data-id="{{item.id}}"
+            data-kind="paper"
+            bindtap="onToggleKind"
+          >试卷</text>
+          <text
+            class="tray-kind {{item.kind === 'answer_sheet' ? 'on' : ''}}"
+            data-id="{{item.id}}"
+            data-kind="answer_sheet"
+            bindtap="onToggleKind"
+          >答题卡</text>
+        </view>
+      </view>
+    </view>
+  </scroll-view>
+  <view class="tray-actions">
+    <button class="ghost-btn tray-add-btn" bindtap="onAppendFromAlbum">继续加页</button>
+    <button class="primary-btn tray-submit-btn" bindtap="onSubmitTray">提交这组 ({{pages.length}} 页)</button>
+  </view>
+</view>
+
+<view wx:if="{{inlineButton && pages.length === 0}}" class="inline-wrap">
+  <button class="primary-btn inline-add" bindtap="onOpenQuickPick">拍照 / 选图新增</button>
+</view>
+
+<view wx:if="{{showFab}}" class="dock-fabs">
+  <view class="fab-btn fab-camera" bindtap="onTapSource" data-source="camera" aria-label="拍照">
+    <text class="fab-icon">📷</text>
+  </view>
+  <view class="fab-btn fab-album" bindtap="onTapSource" data-source="album" aria-label="从相册选择">
+    <text class="fab-icon">🖼️</text>
+  </view>
+</view>

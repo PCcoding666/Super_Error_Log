@@ -35,10 +35,11 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
 import express, { Router, type Request, type Response } from 'express';
-import { isAccountRole } from './accountRole.js';
+import { ACCOUNT_ROLE_LABELS, isAccountRole } from './accountRole.js';
+import { BindTicketStore, createWechatExchangerFromEnv, WechatAuthError, type WechatCodeExchanger } from './wechatAuth.js';
 import { displayImageCacheAllowed } from './displayImageCache.js';
 import { INVITATION_WARN_MS, RegistryError, StudentRegistry, resolveStudentHostDir } from './registry.js';
-import { AttemptGuard, codeKey, LOGIN_LIMITS, RECOVERY_LIMITS, REGISTRATION_LIMITS, registrationKey } from './attemptGuard.js';
+import { AttemptGuard, codeKey, LOGIN_LIMITS, RECOVERY_LIMITS, REGISTRATION_LIMITS, registrationKey, SlidingWindowCounter } from './attemptGuard.js';
 import { isInAppBrowserAgent } from '../web/inAppBrowser.js';
 import { StudentWorkerPool, WorkerStartError } from './workers.js';
 import { defaultReleaseManifestPath, readReleaseVersion } from './releaseManifest.js';
@@ -72,7 +73,8 @@ const NATIVE_UPSTREAM = /^\/(?:v1\/(?:health|recognitions)(?:\/|$)|v2(?:\/|$))/;
  * 账号、登录、找回、配对、语音等网页路径一概不在其中。
  */
 export const NATIVE_WEB_PREFIX = '/web';
-const NATIVE_WEB_UPSTREAM = /^\/(?:api(?:\/|$)|img\/|capture\/?$|materials\/(?:captures\/?|uploads\/?|assets\/[^/]+\/image|fragments\/[^/]+\/crop)$)/;
+const NATIVE_WEB_UPSTREAM = /^\/(?:api(?:\/|$)|img\/|capture\/?$|materials\/(?:captures(?:\/[^/]+\/(?:complete|abandon))?\/?$|uploads\/?$|assets\/[^/]+\/image|fragments\/[^/]+\/crop)$)/;
+const NATIVE_WEB_POST_ONLY = /^\/voice\/?$/;
 /** 网关为原生 App 转发时保留的请求头（白名单之外一律丢弃；cookie 与 authorization 由网关重建）。 */
 const NATIVE_FORWARD_HEADERS = ['idempotency-key', 'x-photo-name'] as const;
 
@@ -160,16 +162,39 @@ function safeRelativeUrl(rawUrl: string): string | null {
  * 原生 App 路径 → worker 路径：/native/v1/health → /v1/health。不在白名单内（含 /v1/pairing、/s 网页）返回 null。
  * 先过 safeRelativeUrl 的编码/穿越检查，再按 worker 侧的真实前缀放行。
  */
-function nativeUpstreamUrl(rawUrl: string): { url: string; web: boolean } | null {
+function nativeUpstreamUrl(rawUrl: string, method = 'GET'): { url: string; web: boolean } | null {
   const safe = safeRelativeUrl(rawUrl);
   if (safe === null || !safe.startsWith(`${NATIVE_API_PREFIX}/`)) return null;
   const upstream = safe.slice(NATIVE_API_PREFIX.length);
   const pathname = upstream.split('?')[0]!;
   if (upstream.startsWith(`${NATIVE_WEB_PREFIX}/`)) {
     const rest = upstream.slice(NATIVE_WEB_PREFIX.length);
-    return NATIVE_WEB_UPSTREAM.test(rest.split('?')[0]!) ? { url: rest, web: true } : null;
+    const restPath = rest.split('?')[0]!;
+    if (NATIVE_WEB_POST_ONLY.test(restPath)) {
+      return method.toUpperCase() === 'POST' ? { url: rest, web: true } : null;
+    }
+    return NATIVE_WEB_UPSTREAM.test(restPath) ? { url: rest, web: true } : null;
   }
   return NATIVE_UPSTREAM.test(pathname) ? { url: upstream, web: false } : null;
+}
+
+function rewriteNativeWebLocation(locationValue: string): string | null {
+  const prefix = `/s${NATIVE_API_PREFIX}${NATIVE_WEB_PREFIX}`;
+  if (locationValue === '/s' || locationValue.startsWith('/s?') || locationValue.startsWith('/s/')) {
+    const suffix = locationValue.slice(2);
+    return `${prefix}${suffix.startsWith('/') || suffix === '' ? suffix : `/${suffix}`}`;
+  }
+  try {
+    const parsed = new URL(locationValue);
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      && (parsed.pathname === '/s' || parsed.pathname.startsWith('/s/'))) {
+      const rest = parsed.pathname.slice(2) || '/';
+      return `${parsed.origin}${prefix}${rest}${parsed.search}${parsed.hash}`;
+    }
+  } catch {
+    /* not an absolute URL */
+  }
+  return null;
 }
 
 function isNativePath(pathname: string): boolean {
@@ -217,6 +242,8 @@ export interface StudentHostGatewayOptions {
    * never to the working directory. Read once at startup; missing/invalid means nulls.
    */
   releaseManifestPath?: string;
+  /** 可选注入：微信小程序 jscode2session 交换器；传入 null 模拟未配置微信登录。 */
+  wechatExchanger?: WechatCodeExchanger | null;
 }
 
 /**
@@ -275,6 +302,12 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
   const slowDown = (): Promise<void> => failureDelayMs > 0 ? new Promise(resolve => setTimeout(resolve, failureDelayMs)) : Promise.resolve();
   // Public release identity (issue #195): read once at startup, before any request can arrive.
   const releaseVersion = readReleaseVersion(options.releaseManifestPath ?? defaultReleaseManifestPath());
+  const wechatExchanger = options.wechatExchanger === undefined ? createWechatExchangerFromEnv() : options.wechatExchanger;
+  const clockNow = options.throttleNow ?? (() => Date.now());
+  const bindTickets = new BindTicketStore(clockNow);
+  const wechatCallPerIp = new SlidingWindowCounter(clockNow, 30, 60_000);
+  const wechatFailPerIp = new SlidingWindowCounter(clockNow, 10, 600_000);
+  let wechatGuardCalls = 0;
   let built: Router | null = null;
   /** Students turned away by the worker cap and still retrying (counts only, memory only). */
   const capacityWaitlist = new CapacityWaitlist();
@@ -493,6 +526,72 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
 
     // ---------- 原生 App：兑换邀请码（JSON；无 cookie）。限速与网页登录共用同一张按码计数表 ----------
     const nativeJson = express.json({ limit: '4kb', strict: true });
+    const rateLimitedNative = (response: Response, blocked: { seconds: number }): void => {
+      response.setHeader('retry-after', String(blocked.seconds));
+      response.status(429).json({ error: { code: 'rate_limited', message: `试的次数太多了，请 ${blocked.seconds} 秒后再试。` } });
+    };
+    const ensureNativeServiceId = async (response: Response, studentId: string, sessionToken: string): Promise<string | null> => {
+      // 学生空间的 serviceId 来自它自己的 worker（每个学生目录一份、重启不变）：App 之后每次 health 都核对它。
+      // 与 proxyToWorker 一样先 retain：容量腾挪与空闲退出都按 inflight 计数排除正在服务的 worker，
+      // 否则别的学生并发启动可能把正在做登录检查的这个 worker 当空闲进程停掉。
+      pool.retain(studentId);
+      try {
+        const endpoint = await pool.ensure(studentId);
+        const health = await fetch(`http://127.0.0.1:${endpoint.port}/v1/health`, {
+          headers: { authorization: `Bearer ${endpoint.token}`, accept: 'application/json' }, signal: AbortSignal.timeout(10_000),
+        });
+        const snapshot = await health.json() as { serviceId?: unknown };
+        if (!health.ok || typeof snapshot.serviceId !== 'string') throw new Error('worker health 没有 serviceId');
+        pool.release(studentId);
+        return snapshot.serviceId;
+      } catch (error) {
+        pool.release(studentId);
+        // 空间没起来就不发令牌：已建的会话立即撤销，App 下次重试会重新兑换（新码可重复登录）。
+        registry.revokeSession(sessionToken);
+        const capacity = error instanceof WorkerStartError && error.reason === 'capacity';
+        refuse(response, capacity ? 'capacity' : 'worker_start');
+        logEvent('sel_proxy_error', capacity ? 'warn' : 'error', { rid: rid(response), student: studentId.slice(0, 8), reason: capacity ? 'capacity' : 'worker_start', native: true, ...errorSummary(error) });
+        response.setHeader('retry-after', String(capacity ? CAPACITY_RETRY_SECONDS : 30));
+        response.status(503).json({ error: { code: capacity ? 'capacity' : 'unavailable', message: capacity ? '现在人有点多，请过一会儿再登录。' : '你的学习空间正在准备中，等半分钟再试。' } });
+        return null;
+      }
+    };
+    const exchangeWechatCode = async (request: Request, response: Response, jsCode: unknown): Promise<{ openid: string } | null> => {
+      if (isCrossSite(request)) { refuse(response, 'cross_site'); response.status(403).json({ error: { code: 'forbidden', message: '不接受跨站请求。' } }); return null; }
+      if (!wechatExchanger) {
+        response.status(503).json({ error: { code: 'wechat_not_configured', message: '微信登录尚未配置，请先使用邀请码登录。' } });
+        return null;
+      }
+      if ((wechatGuardCalls += 1) % 200 === 0) {
+        wechatCallPerIp.sweep();
+        wechatFailPerIp.sweep();
+      }
+      const ip = deps.ipOf(request);
+      const blockedSec = Math.max(wechatCallPerIp.blockedSeconds(ip), wechatFailPerIp.blockedSeconds(ip));
+      if (blockedSec > 0) {
+        logLogin(request, response, 'rate_limited', { native: true });
+        rateLimitedNative(response, { seconds: blockedSec });
+        return null;
+      }
+      const codeText = typeof jsCode === 'string' ? jsCode.trim() : '';
+      if (!codeText || codeText.length > 256) {
+        wechatFailPerIp.record(ip);
+        response.status(400).json({ error: { code: 'invalid_js_code', message: '微信授权无效或已过期，请重试。' } });
+        return null;
+      }
+      wechatCallPerIp.record(ip);
+      try {
+        return await wechatExchanger.exchange(codeText);
+      } catch (error) {
+        if (error instanceof WechatAuthError) {
+          wechatFailPerIp.record(ip);
+          response.status(error.code === 'invalid_js_code' ? 400 : 502).json({ error: { code: error.code, message: error.message } });
+          return null;
+        }
+        throw error;
+      }
+    };
+
     r.post(`${NATIVE_API_PREFIX}/login`, nativeJson, async (request, response) => {
       // 原生请求不带 Origin；带了就按网页同源规则查，防止网页脚本借这个口子拿令牌。
       if (isCrossSite(request)) { refuse(response, 'cross_site'); response.status(403).json({ error: { code: 'forbidden', message: '不接受跨站请求。' } }); return; }
@@ -500,10 +599,6 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
       const body = request.body as Record<string, unknown> | undefined;
       const raw = typeof body?.code === 'string' ? body.code : '';
       const key = codeKey(raw, ip);
-      const rateLimited = (blocked: { seconds: number }): void => {
-        response.setHeader('retry-after', String(blocked.seconds));
-        response.status(429).json({ error: { code: 'rate_limited', message: `试的次数太多了，请 ${blocked.seconds} 秒后再试。` } });
-      };
       // 与网页登录同一顺序——先验码：正确的码任何时候都能登录，码键 / IP / 全站失败预算只放慢错误尝试，
       // 否则同一校园网络或全站累计输错就会把正确的码一起挡住（可被错误尝试触发的拒绝服务）。
       let session;
@@ -517,7 +612,7 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
         logLogin(request, response, retryAfter ? 'rate_limited' : error.code, { native: true });
         if (retryAfter) {
           if (wasOver) await slowDown();
-          rateLimited(retryAfter);
+          rateLimitedNative(response, retryAfter);
           return;
         }
         response.status(400).json({ error: { code: 'invalid_code', message: error.message } });
@@ -525,33 +620,98 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
       }
       loginGuard.success(key, ip);
       logLogin(request, response, 'ok', { student: session.studentId, native: true });
-      // 学生空间的 serviceId 来自它自己的 worker（每个学生目录一份、重启不变）：App 之后每次 health 都核对它。
-      // 与 proxyToWorker 一样先 retain：容量腾挪与空闲退出都按 inflight 计数排除正在服务的 worker，
-      // 否则别的学生并发启动可能把正在做登录检查的这个 worker 当空闲进程停掉。
-      let serviceId: string;
-      pool.retain(session.studentId);
-      try {
-        const endpoint = await pool.ensure(session.studentId);
-        const health = await fetch(`http://127.0.0.1:${endpoint.port}/v1/health`, {
-          headers: { authorization: `Bearer ${endpoint.token}`, accept: 'application/json' }, signal: AbortSignal.timeout(10_000),
-        });
-        const snapshot = await health.json() as { serviceId?: unknown };
-        if (!health.ok || typeof snapshot.serviceId !== 'string') throw new Error('worker health 没有 serviceId');
-        serviceId = snapshot.serviceId;
-      } catch (error) {
-        pool.release(session.studentId);
-        // 空间没起来就不发令牌：已建的会话立即撤销，App 下次重试会重新兑换（新码可重复登录）。
-        registry.revokeSession(session.sessionToken);
-        const capacity = error instanceof WorkerStartError && error.reason === 'capacity';
-        refuse(response, capacity ? 'capacity' : 'worker_start');
-        logEvent('sel_proxy_error', capacity ? 'warn' : 'error', { rid: rid(response), student: session.studentId.slice(0, 8), reason: capacity ? 'capacity' : 'worker_start', native: true, ...errorSummary(error) });
-        response.setHeader('retry-after', String(capacity ? CAPACITY_RETRY_SECONDS : 30));
-        response.status(503).json({ error: { code: capacity ? 'capacity' : 'unavailable', message: capacity ? '现在人有点多，请过一会儿再登录。' : '你的学习空间正在准备中，等半分钟再试。' } });
-        return;
-      }
-      pool.release(session.studentId);
+      const serviceId = await ensureNativeServiceId(response, session.studentId, session.sessionToken);
+      if (!serviceId) return;
       response.setHeader('referrer-policy', 'no-referrer');
       response.json({ token: session.sessionToken, serviceId, expiresAt: session.expiresAt.toISOString(), protocolVersion: NATIVE_PROTOCOL_VERSION });
+    });
+
+    // ---------- 微信小程序：wx.login 一键登录 / 返回绑定票据 ----------
+    r.post(`${NATIVE_API_PREFIX}/wechat/login`, nativeJson, async (request, response) => {
+      const body = request.body as Record<string, unknown> | undefined;
+      const exchanged = await exchangeWechatCode(request, response, body?.jsCode);
+      if (!exchanged) return;
+      let session;
+      try {
+        session = registry.loginByWechatOpenid(exchanged.openid);
+      } catch (error) {
+        if (error instanceof RegistryError) {
+          logLogin(request, response, error.code, { native: true });
+          response.status(403).json({ error: { code: error.code, message: error.message } });
+          return;
+        }
+        throw error;
+      }
+      if (!session) {
+        response.setHeader('cache-control', 'private, no-store');
+        response.json({ status: 'unbound', bindTicket: bindTickets.issue(exchanged.openid) });
+        return;
+      }
+      logLogin(request, response, 'ok', { student: session.studentId, native: true });
+      const serviceId = await ensureNativeServiceId(response, session.studentId, session.sessionToken);
+      if (!serviceId) return;
+      response.setHeader('referrer-policy', 'no-referrer');
+      response.setHeader('cache-control', 'private, no-store');
+      response.json({
+        status: 'ok',
+        token: session.sessionToken,
+        serviceId,
+        expiresAt: session.expiresAt.toISOString(),
+        protocolVersion: NATIVE_PROTOCOL_VERSION,
+        wechatBound: true,
+      });
+    });
+
+    // ---------- 微信小程序：凭 bindTicket 绑定邀请码并登录 ----------
+    r.post(`${NATIVE_API_PREFIX}/wechat/bind`, nativeJson, async (request, response) => {
+      if (isCrossSite(request)) { refuse(response, 'cross_site'); response.status(403).json({ error: { code: 'forbidden', message: '不接受跨站请求。' } }); return; }
+      const body = request.body as Record<string, unknown> | undefined;
+      const ticket = typeof body?.bindTicket === 'string' ? body.bindTicket.trim() : '';
+      const openid = bindTickets.peek(ticket);
+      if (!openid) {
+        response.status(400).json({ error: { code: 'invalid_ticket', message: '微信授权已过期，请重试。' } });
+        return;
+      }
+      const ip = deps.ipOf(request);
+      const raw = typeof body?.code === 'string' ? body.code : '';
+      const key = codeKey(raw, ip);
+      let session;
+      try {
+        session = registry.bindWechatWithInvitation(openid, raw);
+      } catch (error) {
+        if (!(error instanceof RegistryError)) throw error;
+        if (error.code === 'wechat_already_bound') {
+          logLogin(request, response, error.code, { native: true });
+          response.status(409).json({ error: { code: 'wechat_already_bound', message: error.message } });
+          return;
+        }
+        const wasOver = loginGuard.blocked(key, ip) !== null;
+        loginGuard.failure(key, ip);
+        const retryAfter = loginGuard.blocked(key, ip);
+        logLogin(request, response, retryAfter ? 'rate_limited' : error.code, { native: true });
+        if (retryAfter) {
+          if (wasOver) await slowDown();
+          rateLimitedNative(response, retryAfter);
+          return;
+        }
+        response.status(400).json({ error: { code: 'invalid_code', message: error.message } });
+        return;
+      }
+      loginGuard.success(key, ip);
+      logLogin(request, response, 'ok', { student: session.studentId, native: true });
+      const serviceId = await ensureNativeServiceId(response, session.studentId, session.sessionToken);
+      if (!serviceId) return;
+      bindTickets.consume(ticket);
+      response.setHeader('referrer-policy', 'no-referrer');
+      response.setHeader('cache-control', 'private, no-store');
+      response.json({
+        status: 'ok',
+        token: session.sessionToken,
+        serviceId,
+        expiresAt: session.expiresAt.toISOString(),
+        protocolVersion: NATIVE_PROTOCOL_VERSION,
+        wechatBound: true,
+      });
     });
 
     // ---------- 原生 App：退出（撤销这枚令牌；没有令牌或已失效也当成功） ----------
@@ -687,11 +847,53 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
       response.redirect(303, '/s/account');
     });
 
+    // ---------- 原生 App / 微信小程序：账号与微信绑定管理（需 Bearer 鉴权） ----------
+    r.get(`${NATIVE_API_PREFIX}/account`, (request, response) => {
+      const studentId = String(response.locals.studentId);
+      const sessionToken = String(response.locals.sessionToken);
+      const info = registry.sessionInvitation(sessionToken);
+      const expiry = registry.invitationExpiry(studentId);
+      const role = isAccountRole(response.locals.accountRole) ? response.locals.accountRole : 'student';
+      response.setHeader('referrer-policy', 'no-referrer');
+      response.setHeader('cache-control', 'private, no-store');
+      response.json({
+        wechatBound: registry.hasWechatBinding(studentId),
+        inviteCode: info?.code ?? null,
+        inviteExpires: (info?.expiresAt ?? expiry)?.toISOString() ?? null,
+        accountRole: role,
+        accountRoleLabel: ACCOUNT_ROLE_LABELS[role],
+      });
+    });
+    r.post(`${NATIVE_API_PREFIX}/wechat/unbind`, (request, response) => {
+      const studentId = String(response.locals.studentId);
+      registry.unbindWechat(studentId);
+      response.setHeader('cache-control', 'private, no-store');
+      response.json({ ok: true, wechatBound: false });
+    });
+    r.post(`${NATIVE_API_PREFIX}/wechat/bind-current`, nativeJson, async (request, response) => {
+      const studentId = String(response.locals.studentId);
+      const body = request.body as Record<string, unknown> | undefined;
+      const exchanged = await exchangeWechatCode(request, response, body?.jsCode);
+      if (!exchanged) return;
+      try {
+        registry.bindWechatToStudent(studentId, exchanged.openid);
+      } catch (error) {
+        if (error instanceof RegistryError) {
+          const status = error.code === 'wechat_already_bound' ? 409 : 400;
+          response.status(status).json({ error: { code: error.code, message: error.message } });
+          return;
+        }
+        throw error;
+      }
+      response.setHeader('cache-control', 'private, no-store');
+      response.json({ ok: true, wechatBound: true });
+    });
+
     // ---------- 转发到该学生的独立 worker ----------
     r.use((request, response) => {
       const studentId = String(response.locals.studentId);
       if (response.locals.native === true) {
-        const upstream = nativeUpstreamUrl(request.url);
+        const upstream = nativeUpstreamUrl(request.url, request.method);
         if (upstream === null) { refuse(response, 'path_refused'); response.status(404).json({ error: { code: 'not_found', message: '接口不存在。' } }); return; }
         void proxyToWorker(request, response, studentId, upstream.url, deps, { native: true, web: upstream.web }).catch((error: unknown) => {
           refuse(response, 'proxy_exception');
@@ -816,12 +1018,13 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
     if (typeof request.headers['content-type'] === 'string') headers['content-type'] = request.headers['content-type'];
     if (typeof request.headers['content-length'] === 'string') headers['content-length'] = request.headers['content-length'];
     if (request.headers['x-sel-poll'] === '1') headers['x-sel-poll'] = '1';
-    if (native) {
+      if (native) {
       for (const name of NATIVE_FORWARD_HEADERS) {
         const value = request.headers[name];
         if (typeof value === 'string' && value.length <= 1024) headers[name] = value;
       }
-      if (!nativeWeb) headers.authorization = `Bearer ${endpoint.token}`;
+      if (nativeWeb) headers['x-sel-native-web'] = '1';
+      else headers.authorization = `Bearer ${endpoint.token}`;
     }
     // Never forward a client-supplied internal context; only the authenticated gateway creates it.
     // Form POSTs can render a page again after validation errors, including its VoiceBox.
@@ -850,6 +1053,13 @@ export async function createStudentHostGateway(options: StudentHostGatewayOption
         response.status(upstreamResponse.statusCode ?? 502);
         for (const [name, value] of Object.entries(upstreamResponse.headers)) {
           if (HOP_BY_HOP.has(name)) continue;
+          if (nativeWeb && name === 'location' && typeof value === 'string') {
+            const rewritten = rewriteNativeWebLocation(value);
+            if (rewritten !== null) {
+              response.setHeader(name, rewritten);
+              continue;
+            }
+          }
           response.setHeader(name, value as string | string[]);
         }
         // Set-Cookie 白名单：只放行业务 cookie；worker 的 sel_device 与本应未知的 sel_student 绝不外发。

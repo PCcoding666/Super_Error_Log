@@ -1,0 +1,5 @@
+<view class="problem-card">
+  <view class="problem-msg">{{message}}</view>
+  <view wx:if="{{requestId}}" class="problem-rid">错误编号：{{requestId}}</view>
+  <button class="ghost-btn problem-retry" bindtap="onRetry">再试一次</button>
+</view>
