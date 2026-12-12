@@ -8,6 +8,7 @@ import { coveredOptionRow, selectableQuestion } from '../materials/regionPolicy.
 import { unsupportedSubject } from '../materials/subjects.js';
 import type { IntakeCandidate, IntakePhoto } from './apiTypes.js';
 import type { DisplaySize } from './images.js';
+import { fragmentSourceKey } from './intakeSourceKey.js';
 import { questionLabel } from './questionLabel.js';
 
 export function previewCrop(fragment: Fragment, size: DisplaySize): string {
@@ -27,7 +28,8 @@ export function previewCandidates(progress: SavedIntakeProgress, questions: Ques
     if (q && (q.itemId || intents.get(q.id) === false)) return [];
     return [{ id: `${fragment.fragmentId}:${progress.extraction.revision}`, label: questionLabel(fragment.number),
       excerpt: fragment.text.slice(0, 60), crop: previewCrop(fragment, 'list'),
-      status: previewStatus(progress, fragment, q), submitted: progress.selected.includes(fragment.fragmentId), ...intakeVerdict(q, store) }];
+      status: previewStatus(progress, fragment, q), submitted: progress.selected.includes(fragment.fragmentId),
+      sourceKey: fragmentSourceKey(fragment), ...intakeVerdict(q, store) }];
   });
 }
 export function photoProgress(progress: SavedIntakeProgress): NonNullable<IntakePhoto['progress']> {
