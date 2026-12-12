@@ -36,29 +36,16 @@ import urllib.request
 
 
 def _load_shared_origin():
-    """用绝对 __file__ 路径加载共享固定源站读取器；不注入 sys.path、不改环境。
-
-    加载失败（文件缺失等）时返回 None，预检退回「仅域名」口径，绝不触网兜底。
-    """
-    try:
-        path = Path(__file__).resolve().parents[1] / 'deploy/ci/origin_version.py'
-        spec = importlib.util.spec_from_file_location('sel_origin_version', str(path))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    except Exception:
-        return None
+    # Both CI jobs run with -I. Load only the adjacent, trusted script, without
+    # modifying sys.path or executing any archive or PR data.
+    path = Path(__file__).resolve().parents[1] / 'deploy/ci/origin_version.py'
+    spec = importlib.util.spec_from_file_location('sel_origin_version', str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 _ORIGIN = _load_shared_origin()
-
-
-def _pinned_reader():
-    """真实固定源站读取器（仅在可信预检主流程注入）；模块不可用时返回 None。
-
-    PR 导出路径不调用基准核对，因此永远拿不到这个读取器，也不获得任何额外访问。
-    """
-    return _ORIGIN.read_pinned_version if _ORIGIN is not None else None
 
 PUBLIC_VERSION_URL = 'https://study.pccoding666.com/s/version'
 CI_WORKFLOW_PATH = '.github/workflows/ci.yml'
@@ -161,7 +148,7 @@ def read_release_archive(archive_path):
                     continue
                 file_keys.add(key)
                 if key == 'deploy/ci-release.json':
-                    manifest = json.loads(tar.extractfile(entry).read().decode('utf-8'))
+                    manifest = _ORIGIN.decode(tar.extractfile(entry).read(MAX_VERSION_BYTES + 1))
                 elif key == PROTECTED_FILE or key.startswith(PROTECTED_DIR + '/'):
                     wanted[key] = tar.extractfile(entry).read()
     except PreflightError:
@@ -231,88 +218,41 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def public_get(url, timeout):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _ORIGIN.PublicHTTPSHandler(context=ssl.create_default_context()),
+        NoRedirect())
     return opener.open(url, timeout=timeout)
 
 
-def _domain_get_body(urlopen):
-    """只读固定站点 /s/version 的受限正文；原始异常向上抛，供分类是否传输失败。"""
-    with urlopen(PUBLIC_VERSION_URL, timeout=10) as response:
-        return response.read(MAX_VERSION_BYTES + 1)
-
-
-def _check_identity(version):
-    """校验身份字典形状；任何非法都是 version-unavailable。"""
-    if not isinstance(version, dict):
-        raise PreflightError('version-unavailable')
-    commit, run = version.get('commit'), version.get('run')
-    if not isinstance(commit, str) or not COMMIT_SHAPE.match(commit):
-        raise PreflightError('version-unavailable')
-    if not isinstance(run, str) or not RUN_SHAPE.match(run):
-        raise PreflightError('version-unavailable')
-    return {'commit': commit, 'run': run}
-
-
-def _version_from_body(body):
-    """严格校验字段形状；任何非法都是 version-unavailable。"""
-    if len(body) > MAX_VERSION_BYTES:
-        raise PreflightError('version-unavailable')
+def _domain_identity(urlopen, pinned_reader=None):
+    """Only a failed opening may select the fixed origin, never the body phase."""
+    received = False
     try:
-        version = json.loads(body.decode('utf-8'))
+        with _ORIGIN.wall_limit(10, TimeoutError):
+            with urlopen(PUBLIC_VERSION_URL, timeout=10) as response:
+                received = True
+                if getattr(response, 'status', 200) != 200:
+                    raise PreflightError('version-unavailable')
+                value = _ORIGIN.decode(response.read(MAX_VERSION_BYTES + 1))
+                if value is None or not _ORIGIN.complete(response):
+                    raise PreflightError('version-unavailable')
+                return value, 'public-domain'
+    except Exception as error:
+        if received or pinned_reader is None or not _ORIGIN.transport_failure(error):
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            raise PreflightError('version-unavailable') from None
+    return _pinned_identity(pinned_reader), 'pinned-origin'
+
+
+def _pinned_identity(reader):
+    try:
+        value = _ORIGIN.identity(reader())
     except Exception:
+        value = None
+    if value is None:
         raise PreflightError('version-unavailable')
-    return _check_identity(version)
-
-
-def read_public_version(urlopen):
-    """只读固定站点 /s/version；严格校验字段形状，任何异常都是 version-unavailable。"""
-    try:
-        body = _domain_get_body(urlopen)
-    except Exception:
-        raise PreflightError('version-unavailable')
-    return _version_from_body(body)
-
-
-def _is_transport_failure(exc):
-    """是否为「拿到任何可信 HTTP 响应之前」的连接失败（DNS/超时/握手中断/EOF）。
-
-    证书校验失败、HTTP 错误响应、非法正文都不算传输失败，绝不触发固定源站兜底。
-    """
-    if isinstance(exc, urllib.error.HTTPError):
-        return False  # 已收到 HTTP 响应（即便是错误码）
-    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
-    if isinstance(reason, ssl.SSLCertVerificationError):
-        return False  # 证书校验失败：不是网络不可达
-    # 其余 TLS 错误（握手 EOF/重置）与 OS/网络/超时错误属于传输失败。
-    return isinstance(reason, (ssl.SSLError, TimeoutError, OSError))
-
-
-def _read_source_identity(source, urlopen, pinned_reader):
-    """按已选定的同一来源再读一次身份；失败一律 version-unavailable，绝不中途换来源。"""
-    if source == 'pinned-origin':
-        try:
-            return _check_identity(pinned_reader())
-        except Exception:
-            raise PreflightError('version-unavailable')
-    return read_public_version(urlopen)
-
-
-def _first_identity(urlopen, pinned_reader):
-    """首次采样决定来源：域名健康用域名；仅当域名传输失败且提供了固定源站读取器才兜底。
-
-    返回 (身份, 来源, 域名是否传输失败)。证书/HTTP/正文异常或无读取器时直接未知。
-    """
-    try:
-        body = _domain_get_body(urlopen)
-    except Exception as exc:
-        if pinned_reader is not None and _is_transport_failure(exc):
-            try:
-                identity = pinned_reader()
-            except Exception:
-                raise PreflightError('version-unavailable')
-            return _check_identity(identity), 'pinned-origin', True
-        raise PreflightError('version-unavailable')
-    return _version_from_body(body), 'public-domain', False
+    return value
 
 
 def gh_json(args, runner):
@@ -389,12 +329,12 @@ def download_baseline(run_id, identity, repo, dest, runner):
 
 
 def fetch_verified_baseline(repo, dest, runner, urlopen, pinned_reader=None):
-    """完整证据链；成功后返回 (身份, 受保护指纹, 来源, 域名是否传输失败)。
+    """完整证据链；成功后返回 (身份, 受保护指纹, 来源)。
 
     任何一环失败抛带原因码的 PreflightError。首次采样选定来源后，归档前后两次读取
     必须用同一来源且身份一致；绝不因第二次读取失败而切换来源。
     """
-    identity, source, domain_failed = _first_identity(urlopen, pinned_reader)
+    identity, source = _domain_identity(urlopen, pinned_reader)
     run_id = verify_run_metadata(
         gh_json(['gh', 'api', 'repos/%s/actions/runs/%s/attempts/%s' %
                  (repo, *identity['run'].split('-'))], runner),
@@ -407,9 +347,12 @@ def fetch_verified_baseline(repo, dest, runner, urlopen, pinned_reader=None):
     if (not isinstance(manifest, dict) or manifest.get('commit') != identity['commit']
             or manifest.get('run') != identity['run']):
         raise PreflightError('manifest-mismatch')
-    if _read_source_identity(source, urlopen, pinned_reader) != identity:
+    # Never switch to a second source after a successful first sample.
+    second = (_pinned_identity(pinned_reader) if source == 'pinned-origin'
+              else _domain_identity(urlopen)[0])
+    if second != identity:
         raise PreflightError('version-unavailable')
-    return identity, baseline_fingerprints(wanted, dir_keys), source, domain_failed
+    return identity, baseline_fingerprints(wanted, dir_keys), source
 
 
 def unknown_scope():
@@ -456,7 +399,7 @@ LIMITATIONS = [
 ]
 
 
-def build_report(identity, baseline, current, scope, source='public-domain', domain_failed=False):
+def build_report(identity, baseline, current, scope, source='public-domain'):
     """纯函数：证据齐全时给出结论；identity 为 None 表示基准不可用 → unknown。
 
     source 标明线上基准来源（public-domain / pinned-origin）。固定源站兜底成功时，
@@ -481,7 +424,7 @@ def build_report(identity, baseline, current, scope, source='public-domain', dom
     report['baselineSource'] = source
     if source == 'pinned-origin':
         # 源站版本已核对，但学生域名本次不可达：单列待核实，绝不表述为学生已可用。
-        report['domainVersion'] = 'unavailable' if domain_failed else 'unknown'
+        report['domainVersion'] = 'unavailable'
     digest = sha256_hex(json.dumps(current, sort_keys=True, separators=(',', ':')).encode())
     report['protected'] = dict(delta, reviewKey=review_key(identity, delta),
                                candidate=current, baseline=baseline, candidateSha256=digest)
@@ -626,9 +569,9 @@ def compare_candidate(repo, run, head, runner, urlopen, pinned_reader=None):
 def compare_online(repo, current, scope, runner, urlopen, pinned_reader=None):
     try:
         with tempfile.TemporaryDirectory(prefix='sel-preflight-') as tmp:
-            identity, baseline, source, domain_failed = fetch_verified_baseline(
+            identity, baseline, source = fetch_verified_baseline(
                 repo, Path(tmp), runner, urlopen, pinned_reader)
-        return build_report(identity, baseline, current, scope, source, domain_failed)
+        return build_report(identity, baseline, current, scope, source)
     except PreflightError as error:
         return unknown_report(error.reason, scope)
     except Exception:
@@ -692,9 +635,9 @@ def main(argv=None):
     if event == 'pull_request':
         report = unknown_report('candidate-unavailable', unknown_scope())
     elif args.compare_candidate:
-        report = compare_candidate(repo, run, head, subprocess.run, public_get, _pinned_reader())
+        report = compare_candidate(repo, run, head, subprocess.run, public_get, _ORIGIN.read_pinned_version)
     else:
-        report = run_preflight(Path(args.dist), repo, event, pr, before, subprocess.run, public_get, _pinned_reader())
+        report = run_preflight(Path(args.dist), repo, event, pr, before, subprocess.run, public_get, _ORIGIN.read_pinned_version)
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         Path(args.output).write_text(text + '\n', encoding='utf-8')

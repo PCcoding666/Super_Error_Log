@@ -1,33 +1,22 @@
-#!/usr/bin/env python3
-"""固定源站版本只读核对（#319）。Python 3 标准库，无第三方依赖。
+"""Version evidence shared by the trusted CI scripts (#319).
 
-用途：当正常学生域名因网络原因（DNS/超时/握手中断/EOF）拿不到任何可信 HTTP 响应时，
-迁移预检与发布跟进可以额外用「仓库里早已固定的那张公开 IP 证书」直连同一个服务的固定
-入口，只读 `GET /s/version`，作为「服务端是否切到这个包」的补充证据。它回答的是源站
-版本，绝不回答「学生能否通过正常域名访问」——后者仍以域名探测为准，单列待核实。
-
-安全边界（务必保持，与部署手册 §9 的 IP 直连入口同一口径）：
-- 目标主机、端口、路径全部是常量，不接受环境变量或调用方传入的 URL/证书参数。
-- 只信任仓库内固定的公开证书 `iOS/StudentApp/Resources/cloud-ip-cert.pem`：先核对其
-  DER 的 SHA-256 等于已复核的固定摘要，再用它（且仅用它）作为唯一信任根建立 TLS。
-- `verify_mode=CERT_REQUIRED` + 主机名校验；按 IP 连接不发 SNI，靠证书里的 IP SAN 校验。
-- 握手后、发 GET 前，逐字节核对服务端出示的叶子证书 DER 与固定证书一致，并校验 IP SAN。
-- 不走代理、不跟随重定向（非 200 一律失败）、只读 `/s/version`、不发送任何凭证。
-- 限制响应体积与总时长：即便对端持续少量返回（慢响应），也用「剩余预算」收紧每次读取
-  的超时，保证整次核对不超过墙钟上限。
-- 任何异常都收敛为带固定原因码的 PinnedVersionError，绝不外泄响应正文或异常消息。
-
-本模块不做任何 I/O 于导入期；证书与网络都只在 read_pinned_version() 内按需读取。
-两个调用脚本都用「绝对 __file__ 路径 + importlib」加载本模块，不注入 sys.path。
+The public hostname is authoritative for student access. Only a failure before
+the first HTTP bytes may justify a separate, pinned origin identity check.
+The latter sends no credentials and never grants deployment permission.
 """
+from contextlib import contextmanager
+import errno
 import hashlib
 import http.client
 import json
 from pathlib import Path
 import re
+import signal
 import socket
 import ssl
 import time
+import urllib.error
+import urllib.request
 
 # 固定入口（与部署手册 §9 / Caddyfile 的 IP 站点一致）；不从环境或调用方读取。
 FIXED_IP = '8.163.96.197'
@@ -60,17 +49,17 @@ class PinnedVersionError(Exception):
     """固定源站核对失败；reason 为固定原因码，绝不携带响应正文或原始异常消息。"""
 
     def __init__(self, reason):
-        super().__init__(reason)
         self.reason = reason if reason in REASONS else 'network'
+        super().__init__(self.reason)
 
 
 def _pinned_cert():
     """读取仓库固定公开证书并核对 DER 摘要；返回 (PEM 文本, DER 字节)。"""
     try:
         pem_text = _CERT_PATH.read_text(encoding='utf-8')
-    except OSError:
+    except (OSError, UnicodeError):
         raise PinnedVersionError('pin')
-    if 'PRIVATE KEY' in pem_text:
+    if 'PRIVATE KEY' in pem_text or pem_text.count('-----BEGIN ') != 1:
         raise PinnedVersionError('pin')
     try:
         der = ssl.PEM_cert_to_DER_cert(pem_text)
@@ -95,7 +84,7 @@ def _build_context(pem_text):
 def _verify_peer(sock, pinned_der):
     """握手后、发 GET 前：叶子证书 DER 逐字节一致 + 证书含固定 IP 的 IP SAN。"""
     peer_der = sock.getpeercert(binary_form=True)
-    if not peer_der or hashlib.sha256(peer_der).hexdigest() != hashlib.sha256(pinned_der).hexdigest():
+    if not peer_der or peer_der != pinned_der:
         raise PinnedVersionError('leaf')
     peer = sock.getpeercert()
     san = peer.get('subjectAltName', ()) if isinstance(peer, dict) else ()
@@ -103,11 +92,122 @@ def _verify_peer(sock, pinned_der):
         raise PinnedVersionError('san')
 
 
+@contextmanager
+def wall_limit(seconds, error):
+    """在 Ubuntu runner 的主线程上计墙钟时间。内层请求永远不能延长外层预算。"""
+    previous, interval = signal.getitimer(signal.ITIMER_REAL)
+    if 0 < previous <= seconds:
+        yield  # 保持更早的外层闹钟和它的异常类型。
+        return
+
+    def expire(*_):
+        raise error()
+
+    start = time.monotonic()
+    handler = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, handler)
+        if previous:
+            remaining = previous - (time.monotonic() - start)
+            signal.setitimer(signal.ITIMER_REAL, max(remaining, 0.000001), interval)
+
+
+class IncompleteResponse(http.client.HTTPException):
+    """HTTP data arrived. Do not turn a partial response into a connection failure."""
+
+
+class _Response(http.client.HTTPResponse):
+    def begin(self):
+        # urllib.open() includes waiting for headers. An interrupted 503 header
+        # must not look like a timeout before the first byte. peek() consumes none.
+        if not self.fp.peek(1):
+            raise ConnectionResetError('empty response')
+        try:
+            super().begin()
+        except (OSError, http.client.HTTPException) as error:
+            raise IncompleteResponse() from error
+
+
+class _PublicConnection(http.client.HTTPSConnection):
+    response_class = _Response
+
+
+class PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        if req.selector != VERSION_PATH:
+            return super().https_open(req)
+        return self.do_open(_PublicConnection, req, context=self._context)
+
+
+def transport_failure(exc):
+    """Use exception types and specific errno values, never message text."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return False
+    cause = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(cause, ssl.SSLError):
+        return isinstance(cause, ssl.SSLEOFError)
+    if isinstance(cause, (socket.gaierror, TimeoutError, ConnectionError)):
+        return True
+    return isinstance(cause, OSError) and cause.errno in {
+        errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.ETIMEDOUT,
+        errno.ECONNRESET, errno.ECONNREFUSED, errno.ECONNABORTED, errno.EPIPE,
+    }
+
+
+def complete(response):
+    # HTTPResponse.read(n) / read1(n) can return a valid JSON prefix even
+    # though the Content-Length has not been satisfied.
+    if getattr(response, 'length', None) not in (None, 0):
+        return False
+    if isinstance(response, http.client.HTTPResponse):
+        sizes = response.headers.get_all('Content-Length', [])
+        if sizes and (len(sizes) != 1 or not sizes[0].strip().isascii()
+                      or not sizes[0].strip().isdigit() or response.headers.get('Transfer-Encoding')):
+            return False
+    return True
+
+
+def _unique_fields(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError('duplicate field')
+    return result
+
+
+def _invalid_number(_value):
+    raise ValueError('non-JSON number')
+
+
+def identity(value):
+    if isinstance(value, dict):
+        commit, run = value.get('commit'), value.get('run')
+        if (isinstance(commit, str) and COMMIT_RE.fullmatch(commit)
+                and isinstance(run, str) and RUN_RE.fullmatch(run)):
+            return {'commit': commit, 'run': run}
+    return None
+
+
+def decode(body):
+    if not isinstance(body, bytes) or len(body) > MAX_BODY:
+        return None
+    try:
+        return identity(json.loads(body.decode('utf-8'), object_pairs_hook=_unique_fields,
+                                   parse_constant=_invalid_number))
+    except (ValueError, RecursionError):
+        return None
+
+
 def _read_limited(response, sock, remaining):
-    """限量读取正文；每次读取前把超时收紧到剩余预算，慢响应也不能突破总时长。"""
     chunks, total = [], 0
     while True:
-        sock.settimeout(remaining())
+        # HTTP/1.0 or Connection: close can detach the socket from the
+        # connection. The outer alarm still protects the entire response.
+        if sock is not None:
+            sock.settimeout(remaining())
         chunk = response.read1(_READ_CHUNK)
         if not chunk:
             break
@@ -115,30 +215,18 @@ def _read_limited(response, sock, remaining):
         if total > MAX_BODY:
             raise PinnedVersionError('size')
         chunks.append(chunk)
+    if not complete(response):
+        raise PinnedVersionError('http')
     return b''.join(chunks)
 
 
-def _parse_version(body):
-    """严格解析 /s/version：只保留校验过的 commit/run，丢弃其余一切字段。"""
-    try:
-        data = json.loads(body.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        raise PinnedVersionError('version')
-    if not isinstance(data, dict):
-        raise PinnedVersionError('version')
-    commit, run = data.get('commit'), data.get('run')
-    if not isinstance(commit, str) or not COMMIT_RE.fullmatch(commit):
-        raise PinnedVersionError('version')
-    if not isinstance(run, str) or not RUN_RE.fullmatch(run):
-        raise PinnedVersionError('version')
-    return {'commit': commit, 'run': run}
-
-
 def read_pinned_version():
-    """只读固定源站 /s/version，返回 {'commit': 40hex, 'run': '<digits>-<digits>'}。
+    """One bounded, non-redirecting GET with a fixed leaf certificate and IP."""
+    with wall_limit(TOTAL_BUDGET, lambda: PinnedVersionError('timeout')):
+        return _read_pinned()
 
-    无参数：目标与证书全部固定。任何失败抛 PinnedVersionError（带固定原因码）。
-    """
+
+def _read_pinned():
     deadline = time.monotonic() + TOTAL_BUDGET
 
     def remaining():
@@ -166,8 +254,6 @@ def read_pinned_version():
         body = _read_limited(response, conn.sock, remaining)
     except PinnedVersionError:
         raise
-    except ssl.SSLCertVerificationError:
-        raise PinnedVersionError('tls')
     except ssl.SSLError:
         raise PinnedVersionError('tls')
     except (TimeoutError, socket.timeout):
@@ -178,4 +264,7 @@ def read_pinned_version():
         raise PinnedVersionError('network')
     finally:
         conn.close()
-    return _parse_version(body)
+    version = decode(body)
+    if not version:
+        raise PinnedVersionError('version')
+    return version

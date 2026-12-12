@@ -9,12 +9,14 @@ origin but never turns a dead domain into 'verified'.
 import io
 import json
 import socket
+import time
 import ssl
 import tempfile
 import unittest
 import urllib.error
 from email.message import Message
 from pathlib import Path
+from unittest.mock import patch
 
 import test_migration_preflight as legacy
 import test_release_evidence as release
@@ -35,20 +37,28 @@ class Reader:
             raise self.error
         return dict(self.values[min(self.calls - 1, len(self.values) - 1)])
 
+
 class Body:
     def __init__(self, body=b'', eof=False, status=200, length=0):
         self.status, self.length = status, length
         self.body, self.eof = body, eof
-    def __enter__(self): return self
-    def __exit__(self, *_args): return False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
     def read(self, limit):
         if self.eof:
             raise ssl.SSLEOFError('EOF while reading a 200 body')
         return self.body[:limit]
 
+
 class Probe:
     def __init__(self, *items):
         self.items, self.calls = list(items), 0
+
     def __call__(self, url, timeout=None):
         if url != legacy.preflight.PUBLIC_VERSION_URL:
             raise AssertionError('domain probe must stay on the fixed public URL')
@@ -57,6 +67,7 @@ class Probe:
         if isinstance(item, BaseException):
             raise item
         return Body(item) if isinstance(item, bytes) else item
+
 
 def http_error(status=503):
     return urllib.error.HTTPError(legacy.preflight.PUBLIC_VERSION_URL, status, 'synthetic',
@@ -124,6 +135,14 @@ class Preflight(unittest.TestCase):
             with self.subTest(case=index):
                 self.assert_unknown_without_pinned(*items)
 
+    def test_matching_last_key_does_not_rescue_a_conflicting_archive_manifest(self):
+        manifest = '{"commit":"%s","commit":"%s","run":"%s"}' % (OTHER['commit'], COMMIT, RUN)
+        with patch.object(legacy.json, 'dumps', return_value=manifest):
+            archive = legacy.baseline_archive()
+        report = self.report(Probe(ssl.SSLEOFError()), runner=legacy.FakeRunner(archive=archive))
+        self.assertEqual(report['status'], 'unknown')
+        self.assertIsNone(report['baseline'])
+
     def test_pinned_evidence_needs_agreement_identity_and_unconflicted_domain(self):
         for reader, runner in [
                 (Reader([IDENTITY, OTHER]), None), (Reader(error=RuntimeError('offline')), None),
@@ -181,6 +200,82 @@ class ReleaseEvidenceSafety(unittest.TestCase):
                                         ('timeout', 'failure', 'timeout')):
             result = collect_evidence(down, Reader(), publish, outcome)
             self.assertEqual((result['state'], result['exit_code']), (state, 1))
+
+
+class PublicTransport(unittest.TestCase):
+    """Exercise real HTTP framing through an offline socket pair, including retries."""
+
+    def fetch(self, raw, *, partial=False):
+        ev = release.ev
+        opener = ev.build_opener()
+        client, peer = socket.socketpair()
+        with client, peer:
+            if raw:
+                peer.sendall(raw)
+            if not partial:
+                peer.shutdown(socket.SHUT_WR)
+
+            def connect(connection):
+                connection.sock = client
+
+            with patch.object(ev._ORIGIN._PublicConnection, 'connect', connect), \
+                    patch.object(ev, 'REQUEST_TIMEOUT', 0.15):
+                return ev.fetch(opener, '/s/version', time.monotonic() + 2)
+
+    def test_valid_complete_http_body_keeps_the_domain_authoritative(self):
+        body = domain_body()
+        raw = b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(body) + body
+        response, error = self.fetch(raw)
+        self.assertIsNone(error)
+        self.assertEqual(release.ev.parse_version(response), IDENTITY)
+
+    def test_no_response_differs_from_partial_status_headers_or_body(self):
+        self.assertEqual(self.fetch(b'', partial=True), (None, 'probe_timeout'))
+        self.assertEqual(self.fetch(b''), (None, 'probe_network'))
+        body = domain_body()
+        for data, partial in [
+            (b'HTTP/1.1 503 Service Unavailable\r\nX-Header: ', True),
+            (b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % (len(body) + 1) + body, False),
+            (b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\nContent-Length: 5\r\n\r\n' % len(body) + body, False),
+        ]:
+            with self.subTest(partial=partial):
+                result = self.fetch(data, partial=partial)
+                self.assertEqual(result, (None, 'incomplete_version'))
+                reader = Reader()
+                receipt = collect_evidence({'/s/version': result}, reader)
+                self.assertEqual(reader.calls, 0)
+                self.assertEqual(receipt['state'], 'unknown')
+
+    def test_tls_eof_and_generic_ssl_errors_are_distinct_in_both_readers(self):
+        class Fails:
+            def __init__(self, error):
+                self.error = error
+
+            def open(self, *_args, **_kwargs):
+                raise urllib.error.URLError(self.error)
+
+        for error, calls in [(ssl.SSLEOFError(), 2), (ssl.SSLCertVerificationError(), 0),
+                             (ssl.SSLError(), 0), (OSError('unclassified'), 0)]:
+            with self.subTest(error=type(error).__name__):
+                observed = release.ev.fetch(Fails(error), '/s/version', time.monotonic() + 5)
+                reader = Reader()
+                receipt = collect_evidence({'/s/version': observed}, reader)
+                self.assertEqual(reader.calls, calls)
+                self.assertEqual(receipt['state'], 'unknown')
+                self.assertIsNone(receipt['online']['commit'])
+
+    def test_interrupted_body_and_duplicate_keys_cannot_claim_a_match(self):
+        duplicate = b'{"run":"1-1",' + domain_body()[1:]
+        self.assertIsNone(release.ev.parse_version(release.ev.Response(200, 'application/json', duplicate)))
+        response = Body(eof=True)
+        opener = type('Opener', (), {'open': lambda *_args, **_kwargs: response})()
+        observed = release.ev.fetch(opener, '/s/version', time.monotonic() + 5)
+        self.assertEqual(observed, (None, 'incomplete_version'))
+        reader = Reader()
+        result = collect_evidence({'/s/version': observed}, reader)
+        self.assertIsNone(result['origin'])
+        self.assertEqual(reader.calls, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

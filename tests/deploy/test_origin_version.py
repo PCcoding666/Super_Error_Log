@@ -14,10 +14,10 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import ssl
 import tempfile
 import time
-import types
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
@@ -336,7 +336,7 @@ class PreflightFallback(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_transport_failure_falls_back_to_pinned_with_traceable_source(self):
-        report = self.report(transport_urlopen(OSError('dns down')), fake_pinned())
+        report = self.report(transport_urlopen(socket.gaierror('dns down')), fake_pinned())
         self.assertEqual(report['status'], 'unchanged')
         self.assertEqual(report['baselineSource'], 'pinned-origin')
         self.assertEqual(report['domainVersion'], 'unavailable')
@@ -347,7 +347,7 @@ class PreflightFallback(unittest.TestCase):
 
     def test_timeout_and_eof_transport_failures_also_fall_back(self):
         for error in (TimeoutError('slow'), urllib.error.URLError(TimeoutError('slow')),
-                      urllib.error.URLError(OSError('reset')), ConnectionResetError('eof')):
+                      urllib.error.URLError(ConnectionResetError('reset')), ConnectionResetError('eof')):
             with self.subTest(error=type(error).__name__):
                 report = self.report(transport_urlopen(error), fake_pinned())
                 self.assertEqual(report['baselineSource'], 'pinned-origin')
@@ -374,22 +374,22 @@ class PreflightFallback(unittest.TestCase):
         self.assertEqual(calls, [])
 
     def test_pinned_failure_keeps_unknown(self):
-        report = self.report(transport_urlopen(OSError('down')), fake_pinned(error=ov.PinnedVersionError('network')))
+        report = self.report(transport_urlopen(ConnectionResetError('down')), fake_pinned(error=ov.PinnedVersionError('network')))
         self.assertEqual((report['status'], report['reason']), ('unknown', 'version-unavailable'))
 
     def test_no_reader_means_domain_only_offline(self):
         # 未注入读取器（既有离线测试口径）：传输失败仍未知，绝不触网。
-        report = self.report(transport_urlopen(OSError('down')), None)
+        report = self.report(transport_urlopen(ConnectionResetError('down')), None)
         self.assertEqual((report['status'], report['reason']), ('unknown', 'version-unavailable'))
 
     def test_second_read_uses_same_pinned_source_and_mismatch_is_unknown(self):
         reader = seq_pinned([IDENTITY, {'commit': OTHER_COMMIT, 'run': RUN}])
-        report = self.report(transport_urlopen(OSError('down')), reader)
+        report = self.report(transport_urlopen(ConnectionResetError('down')), reader)
         self.assertEqual((report['status'], report['reason']), ('unknown', 'version-unavailable'))
 
     def test_second_pinned_failure_is_unknown_not_switched_to_domain(self):
         # 域名第二次本可成功；若中途换来源会误判成功。正确行为是沿用固定源站并未知。
-        responses = iter([OSError('down'), mp.version_body()])
+        responses = iter([ConnectionResetError('down'), mp.version_body()])
 
         def urlopen(url, timeout=None):
             value = next(responses)
@@ -406,7 +406,7 @@ class PreflightFallback(unittest.TestCase):
         domain = preflight.run_preflight(changed, REPO_NAME, 'pull_request', '319', '',
                                          mp.FakeRunner(), mp.fake_urlopen(mp.version_body()))
         pinned = preflight.run_preflight(changed, REPO_NAME, 'pull_request', '319', '',
-                                         mp.FakeRunner(), transport_urlopen(OSError('down')), fake_pinned())
+                                         mp.FakeRunner(), transport_urlopen(ConnectionResetError('down')), fake_pinned())
         self.assertEqual(domain['protected']['reviewKey'], pinned['protected']['reviewKey'])
         self.assertEqual(domain['status'], pinned['status'])
         self.assertNotEqual(domain['baselineSource'], pinned['baselineSource'])
@@ -414,13 +414,13 @@ class PreflightFallback(unittest.TestCase):
     def test_pinned_fallback_preserves_protected_changed_routing(self):
         changed = mp.make_dist(self.base / 'changed', {'schema.js': 'schema-v2'}, 'registry-v2')
         report = preflight.run_preflight(changed, REPO_NAME, 'pull_request', '319', '',
-                                         mp.FakeRunner(), transport_urlopen(OSError('down')), fake_pinned())
+                                         mp.FakeRunner(), transport_urlopen(ConnectionResetError('down')), fake_pinned())
         self.assertEqual(report['status'], 'protected-changed')
         self.assertEqual(report['protected']['categories'], ['account-registry', 'business-db'])
         self.assertEqual(report['baselineSource'], 'pinned-origin')
 
     def test_raw_errors_and_ip_never_leak_in_fallback_report(self):
-        report = self.report(transport_urlopen(OSError('SECRET_RAW_ERROR')), fake_pinned())
+        report = self.report(transport_urlopen(ConnectionResetError('SECRET_RAW_ERROR')), fake_pinned())
         text = json.dumps(report, ensure_ascii=False) + preflight.render_summary(report)
         self.assertNotIn('SECRET_RAW_ERROR', text)
         self.assertNotIn(ov.FIXED_IP, text)
@@ -429,12 +429,12 @@ class PreflightFallback(unittest.TestCase):
     def test_main_push_path_uses_pinned_reader_offline(self):
         env = {'GITHUB_REPOSITORY': REPO_NAME, 'GITHUB_EVENT_NAME': 'push',
                'SEL_PREFLIGHT_PR': '', 'SEL_PREFLIGHT_BEFORE': 'd' * 40}
-        fake_origin = types.SimpleNamespace(read_pinned_version=fake_pinned())
+        fake_origin = fake_pinned()
         out, summary = self.base / 'report.json', self.base / 'summary.md'
         with patch.dict(os.environ, env, clear=True), \
-                patch.object(preflight, '_ORIGIN', fake_origin), \
+                patch.object(preflight._ORIGIN, 'read_pinned_version', fake_origin), \
                 patch.object(preflight.subprocess, 'run', mp.FakeRunner(diff=['client/src/App.tsx'])), \
-                patch.object(preflight, 'public_get', transport_urlopen(OSError('down'))), \
+                patch.object(preflight, 'public_get', transport_urlopen(ConnectionResetError('down'))), \
                 patch('sys.stdout', new_callable=io.StringIO):
             code = preflight.main(['--dist', str(self.dist), '--output', str(out), '--summary', str(summary)])
         self.assertEqual(code, 0)
@@ -450,9 +450,9 @@ class PreflightFallback(unittest.TestCase):
         def boom():
             raise AssertionError('PR 导出路径不应调用固定源站读取器')
 
-        fake_origin = types.SimpleNamespace(read_pinned_version=boom)
+        fake_origin = boom
         with patch.dict(os.environ, env, clear=True), \
-                patch.object(preflight, '_ORIGIN', fake_origin), \
+                patch.object(preflight._ORIGIN, 'read_pinned_version', fake_origin), \
                 patch.object(preflight.subprocess, 'run', mp.FakeRunner()), \
                 patch.object(preflight, 'public_get', side_effect=AssertionError('no network')), \
                 patch('sys.stdout', new_callable=io.StringIO):
@@ -605,12 +605,12 @@ class ReleaseOriginEvidence(unittest.TestCase):
     def test_main_emits_origin_receipt_offline(self):
         routes = version_transport_routes()
         fetcher = re_helpers.FakeFetcher(routes)
-        fake_origin = types.SimpleNamespace(read_pinned_version=fake_origin_reader())
+        fake_origin = fake_origin_reader()
         env = {'SEL_PUBLISH_STATE': 'deployed', 'SEL_PUBLISH_OUTCOME': 'success',
                'GITHUB_SHA': COMMIT, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1'}
         buffer = io.StringIO()
         with patch.dict(os.environ, env, clear=True), \
-                patch.object(ev, '_ORIGIN', fake_origin), \
+                patch.object(ev._ORIGIN, 'read_pinned_version', fake_origin), \
                 patch.object(ev, 'build_opener', return_value=object()), \
                 patch.object(ev, 'VERSION_GAP', 0), \
                 patch.object(ev, 'fetch', side_effect=lambda opener, path, deadline: fetcher(path)), \

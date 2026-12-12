@@ -5,7 +5,7 @@
 做匿名 GET 探测，区分已上线、已接替、已回退、等待核实、未上线与线上探测异常。
 
 边界（务必保持）：
-- 只访问固定 HTTPS 域名，不接受环境覆盖主机；只发 GET，绝不提交/写入/重启/回滚。
+- 学生入口只查固定域名。两次版本请求均在 HTTP 前中断时，可补查固定证书源站的版本。只发 GET。
 - 不跟随重定向、不带 cookie/凭证/Authorization；严格校验证书。
 - 限制单请求时长、总时长与响应读取大小。
 - 日志与摘要只出现固定原因码和校验过的 commit/run；响应正文、任意字符串、异常消息
@@ -14,13 +14,12 @@
 
 真实识别、登录后操作与真机体验不在本探测范围内，单列为未测。
 """
+import http.client
 import importlib.util
 import json
 import os
-from contextlib import contextmanager
 from pathlib import Path
 import re
-import signal
 import ssl
 import sys
 import time
@@ -29,28 +28,18 @@ import urllib.request
 
 
 def _load_shared_origin():
-    """用绝对 __file__ 路径加载共享固定源站读取器；不注入 sys.path、不改环境。
-
-    加载失败时返回 None，发布跟进退回「仅域名」口径，绝不触网兜底。
-    """
-    try:
-        path = Path(__file__).resolve().parent / 'origin_version.py'
-        spec = importlib.util.spec_from_file_location('sel_origin_version', str(path))
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-    except Exception:
-        return None
+    # Both CI jobs run with -I. Load only the adjacent, trusted script, without
+    # modifying sys.path or executing any archive or PR data.
+    path = Path(__file__).resolve().parent / 'origin_version.py'
+    spec = importlib.util.spec_from_file_location('sel_origin_version', str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 _ORIGIN = _load_shared_origin()
+wall_limit = _ORIGIN.wall_limit
 
-
-def _origin_reader():
-    """真实固定源站读取器；模块不可用时返回 None（不补充源站证据）。"""
-    return _ORIGIN.read_pinned_version if _ORIGIN is not None else None
-
-# 固定公网入口（与固定发布器一致）；不允许用环境变量改成别的主机。
 PUBLIC_ORIGIN = 'https://study.pccoding666.com'
 REQUEST_TIMEOUT = 10      # 单请求秒数上限
 PROBE_DEADLINE = 90       # 整个探测的秒数上限（步骤另有 timeout-minutes 兜底）
@@ -161,7 +150,7 @@ def build_opener():
     """无凭证只读 opener：严格证书校验、无 cookie 处理器、无重定向、固定 UA。"""
     context = ssl.create_default_context()  # 默认 check_hostname=True、CERT_REQUIRED
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), _NoRedirect())
+        urllib.request.ProxyHandler({}), _ORIGIN.PublicHTTPSHandler(context=context), _NoRedirect())
     opener.addheaders = [('User-Agent', 'sel-release-evidence/1')]
     return opener
 
@@ -170,32 +159,8 @@ class ProbeDeadline(Exception):
     """整个核对任务耗尽预算。"""
 
 
-class RequestDeadline(Exception):
+class RequestDeadline(TimeoutError):
     """单次连接或读取耗尽预算。"""
-
-
-@contextmanager
-def wall_limit(seconds, error):
-    """在 Ubuntu runner 的主线程上计墙钟时间。内层请求永远不能延长外层预算。"""
-    previous, interval = signal.getitimer(signal.ITIMER_REAL)
-    if 0 < previous <= seconds:
-        yield  # 保持更早的外层闹钟和它的异常类型。
-        return
-
-    def expire(*_):
-        raise error()
-
-    start = time.monotonic()
-    handler = signal.signal(signal.SIGALRM, expire)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, seconds)
-        yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, handler)
-        if previous:
-            remaining = previous - (time.monotonic() - start)
-            signal.setitimer(signal.ITIMER_REAL, max(remaining, 0.000001), interval)
 
 
 def fetch(opener, path, deadline):
@@ -205,7 +170,7 @@ def fetch(opener, path, deadline):
     """
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        return None, 'probe_timeout'
+        return None, 'budget_exhausted' if path == '/s/version' else 'probe_timeout'
     # Android 桌面快捷方式必须保留浏览器文件选择器。两个请求只改变 UA。
     headers = {}
     if path in ('/s/manifest.webmanifest', 'android_manifest'):
@@ -213,29 +178,38 @@ def fetch(opener, path, deadline):
         headers['User-Agent'] = 'Mozilla/5.0 (%s) sel-release-evidence/1' % platform
         path = '/s/manifest.webmanifest'
     request = urllib.request.Request(PUBLIC_ORIGIN + path, headers=headers, method='GET')
+    version = path == '/s/version'
+    received = False
     budget = min(REQUEST_TIMEOUT, remaining)
     try:
         with wall_limit(budget, RequestDeadline), opener.open(request, timeout=budget) as resp:
+            received = True
             body = resp.read(MAX_BODY + 1)
+            if version and not _ORIGIN.complete(resp):
+                return None, 'incomplete_version'
             status = resp.status
             content_type = resp.headers.get('Content-Type', '')
     except urllib.error.HTTPError as error:
         # 4xx/5xx/3xx：只读状态码，不读正文（避免把错误页内容带进进程）。
         error.close()
         return Response(error.code, '', b''), None
-    except urllib.error.URLError as error:
-        reason = error.reason
+    except (OSError, http.client.HTTPException) as error:
+        # urllib.error.URLError derives from OSError. Keep regular endpoint
+        # classifications, but only an explicit pre-response outage can be
+        # used for secondary version evidence. Incomplete headers/bodies
+        # and ambiguous exceptions are never retried as connection failures.
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        if version:
+            if received or isinstance(error, _ORIGIN.IncompleteResponse):
+                return None, 'incomplete_version'
+            if _ORIGIN.transport_failure(error):
+                if isinstance(reason, ssl.SSLEOFError):
+                    return None, 'version_tls_eof'
+                return None, 'probe_timeout' if isinstance(reason, TimeoutError) else 'probe_network'
+            return None, 'probe_tls' if isinstance(reason, ssl.SSLError) else 'unknown_version_error'
         if isinstance(reason, ssl.SSLError):
             return None, 'probe_tls'
-        if isinstance(reason, TimeoutError):
-            return None, 'probe_timeout'
-        return None, 'probe_network'
-    except ssl.SSLError:
-        return None, 'probe_tls'
-    except (TimeoutError, RequestDeadline):
-        return None, 'probe_timeout'
-    except OSError:
-        return None, 'probe_network'
+        return None, 'probe_timeout' if isinstance(reason, TimeoutError) else 'probe_network'
     if len(body) > MAX_BODY:
         return None, 'response_too_large'
     return Response(status, content_type, body), None
@@ -282,34 +256,13 @@ def asset_ok(path, resp):
 
 
 def parse_version(resp):
-    """严格解析 /s/version：只保留校验过的 commit/run，丢弃其余一切字段。"""
-    if resp is None or resp.status != 200:
-        return None
-    try:
-        data = json.loads(resp.body.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if not isinstance(data, dict):
-        return None
-    commit = data.get('commit')
-    run = data.get('run')
-    commit = commit if isinstance(commit, str) and COMMIT_RE.fullmatch(commit) else None
-    run = run if isinstance(run, str) and RUN_RE.fullmatch(run) else None
-    return {'commit': commit, 'run': run} if commit and run else None
+    if resp is not None and resp.status == 200:
+        return _ORIGIN.decode(resp.body)
+    return None
 
 
 # 固定源站证据的稳定状态：两次一致才算 verified；其余都不构成「学生已可用」。
 ORIGIN_STATUSES = frozenset({'verified', 'unstable', 'invalid', 'unavailable'})
-
-
-def _origin_identity(value):
-    """防御性校验固定源站读取器返回的身份形状；非法返回 None。"""
-    if not isinstance(value, dict):
-        return None
-    commit, run = value.get('commit'), value.get('run')
-    if isinstance(commit, str) and COMMIT_RE.fullmatch(commit) and isinstance(run, str) and RUN_RE.fullmatch(run):
-        return {'commit': commit, 'run': run}
-    return None
 
 
 def collect_origin(origin_reader, sleep=time.sleep):
@@ -320,18 +273,17 @@ def collect_origin(origin_reader, sleep=time.sleep):
     墙钟闹钟双重约束。
     """
     try:
-        first = _origin_identity(origin_reader())
+        first = _ORIGIN.identity(origin_reader())
+        if first is None:
+            return {'status': 'invalid'}
+        sleep(VERSION_GAP)
+        second = _ORIGIN.identity(origin_reader())
+        if second is None:
+            return {'status': 'invalid'}
+    except ProbeDeadline:
+        raise
     except Exception:
         return {'status': 'unavailable'}
-    if first is None:
-        return {'status': 'invalid'}
-    sleep(VERSION_GAP)
-    try:
-        second = _origin_identity(origin_reader())
-    except Exception:
-        return {'status': 'unavailable'}
-    if second is None:
-        return {'status': 'invalid'}
     if first != second:
         return {'status': 'unstable'}
     return {'status': 'verified', 'commit': first['commit'], 'run': first['run']}
@@ -562,8 +514,8 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
     probe_surface(fetcher, progress['checks'])
     # 域名版本两次都因网络/超时拿不到响应时，补充独立固定源站证据（证书失败不触发）。
     # 这只是「服务端是否切到这个包」的旁证；学生域名可访问性仍单列待核实，状态不变。
-    if origin_reader is not None and err1 in ('probe_network', 'probe_timeout') \
-            and err2 in ('probe_network', 'probe_timeout'):
+    eligible = {'probe_network', 'probe_timeout', 'version_tls_eof'}
+    if origin_reader is not None and err1 in eligible and err2 in eligible:
         progress['origin'] = collect_origin(origin_reader, sleep)
     return _classify(progress, publish_state, publish_outcome)
 
@@ -686,7 +638,7 @@ def main():
                 return fetch(opener, path, deadline)
 
             result = collect(publish_state, publish_outcome, expected_commit, expected_run,
-                             fetcher, progress=progress, origin_reader=_origin_reader())
+                             fetcher, progress=progress, origin_reader=_ORIGIN.read_pinned_version)
     except Exception as error:
         # 公网采集异常不能掩盖回退失败等已知结论，也不凭成功退出码声称线上已验证。
         # 用同一套判定优先级恢复已完成的 checks 与校验过的版本身份；只输出固定原因码。
