@@ -293,6 +293,11 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-selected-quiet { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .intake-delete-progress { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 0 4px 8px; font-size: 14px; line-height: 1.4; color: var(--sel-muted); }
 .intake-delete-progress ion-spinner { width: 16px; height: 16px; }
+/* #304: 录入页移出已入本题后的就地撤销。录入页放在底栏里，首页放在列表上方；同一份提示，
+   只有当前可见页显示，与 #290 的底部 Toast 互不替换。颜色走主题变量，明暗模式都可用。 */
+.intake-removal-undo { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 0 4px 8px; font-size: 14px; line-height: 1.4; color: var(--sel-muted); }
+.intake-removal-undo-button { border: 0; background: transparent; color: var(--ion-color-primary); font: inherit; font-weight: 600; min-height: 36px; padding: 0 8px; cursor: pointer; }
+.home .intake-removal-undo { margin: 8px 20px 0; }
 .candidate-detail { padding: 8px 20px 32px; }
 .candidate-detail h2 { margin: 4px 0 8px; font-size: 22px; font-weight: 700; }
 .candidate-detail h3 { margin: 18px 0 6px; font-size: 13px; font-weight: 600; color: var(--sel-muted); }

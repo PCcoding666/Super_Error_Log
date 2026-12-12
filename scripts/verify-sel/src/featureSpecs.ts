@@ -36,7 +36,7 @@ export const FEATURE_SPECS: readonly FeatureSpec[] = [
       'candidate-delete', 'candidate-delete-selected', 'candidate-detail', 'candidate-detail-close',
       'candidate-detail-sheet', 'capture-set-done', 'day-filter-date', 'day-filter-empty',
       'day-filter-next', 'day-filter-prev', 'day-filter-toggle', 'detail-select',
-      'intake-done', 'intake-hint', 'intake-question', 'pick-checkbox',
+      'intake-done', 'intake-hint', 'intake-question', 'intake-removal-undo', 'intake-removal-undo-button', 'pick-checkbox',
       'pick-page', 'pick-submit', 'question-delete', 'question-swipe-delete', 'upload-retry',
     ],
   },
@@ -71,7 +71,7 @@ export const FEATURE_SPECS: readonly FeatureSpec[] = [
     routes: ['/s/'],
     testids: [
       'back-link', 'capture-add', 'corner-search', 'discard-selected', 'empty-notebook',
-      'home-skeleton', 'intake-done', 'intake-hint', 'item-card', 'notebook-filters',
+      'home-skeleton', 'intake-done', 'intake-hint', 'intake-removal-undo', 'intake-removal-undo-button', 'item-card', 'notebook-filters',
       'settings-link', 'stage-filter', 'subject-switch', 'tag-filter',
     ],
   },

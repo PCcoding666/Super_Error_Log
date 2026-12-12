@@ -14,6 +14,8 @@ import { api } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
 import { useRemovalTarget } from '../lib/useRemovalTarget';
 import { restoreRemoved } from '../lib/detailRemoval';
+import { useIntakeRemovalUndo } from '../lib/useIntakeRemovalUndo';
+import { IntakeRemovalUndo } from '../components/IntakeRemovalUndo';
 import { useLoad, useLocalPreference } from '../lib/hooks';
 import { notebookRowText } from '../lib/notebookRow';
 
@@ -57,6 +59,8 @@ export function HomePage(): ReactNode {
     navigate(`${location.pathname}${location.search}`, { replace: true, state: null });
   }, [intakeNotice, location.pathname, location.search, navigate]);
   useRemovalTarget('/', showToast, reload);
+  // #304：录入页移出的撤销在首页承接同一份剩余时间；只在首页可见时显示，与 #290 的底部提示互不替换。
+  const intakeUndo = useIntakeRemovalUndo('/', message => showToast(message), reload);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
   const capture = useCaptureSession();
   // routerLink 会把 ion-button 画成 shadow DOM 里的 <a href>。点在图标上时，iOS 会先给按钮
@@ -243,6 +247,7 @@ export function HomePage(): ReactNode {
       </> : null}
       {searchOpen || query.q ? <IonSearchbar value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
         onIonInput={event => patch({ q: String(event.detail.value ?? '') })} onIonCancel={() => { setSearchOpen(false); patch({ q: '' }); }} className="home-search" /> : null}
+      {intakeUndo.count > 0 ? <IntakeRemovalUndo count={intakeUndo.count} onUndo={intakeUndo.undo} /> : null}
       {data && (data.finding || data.pendingIntake) ? <IonList inset lines="none" className="intake-hint">
         <IonItem routerLink="/new" detail data-testid="intake-hint"><IonLabel>{data.finding ? `AI 正在找题（${data.finding} 张照片）` : `照片里还有 ${data.pendingIntake} 道没收进错题本`}</IonLabel></IonItem>
       </IonList> : null}

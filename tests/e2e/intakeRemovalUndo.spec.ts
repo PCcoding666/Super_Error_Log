@@ -1,0 +1,389 @@
+/** #304 — 录入页移出已入本题后的就地撤销。自包含合成网关（临时端口），不依赖固定端口服务器。
+ * 覆盖：点按 / 侧滑移出后撤销、取消与失败不提示、连续移出与跨页撤销、部分失败重试、
+ * 与 #290 详情撤销共存、请求晚到、刷新不重播、换账号不保留。 */
+import sharp from 'sharp';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { materialGateway, type MaterialGateway } from '../helpers/materialGateway.js';
+import type { FixturePage } from './materialFixture.js';
+
+test.use({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 }, serviceWorkers: 'block', expect: { timeout: 10_000 } });
+
+const filed = (marker: string, n: number): FixturePage['parts'] => [
+  { role: 'question', number: String(n), text: `${marker} 计算 ${n}${n}+${n}。` },
+  { role: 'teacher_mark', number: String(n), text: '×' },
+];
+
+async function jpeg(background: string) {
+  return { name: 'synthetic.jpg', mimeType: 'image/jpeg', buffer: await sharp({ create: { width: 240, height: 320, channels: 3, background } }).jpeg().toBuffer() };
+}
+
+async function login(page: Page, base: string, code: string): Promise<void> {
+  await page.goto(base + '/s/');
+  await page.getByLabel('12 位邀请码').fill(code);
+  await page.getByRole('button', { name: '进入我的错题本' }).tap();
+  await page.getByRole('button', { name: '初中', exact: true }).tap();
+  await expect(page.getByTestId('empty-notebook')).toBeVisible();
+}
+
+async function uploadAndWait(page: Page, g: MaterialGateway, candidateCount: number): Promise<void> {
+  await page.locator('#home-capture-input').setInputFiles(await jpeg('#efe9dd'));
+  await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+  await expect(page.getByTestId('pick-candidate')).toHaveCount(candidateCount, { timeout: 30_000 });
+  await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state))), { timeout: 30_000 }).toBe(true);
+}
+
+async function fileChecked(page: Page, count: number): Promise<void> {
+  await expect(page.getByTestId('pick-submit')).toHaveText(`仅加入本页 ${count} 道`);
+  await page.getByTestId('pick-submit').tap();
+  await expect(page.getByTestId('intake-question')).toHaveCount(count, { timeout: 20_000 });
+}
+
+const question = (page: Page, marker: string): Locator => page.getByTestId('intake-question').filter({ hasText: marker });
+const sliding = (page: Page, marker: string): Locator => page.locator('ion-item-sliding', { hasText: marker });
+const banner = (page: Page): Locator => page.getByTestId('intake-removal-undo');
+const undoButton = (page: Page): Locator => page.getByTestId('intake-removal-undo-button');
+const openSheet = (page: Page): Locator => page.locator('ion-action-sheet:not(.overlay-hidden)').last();
+const sheetButton = (page: Page, name: string): Locator => openSheet(page).getByRole('button', { name, exact: true });
+
+async function tapDelete(page: Page, marker: string): Promise<void> {
+  await question(page, marker).getByTestId('question-delete').tap();
+  await sheetButton(page, '移出错题本').tap();
+}
+
+async function swipeDelete(page: Page, marker: string): Promise<void> {
+  const row = sliding(page, marker);
+  await row.evaluate(async element => {
+    await (element as HTMLElement & { open: (side: string) => Promise<void> }).open('end');
+  });
+  await row.getByTestId('question-swipe-delete').tap();
+}
+
+/** 收集移出 / 恢复请求的精确 ID，供逐条断言。 */
+function collectors(page: Page) {
+  const discards: string[] = [];
+  const restores: string[] = [];
+  page.on('request', request => {
+    if (request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith('/items/discard')) discards.push(...(request.postDataJSON().ids as string[]));
+    const restore = /^\/s\/api\/items\/([^/]+)\/restore$/.exec(path);
+    if (restore) restores.push(restore[1]!);
+  });
+  return { discards, restores };
+}
+
+test('点按与侧滑移出后就地撤销：恢复后两页一致，已录题不变成待加入，原图笔记可读', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: [...filed('UNDO-TAP', 1), ...filed('UNDO-SWIPE', 2), ...filed('UNDO-KEEP', 3)] }] });
+  const { discards, restores } = collectors(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 3);
+    await fileChecked(page, 3);
+
+    // 先给 UNDO-TAP 写一条笔记并记下原图，恢复后必须原样可读。
+    const noteText = '先把加数写在同一列。';
+    await question(page, 'UNDO-TAP').getByText(/UNDO-TAP/).tap();
+    const note = page.getByRole('textbox', { name: '我的笔记', exact: true });
+    await note.fill(noteText);
+    await expect(page.getByTestId('remark-status')).toHaveText('已保存');
+    const photo = page.getByTestId('item-photo').first().locator('img');
+    const src = await photo.getAttribute('src');
+    expect(src).toBeTruthy();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/s\/new$/);
+
+    // 点按：确认文案明确「移出错题本」，成功后原地出现撤销。
+    await question(page, 'UNDO-TAP').getByTestId('question-delete').tap();
+    await expect(openSheet(page)).toContainText('把这道题移出错题本？');
+    await expect(openSheet(page)).toContainText('原图保留，移出后可立即撤销。');
+    await sheetButton(page, '移出错题本').tap();
+    await expect(question(page, 'UNDO-TAP')).toHaveCount(0);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+
+    // 取消不产生撤销。
+    await question(page, 'UNDO-SWIPE').getByTestId('question-delete').tap();
+    await sheetButton(page, '取消').tap();
+    await expect(question(page, 'UNDO-SWIPE')).toBeVisible();
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+
+    // 侧滑直接移出，数量累加。
+    await swipeDelete(page, 'UNDO-SWIPE');
+    await expect(question(page, 'UNDO-SWIPE')).toHaveCount(0);
+    await expect(banner(page)).toContainText('从录入页移出 2 道');
+
+    // 一次撤销恢复两题；无关题 never touched。
+    await undoButton(page).tap();
+    for (const marker of ['UNDO-TAP', 'UNDO-SWIPE']) {
+      const row = question(page, marker);
+      await expect(row).toBeVisible();
+      await expect(row.getByTestId('intake-filed-tag')).toHaveText('已加入');
+    }
+    await expect(page.getByTestId('pick-candidate')).toHaveCount(0);
+    await expect(banner(page)).toHaveCount(0);
+    expect(discards).toHaveLength(2);
+    expect(restores).toEqual(discards);
+
+    // 完成回首页：两页一致，撤销入口不再保留。
+    await page.getByTestId('intake-done').tap();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    await expect(page.getByTestId('item-card')).toHaveCount(3);
+    for (const marker of ['UNDO-TAP', 'UNDO-SWIPE', 'UNDO-KEEP']) await expect(page.getByTestId('item-card').filter({ hasText: marker })).toHaveCount(1);
+    await expect(banner(page)).toHaveCount(0);
+
+    await page.getByTestId('item-card').filter({ hasText: 'UNDO-TAP' }).tap();
+    await expect(note).toHaveValue(noteText);
+    await expect(photo).toHaveAttribute('src', src!);
+  } finally { await g.close(); }
+});
+
+test('取消或移出失败不出现撤销；未入本候选的删除确认不受影响', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: [
+    ...filed('STAY-FILED', 1),
+    { role: 'question', number: '2', text: 'STAY-CANDIDATE 计算 2+2。' },
+  ] }] });
+  const { discards } = collectors(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 1);
+    const row = question(page, 'STAY-FILED');
+
+    await row.getByTestId('question-delete').tap();
+    await sheetButton(page, '取消').tap();
+    await expect(row).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+
+    // HTTP 200 但没移出：显示原因，不提示撤销。
+    await page.route('**/s/api/items/discard', route => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ removed: [], failed: [{ id: route.request().postDataJSON().ids[0], message: '这道题暂时不能移出，请稍后重试。' }] }),
+    }), { times: 1 });
+    await tapDelete(page, 'STAY-FILED');
+    await expect(page.getByText('这道题暂时不能移出，请稍后重试。')).toBeVisible();
+    await expect(row).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+
+    // 请求失败：同样不提示撤销，行恢复可见。
+    await page.route('**/s/api/items/discard', route => route.abort(), { times: 1 });
+    await tapDelete(page, 'STAY-FILED');
+    await expect(row).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    expect(discards).toHaveLength(2);
+
+    // 未入本候选：仍是原确认文案与「删除」按钮，走 dismiss-candidates，不产生撤销。
+    const candidate = page.getByTestId('pick-candidate').filter({ hasText: 'STAY-CANDIDATE' });
+    await candidate.getByTestId('candidate-detail').tap();
+    await page.getByTestId('candidate-detail-sheet').getByTestId('candidate-delete').tap();
+    await expect(openSheet(page)).toContainText('去掉这道还没加入的题？');
+    await expect(openSheet(page)).toContainText('不会加入错题本');
+    await sheetButton(page, '删除').tap();
+    await expect(candidate).toHaveCount(0);
+    await expect(row).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    expect(discards).toHaveLength(2);
+  } finally { await g.close(); }
+});
+
+test('两题间隔 2 秒移出：第 3 秒一次撤销各恢复一次；第 7 秒只有第二题可撤销', async ({ page }) => {
+  test.setTimeout(240_000);
+  const g = await materialGateway({ pages: [{ parts: [...filed('STAGGER-A', 1), ...filed('STAGGER-B', 2)] }] });
+  const { discards, restores } = collectors(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 2);
+
+    // 第一轮：t0 移出 A，2 秒后移出 B，约第 3 秒一次撤销 → 两题各恢复一次。
+    const first = page.waitForResponse('**/s/api/items/discard');
+    await tapDelete(page, 'STAGGER-A');
+    await first;
+    const t0 = Date.now();
+    await page.waitForTimeout(2000);
+    await tapDelete(page, 'STAGGER-B');
+    await expect(banner(page)).toContainText('从录入页移出 2 道', { timeout: 10_000 });
+    await page.waitForTimeout(1000);
+    await undoButton(page).tap();
+    await expect(question(page, 'STAGGER-A')).toBeVisible();
+    await expect(question(page, 'STAGGER-B')).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    expect(restores).toEqual([discards[0], discards[1]]);
+
+    // 第二轮：同样间隔移出；第 7 秒 A 已过期，提示只剩 1 道，撤销只恢复 B。
+    const second = page.waitForResponse('**/s/api/items/discard');
+    await tapDelete(page, 'STAGGER-A');
+    await second;
+    const t1 = Date.now();
+    await page.waitForTimeout(2000);
+    await tapDelete(page, 'STAGGER-B');
+    await page.waitForTimeout(5000);
+    await expect(banner(page)).toContainText('从录入页移出 1 道', { timeout: 10_000 });
+    await undoButton(page).tap();
+    await expect(question(page, 'STAGGER-B')).toBeVisible();
+    await expect(question(page, 'STAGGER-A')).toHaveCount(0);
+    await expect(banner(page)).toHaveCount(0);
+    expect(restores).toEqual([discards[0], discards[1], discards[3]]);
+    expect(discards[2]).toBe(discards[0]);
+    expect(discards[3]).toBe(discards[1]);
+
+    // 首页一致：过期的 A 不会被悄悄恢复。
+    await page.getByTestId('intake-done').tap();
+    await expect(page.getByTestId('item-card').filter({ hasText: 'STAGGER-B' })).toHaveCount(1);
+    await expect(page.getByTestId('item-card').filter({ hasText: 'STAGGER-A' })).toHaveCount(0);
+  } finally { await g.close(); }
+});
+
+test('完成回首页承接同一份剩余时间；切页与数据重载不续时', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: [
+    ...filed('CARRY-HOME', 1),
+    { role: 'question', number: '2', text: 'CARRY-PENDING 计算 2+2。' },
+  ] }] });
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 1);
+
+    const response = page.waitForResponse('**/s/api/items/discard');
+    await tapDelete(page, 'CARRY-HOME');
+    await response;
+    const t0 = Date.now();
+    await page.getByTestId('intake-done').tap();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    // 首页只保留一个可用入口。
+    await expect(banner(page)).toHaveCount(1);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+
+    // 再进录入页（SPA 导航）：仍显示剩余时间，不重新计时。
+    await page.getByTestId('intake-hint').tap();
+    await expect(page).toHaveURL(/\/s\/new$/);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+    // 数据重载（日期筛选开关）不续时。等开关状态落定再点第二次，避免连点竞态。
+    await page.getByTestId('day-filter-toggle').tap();
+    await expect(page.getByTestId('day-filter-date')).toBeVisible();
+    await page.getByTestId('day-filter-toggle').tap();
+    await expect(page.getByTestId('day-filter-date')).toHaveCount(0);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+
+    // 从成功时刻起 6 秒到期：切页、重载都没有延长它。
+    await page.waitForTimeout(Math.max(0, 7500 - (Date.now() - t0)));
+    await expect(banner(page)).toHaveCount(0);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    await expect(banner(page)).toHaveCount(0);
+    await expect(page.getByTestId('item-card')).toHaveCount(0);
+  } finally { await g.close(); }
+});
+
+test('部分恢复失败：只对失败项给一次新的 6 秒重试，请求 ID 与次数精确', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: [...filed('RETRY-A', 1), ...filed('RETRY-B', 2), ...filed('RETRY-KEEP', 3)] }] });
+  const { discards, restores } = collectors(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 3);
+    await fileChecked(page, 3);
+    await tapDelete(page, 'RETRY-A');
+    await swipeDelete(page, 'RETRY-B');
+    await expect(banner(page)).toContainText('从录入页移出 2 道');
+    const [idA, idB] = discards;
+
+    let failedOnce = false;
+    await page.route('**/s/api/items/*/restore', route => {
+      const id = new URL(route.request().url()).pathname.split('/')[4]!;
+      if (id === idA && !failedOnce) { failedOnce = true; return route.abort(); }
+      return route.continue();
+    });
+    await undoButton(page).tap();
+    await expect(page.getByText('1 道题没能恢复，可以再试一次。')).toBeVisible();
+    await expect(question(page, 'RETRY-B')).toBeVisible();
+    await expect(question(page, 'RETRY-A')).toHaveCount(0);
+    // 重试入口只含失败项，且是新的 6 秒。
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+    expect(restores).toEqual([idA, idB]);
+
+    await undoButton(page).tap();
+    await expect(question(page, 'RETRY-A')).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+    expect(restores).toEqual([idA, idB, idA]);
+    // 无关题始终未被恢复。
+    const keepId = String((await g.snapshot()).error_item!.find(item => String(item.text_excerpt).includes('RETRY-KEEP'))!.id);
+    expect(restores).not.toContain(keepId);
+    await expect(question(page, 'RETRY-KEEP')).toBeVisible();
+  } finally { await g.close(); }
+});
+
+test('与 #290 详情撤销同时存在：互不替换，各恢复各的', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: [...filed('COEXIST-A', 1), ...filed('COEXIST-B', 2)] }] });
+  const { discards, restores } = collectors(page);
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 2);
+
+    // 详情移出 A：#290 把一次性撤销交回录入页（底部 Toast）。
+    await question(page, 'COEXIST-A').getByText(/COEXIST-A/).tap();
+    await expect(page).toHaveURL(/\/s\/q\//);
+    await page.getByTestId('discard').tap();
+    await openSheet(page).getByRole('button', { name: '移除', exact: true }).tap();
+    await expect(page).toHaveURL(/\/s\/new$/);
+    const detailUndo = page.getByRole('button', { name: '撤销', exact: true });
+    await expect(detailUndo).toBeVisible();
+
+    // 录入页再移出 B：页内提示与 #290 底部提示同时可见。
+    await tapDelete(page, 'COEXIST-B');
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+    await expect(detailUndo).toBeVisible();
+
+    await undoButton(page).tap();
+    await expect(question(page, 'COEXIST-B')).toBeVisible();
+    await expect(detailUndo).toBeVisible();
+    expect(restores).toEqual([discards[1]]);
+
+    await detailUndo.tap();
+    await expect(question(page, 'COEXIST-A')).toBeVisible();
+    expect(restores).toEqual([discards[1], discards[0]]);
+    await expect(banner(page)).toHaveCount(0);
+    await expect(detailUndo).toHaveCount(0);
+  } finally { await g.close(); }
+});
+
+test('请求晚到按当前可见页承接；刷新不重播；换账号不保留', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: filed('LATE-ONE', 1) }] });
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 1);
+    await fileChecked(page, 1);
+
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/s/api/items/discard', async route => { await gate; await route.continue(); }, { times: 1 });
+    const request = page.waitForRequest('**/s/api/items/discard');
+    await question(page, 'LATE-ONE').getByTestId('question-delete').tap();
+    await sheetButton(page, '移出错题本').tap();
+    await request;
+    // 移出还没返回就点完成：晚到的成功在首页承接。
+    await page.getByTestId('intake-done').tap();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    release();
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+
+    // 刷新：内存清空，不重播撤销；服务端移出仍然有效。
+    await page.reload();
+    await expect(banner(page)).toHaveCount(0);
+    await expect(page.getByTestId('empty-notebook')).toBeVisible();
+
+    // 换账号（整页登录跳转）：上一位学生的撤销不会带给下一位。
+    await page.getByTestId('settings-link').tap();
+    await page.getByTestId('logout').tap();
+    await expect(page.getByRole('heading', { name: '输入邀请码' })).toBeVisible();
+    await page.getByLabel('12 位邀请码').fill(g.codes[1]!);
+    await page.getByRole('button', { name: '进入我的错题本' }).tap();
+    await page.getByRole('button', { name: '初中', exact: true }).tap();
+    await expect(page.getByTestId('empty-notebook')).toBeVisible();
+    await expect(banner(page)).toHaveCount(0);
+  } finally { await g.close(); }
+});

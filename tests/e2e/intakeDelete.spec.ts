@@ -121,7 +121,7 @@ test('select-all still only adds, candidates delete without filing, filed questi
     expect(posts.some(entry => entry.path.endsWith('/items/discard'))).toBe(false);
     expect(new URL(page.url()).pathname).toBe('/s/new');
     await visible.getByTestId('question-delete').click();
-    await sheetButton(page, '删除').click();
+    await sheetButton(page, '移出错题本').click();
     await expect(page.getByText('FILED-VISIBLE')).toHaveCount(0);
     await expect.poll(() => posts.some(entry => entry.path.endsWith('/items/discard'))).toBe(true);
 
