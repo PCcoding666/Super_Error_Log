@@ -326,8 +326,8 @@ export function ItemPage(): ReactNode {
 
         <h2 className="item-section-title">正确答案</h2>
         <IonList inset lines="full" className="item-section">
-          <IonItem button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
-            <IonLabel className="ion-text-wrap">查看答案和解题过程<p>{answerNote}</p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
+          <IonItem className="detail-status" button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
+            <IonLabel className="ion-text-wrap">查看答案和解题过程<p><span className="detail-note">{answerNote}</span></p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
             {insight?.state === 'failed' && insight.retryable ? <IonButton slot="end" size="small" onClick={event => { event.stopPropagation(); retryInsight(); }} data-testid="insight-retry">重试</IonButton> : null}
           </IonItem>
           <IonItem button detail={false} disabled={uploadingAnswer} onClick={() => answerInput.current?.click()} data-testid="answer-photo-add">
@@ -341,25 +341,26 @@ export function ItemPage(): ReactNode {
 
         <h2 className="item-section-title">讲解视频</h2>
         <IonList inset lines="full" className="item-section">
-          <IonItem data-testid="item-explainer">
+          <IonItem className="detail-status" data-testid="item-explainer">
             <IonLabel className="ion-text-wrap">
-              {explainer === null ? <p className="muted" data-testid="explainer-status">稍后就好</p>
-                : explainer.state === 'unavailable' ? <p className="muted" data-testid="explainer-status">{explainer.message}</p>
+              {/* #306 状态文字放在段内 span 上自带语义色：Ionic 会给 ion-label 的直接子段落刷灰，盖掉段上的 .muted / .tone-orange。 */}
+              {explainer === null ? <p className="muted" data-testid="explainer-status"><span className="detail-note">稍后就好</span></p>
+                : explainer.state === 'unavailable' ? <p className="muted" data-testid="explainer-status"><span className="detail-note">{explainer.message}</span></p>
                 : explainer.state === 'none' ? <>
                   <IonButton size="small" onClick={() => requestExplainer(false)} data-testid="explainer-generate">生成讲解视频</IonButton>
-                  <p className="muted" data-testid="explainer-status">今天还能生成 {explainer.remainingToday} 条</p>
+                  <p className="muted" data-testid="explainer-status"><span className="detail-note">今天还能生成 {explainer.remainingToday} 条</span></p>
                 </>
-                : explainer.state === 'queued' || explainer.state === 'generating' ? <p className="explainer-progress" data-testid="explainer-status"><IonSpinner name="dots" aria-hidden /> {explainer.stage === 'voice' ? '正在配音…' : '正在写讲解稿…'}</p>
+                : explainer.state === 'queued' || explainer.state === 'generating' ? <p className="explainer-progress" data-testid="explainer-status"><IonSpinner name="dots" aria-hidden /> <span className="detail-note">{explainer.stage === 'voice' ? '正在配音…' : '正在写讲解稿…'}</span></p>
                 : explainer.state === 'ready' ? <>
                   <IonButton size="small" onClick={() => setPlayerOpen(true)} data-testid="explainer-play">播放讲解视频</IonButton>
-                  {explainer.warnings.map(warning => <p key={warning} className="item-hint tone-orange">{warning}</p>)}
-                  <p className="muted" data-testid="explainer-status">AI 讲解，仅供参考</p>
+                  {explainer.warnings.map(warning => <p key={warning} className="item-hint"><span className="tone-orange">{warning}</span></p>)}
+                  <p className="muted" data-testid="explainer-status"><span className="detail-note">AI 讲解，仅供参考</span></p>
                 </>
                 : explainer.state === 'failed' ? <>
-                  <p data-testid="explainer-status">{explainer.message}</p>
+                  <p data-testid="explainer-status"><span className="detail-note">{explainer.message}</span></p>
                   {explainer.retryable ? <IonButton size="small" onClick={() => requestExplainer(true)} data-testid="explainer-retry">重试</IonButton> : null}
                 </>
-                : explainer.state === 'limit' ? <p className="muted" data-testid="explainer-status">{explainer.message}</p> : null}
+                : explainer.state === 'limit' ? <p className="muted" data-testid="explainer-status"><span className="detail-note">{explainer.message}</span></p> : null}
               <TraceBadge trace={explainer?.trace} label="讲解" />
             </IonLabel>
           </IonItem>
