@@ -27,7 +27,7 @@ RUN = '123-1'
 OTHER_COMMIT = 'b' * 40
 OTHER_RUN = '999-1'
 # 哨兵：模拟学生隐私/邀请码/密钥/任意标签，绝不允许出现在任何输出里。
-SENTINELS = ['张三同学', 'ABCD-EFGH-IJKL', '-----BEGIN PRIVATE KEY-----',
+SENTINELS = ['SYNTHETIC_PRIVATE_TEXT', 'SYNTHETIC_INVITE_FIELD', 'DUMMY_PRIVATE_FIELD',
              'secret-token-xyz', '任意标签<script>alert(1)</script>']
 LOGIN_HTML = ('<!doctype html><html><head>'
               '<link rel="stylesheet" href="/s/assets/app.0123456789.css">'
@@ -37,7 +37,7 @@ LOGIN_HTML = ('<!doctype html><html><head>'
               '</body></html>').encode('utf-8')
 JS_BODY = b'console.log("app");'
 CSS_BODY = b'.x{color:red}'
-MANIFEST = json.dumps({'start_url': '/s/', 'scope': '/s/',
+MANIFEST = json.dumps({'start_url': '/s/', 'scope': '/s/', 'display': 'standalone',
                        'icons': [{'src': '/s/assets/icon-192.png'}]}).encode('utf-8')
 HELP_HTML = '<!doctype html><html><head><title>超级错题本</title></head><body>超级错题本</body></html>'.encode('utf-8')
 
@@ -153,12 +153,12 @@ class VersionJudgment(unittest.TestCase):
         self.assertEqual(result['state'], 'unknown')
         self.assertIn('version_invalid', result['reasons'])
 
-    def test_null_version_fields_is_drift(self):
+    def test_null_version_fields_are_unknown(self):
         routes = good_routes()
         routes['/s/version'] = [ev.Response(200, 'application/json', version_body(commit=None, run=None)),
                                 ev.Response(200, 'application/json', version_body(commit=None, run=None))]
         result, _ = run_collect(routes)
-        self.assertEqual(result['state'], 'drift')
+        self.assertEqual(result['state'], 'unknown')
         self.assertEqual(result['online'], {'commit': None, 'run': None})
 
     def test_version_unavailable_surface_ok_is_unknown(self):
@@ -288,11 +288,11 @@ class TransportAndTimeout(unittest.TestCase):
 
 
 class PublishStateSemantics(unittest.TestCase):
-    def test_superseded_skips_probe_exit0(self):
+    def test_superseded_collects_online_evidence_exit0(self):
         result, fetcher = run_collect(good_routes(), publish='superseded')
         self.assertEqual(result['state'], 'superseded')
         self.assertEqual(result['exit_code'], 0)
-        self.assertEqual(fetcher.paths, [])  # 接替不探测、不误报
+        self.assertEqual(fetcher.paths.count('/s/version'), 2)
         self.assertIn('publish_superseded', result['reasons'])
 
     def test_failed_preserves_failure_exit1(self):
@@ -311,17 +311,63 @@ class PublishStateSemantics(unittest.TestCase):
         self.assertEqual(result['state'], 'rolled_back')
         self.assertEqual(result['exit_code'], 1)
 
+    def test_rollback_summary_is_explicit(self):
+        for publish, expected in [('failed', 'not_needed'), ('rolled_back', 'succeeded'),
+                                  ('rollback_failed', 'failed'), ('timeout', 'unknown')]:
+            result, _ = run_collect(good_routes(), publish=publish, outcome='failure')
+            line, *_ = ev.render(result, COMMIT, RUN)
+            payload = json.loads(line.split(' ', 1)[1])
+            self.assertEqual(payload['rollback'], expected)
+            self.assertEqual(payload['publish'], publish)
+            self.assertEqual(result['exit_code'], 1)
+
+    def test_failure_cannot_become_verified(self):
+        result, _ = run_collect(good_routes(), publish='deployed', outcome='failure')
+        self.assertEqual(result['state'], 'unknown')
+        self.assertEqual(result['exit_code'], 1)
+
+    def test_follow_up_requires_online_ancestry_and_healthy_surface(self):
+        self.assertEqual(ev.follow_up('behind', 'failure', 'ok'), 'action_required')
+        self.assertEqual(ev.follow_up('ahead', 'failure', 'ok'), 'covered')
+        self.assertEqual(ev.follow_up('identical', 'success', 'ok'), 'covered')
+        self.assertEqual(ev.follow_up('ahead', 'success', 'bad'), 'action_required')
+        self.assertEqual(ev.follow_up('ahead', 'success', 'unknown'), 'pending')
+        self.assertEqual(ev.follow_up('behind', 'success', 'ok'), 'pending')
+        self.assertEqual(ev.follow_up('unknown', 'failure', 'ok'), 'pending')
+
+    def test_transient_retry_is_bounded_and_never_retries_bad_content(self):
+        for problem, calls, state in [
+            ([(None, 'probe_network'), ev.Response(200, 'text/html', LOGIN_HTML)], 2, 'verified'),
+            ((None, 'probe_network'), 2, 'unknown'),
+            (ev.Response(200, 'text/html', b'bad'), 1, 'probe_failed'),
+        ]:
+            routes = good_routes()
+            routes['/s/new'] = problem
+            result, fetcher = run_collect(routes)
+            self.assertEqual(fetcher.paths.count('/s/new'), calls)
+            self.assertEqual(result['state'], state)
+
+    def test_missing_login_script_and_non_standalone_are_not_verified(self):
+        for path, resp in [
+            ('/s/', ev.Response(200, 'text/html', LOGIN_HTML.replace(b'.js"', b'.txt"'))),
+            ('/s/manifest.webmanifest', ev.Response(200, 'application/manifest+json', MANIFEST.replace(b'standalone', b'browser'))),
+        ]:
+            routes = good_routes()
+            routes[path] = resp
+            result, _ = run_collect(routes)
+            self.assertEqual(result['state'], 'probe_failed')
+
     def test_timeout_publish_exit1_even_if_version_matches(self):
         result, _ = run_collect(good_routes(), publish='timeout', outcome='failure')
         self.assertEqual(result['state'], 'timeout')
         self.assertEqual(result['exit_code'], 1)
         self.assertIn('publish_timeout', result['reasons'])
 
-    def test_unknown_publish_no_probe(self):
+    def test_unknown_publish_keeps_public_checks(self):
         result, fetcher = run_collect(good_routes(), publish='', outcome='failure')
         self.assertEqual(result['state'], 'unknown')
         self.assertEqual(result['exit_code'], 1)
-        self.assertEqual(fetcher.paths, [])
+        self.assertEqual(fetcher.paths.count('/s/version'), 2)
 
     def test_invalid_identity_is_unknown_exit1(self):
         result, fetcher = run_collect(good_routes(), commit='short', run='bad')
@@ -352,17 +398,20 @@ class OutputSanitization(unittest.TestCase):
             for sentinel in SENTINELS:
                 self.assertNotIn(sentinel, blob)
         # 只允许固定原因码与校验过的版本标识。
-        self.assertRegex(line, r'^SEL_RELEASE_EVIDENCE v1 state=\w+ publish=\w+ '
-                               r'commit=[0-9a-f]{40} run=[0-9]+-[0-9]+ '
-                               r'online_commit=(?:[0-9a-f]{40}|none) '
-                               r'online_run=(?:[0-9]+-[0-9]+|none) reasons=[a-z_,]+$')
+        self.assertTrue(line.startswith('SEL_RELEASE_EVIDENCE '))
+        payload = json.loads(line.split(' ', 1)[1])
+        self.assertEqual(payload['schema'], 1)
+        self.assertEqual(payload['commit'], COMMIT)
+        self.assertEqual(payload['online_commit'], COMMIT)
+        self.assertEqual(payload['checks']['notebook'], 'notebook_leak')
+        self.assertEqual(set(payload['checks']), set(ev.CHECK_LABELS))
 
     def test_reason_codes_are_whitelisted(self):
         routes = good_routes()
         routes['/v1/health'] = ev.Response(200, '', b'')
         result, _ = run_collect(routes)
         line, _, _ = ev.render(result, COMMIT, RUN)
-        reasons = line.split('reasons=')[1].split(',')
+        reasons = json.loads(line.split(' ', 1)[1])['reasons']
         for code in reasons:
             self.assertIn(code, ev.REASON_CODES)
 
@@ -374,9 +423,9 @@ class OutputSanitization(unittest.TestCase):
         for blob in (line, log_text, summary):
             self.assertNotIn('<script>', blob)
             self.assertNotIn('rm -rf', blob)
-        self.assertIn('publish=unknown', line)
-        self.assertIn('commit=none', line)
-        self.assertIn('run=none', line)
+        self.assertEqual(json.loads(line.split(' ', 1)[1])['publish'], 'unknown')
+        self.assertEqual(json.loads(line.split(' ', 1)[1])['commit'], 'none')
+        self.assertEqual(json.loads(line.split(' ', 1)[1])['run'], 'none')
 
     def test_main_writes_sanitized_log_summary_output(self):
         routes = good_routes()
@@ -403,7 +452,7 @@ class OutputSanitization(unittest.TestCase):
             for blob in (stdout, summary, output):
                 for sentinel in SENTINELS:
                     self.assertNotIn(sentinel, blob)
-            self.assertIn('SEL_RELEASE_EVIDENCE v1 state=probe_failed', stdout)
+            self.assertEqual(json.loads(stdout.splitlines()[0].split(' ', 1)[1])['state'], 'probe_failed')
             self.assertIn('学生影响', stdout)
             self.assertIn('行动建议', stdout)
             self.assertIn('sel_release_state=probe_failed', output)

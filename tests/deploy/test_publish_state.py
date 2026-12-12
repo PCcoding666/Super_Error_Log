@@ -4,6 +4,7 @@
 覆盖接替、已部署、已回退、未上线分类与退出码，以及无 GITHUB_OUTPUT 的向后兼容。
 失败/超时分支的接线用静态断言（避免真实等待 1050 秒）。
 """
+import json
 import os
 from pathlib import Path
 import re
@@ -12,7 +13,7 @@ import tempfile
 import unittest
 
 PUBLISH = Path(__file__).resolve().parents[2] / 'deploy/ci/publish.sh'
-ENUM = {'superseded', 'deployed', 'rolled_back', 'failed', 'timeout'}
+ENUM = {'superseded', 'deployed', 'rolled_back', 'failed', 'rollback_failed', 'timeout', 'unknown'}
 SHA = 'a' * 40
 RUN_ID = '123'
 ATTEMPT = '1'
@@ -59,7 +60,8 @@ class PublishStateExecution(unittest.TestCase):
         self.ssh_log = self.base / 'ssh.log'
 
     def run_publish(self, head_sha, status_json=None, with_output=True):
-        self.status_file.write_text(status_json or '{}')
+        payload = {'run': '123-1', 'commit': SHA, **json.loads(status_json or '{}')}
+        self.status_file.write_text(json.dumps(payload))
         env = dict(os.environ)
         env.update({
             'PATH': '%s:%s' % (self.bin, os.environ.get('PATH', '')),
@@ -121,12 +123,28 @@ class PublishStateExecution(unittest.TestCase):
         proc = self.run_publish(head_sha=SHA,
                                 status_json='{"phase":"failed","rollback":"failed"}')
         self.assertEqual(proc.returncode, 1)
-        self.assertEqual(self.output_states(), ['failed'])
+        self.assertEqual(self.output_states(), ['rollback_failed'])
+
+    def test_foreign_run_or_commit_cannot_report_success(self):
+        for field, value in [('run', '124-1'), ('commit', 'b' * 40)]:
+            self.output.write_text('')
+            proc = self.run_publish(SHA, json.dumps({'phase': 'succeeded', field: value}))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(self.output_states(), ['unknown'])
+
+    def test_unknown_status_fields_never_enter_logs(self):
+        for status in [{'phase': 'failed', 'rollback': 'x\\n::error::PRIVATE'},
+                       {'phase': 'failed'}, {'phase': 'x\\n::error::PRIVATE'}]:
+            self.output.write_text('')
+            proc = self.run_publish(SHA, json.dumps(status))
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual(self.output_states(), ['unknown'])
+            self.assertNotIn('PRIVATE', proc.stdout + proc.stderr + self.summary.read_text() + self.output.read_text())
 
     def test_output_only_fixed_enum(self):
         self.run_publish(head_sha=SHA, status_json='{"phase":"succeeded"}')
         for line in self.output.read_text().splitlines():
-            self.assertRegex(line, r'^sel_publish_state=(superseded|deployed|rolled_back|failed|timeout)$')
+            self.assertRegex(line, r'^sel_publish_state=(superseded|deployed|rolled_back|failed|rollback_failed|timeout|unknown)$')
 
 
 class PublishStateStatic(unittest.TestCase):
@@ -142,7 +160,7 @@ class PublishStateStatic(unittest.TestCase):
         self.assertTrue(calls)
         for value in calls:
             self.assertIn(value, ENUM)
-        self.assertEqual(set(calls), ENUM)  # 五类齐全
+        self.assertEqual(set(calls), ENUM)
 
     def test_helper_is_backward_compatible_and_non_fatal(self):
         self.assertIn('if [[ -n "${GITHUB_OUTPUT:-}" ]]; then', self.text)
@@ -161,7 +179,7 @@ class PublishStateStatic(unittest.TestCase):
         self.assertGreater(int(match.group(1)), 300)
         # 原始退出码保留：接替/成功 0，失败/超时 1。
         self.assertEqual(len(re.findall(r'^\s*exit 0\s*$', self.text, re.M)), 2)
-        self.assertEqual(len(re.findall(r'^\s*exit 1\s*$', self.text, re.M)), 2)
+        self.assertGreaterEqual(len(re.findall(r'^\s*exit 1\s*$', self.text, re.M)), 2)
 
     def test_no_arbitrary_strings_written_to_output(self):
         # publish_state 只接受字面量参数；printf 只写固定键与 %s 占位（由调用方传固定分类）。

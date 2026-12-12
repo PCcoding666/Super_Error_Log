@@ -50,22 +50,25 @@ REASON_CODES = TRANSPORT_CODES | CONTENT_FAIL_CODES | frozenset({
     'version_match', 'version_mismatch', 'version_unstable', 'version_invalid',
     'version_unavailable', 'probe_unavailable', 'identity_invalid', 'collector_error',
     'publish_superseded', 'publish_deployed', 'publish_failed',
-    'publish_rolled_back', 'publish_timeout', 'publish_unknown',
+    'publish_rolled_back', 'publish_rollback_failed', 'publish_timeout', 'publish_unknown',
 })
 
 # 固定分类 → 中文结论 / 学生影响 / 行动建议。全部是常量，绝不拼接响应内容。
 STATE_TEXT = {
+    'rollback_failed': ('发布和回退均失败',
+                        '学生入口存在中断风险，请优先核实。',
+                        '立即检查当前服务、备份和私有发布记录。禁止重复提交或覆盖新写入。'),
     'verified': ('已上线，核对通过',
-                 '学生可以打开登录页并使用本次发布的新版本。',
+                 '公网入口已返回本次版本，登录页和静态资源可达。',
                  '无需处理。真实识别、登录后操作与真机体验仍属未测。'),
     'superseded': ('已接替（本次未发布）',
-                   '学生继续使用当前线上版本；本次改动由后续成功发布包含。',
-                   '无需处理。以后续运行的发布回执为准，不要为本次单独重发。'),
+                   '当前提供的版本见下方。本次改动是否上线取决于后继版本。',
+                   '跟进后继运行，30 分钟后核对线上提交包含关系。无需单独重发。'),
     'rolled_back': ('已回退，发布失败',
-                    '新版启动检查失败，学生继续使用旧版。',
+                    '发布器报告程序已回退。请核对实际版本和入口。',
                     '需处理。查看服务器私有 failure.log，修复后重新提交；不要自动重发或回滚数据。'),
-    'failed': ('发布失败，未上线',
-               '学生继续使用旧版（若探测确认旧版入口正常）。',
+    'failed': ('本次未切换版本',
+               '切换前停止，当前版本和入口状态见下方。',
                '需处理。按 README「失败与恢复」排查；先查询服务器状态，再决定是否重跑。'),
     'timeout': ('等待核实（发布等待超时）',
                 '服务器任务独立运行，可能已完成；学生入口以探测证据为准。',
@@ -130,7 +133,7 @@ def build_opener():
     """无凭证只读 opener：严格证书校验、无 cookie 处理器、无重定向、固定 UA。"""
     context = ssl.create_default_context()  # 默认 check_hostname=True、CERT_REQUIRED
     opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=context), _NoRedirect())
+        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context), _NoRedirect())
     opener.addheaders = [('User-Agent', 'sel-release-evidence/1')]
     return opener
 
@@ -151,6 +154,7 @@ def fetch(opener, path, deadline):
             content_type = resp.headers.get('Content-Type', '')
     except urllib.error.HTTPError as error:
         # 4xx/5xx/3xx：只读状态码，不读正文（避免把错误页内容带进进程）。
+        error.close()
         return Response(error.code, '', b''), None
     except urllib.error.URLError as error:
         reason = error.reason
@@ -189,10 +193,12 @@ def login_assets(body):
     """从登录页提取白名单内的同源 JS/CSS 路径（去重、限量）；只返回校验过的路径。"""
     paths = []
     for raw in ASSET_RE.findall(body)[:8]:
-        path = raw.decode('ascii', 'ignore')
+        path = raw.decode('ascii', 'replace')
         if ASSET_PATH_RE.fullmatch(path) and path not in paths:
             paths.append(path)
-    return paths[:4]
+    if not (1 <= len(paths) <= 4 and all(any(p.endswith(ext) for p in paths) for ext in ('.js', '.css'))):
+        return []
+    return paths
 
 
 def asset_ok(path, resp):
@@ -222,7 +228,7 @@ def parse_version(resp):
     run = data.get('run')
     commit = commit if isinstance(commit, str) and COMMIT_RE.fullmatch(commit) else None
     run = run if isinstance(run, str) and RUN_RE.fullmatch(run) else None
-    return {'commit': commit, 'run': run}
+    return {'commit': commit, 'run': run} if commit and run else None
 
 
 def manifest_ok(resp):
@@ -234,7 +240,7 @@ def manifest_ok(resp):
         data = json.loads(resp.body.decode('utf-8'))
     except (ValueError, UnicodeDecodeError):
         return False
-    return (isinstance(data, dict) and data.get('start_url') == '/s/'
+    return (isinstance(data, dict) and data.get('start_url') == '/s/' and data.get('display') == 'standalone'
             and isinstance(data.get('icons'), list) and len(data['icons']) > 0)
 
 
@@ -328,6 +334,15 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
 
     fetcher(path) -> (Response|None, 原因码|None)。sleep 可注入以免测试等待。
     """
+    single_get = fetcher
+
+    def fetcher(path):
+        response, error = single_get(path)
+        if error in ('probe_network', 'probe_timeout'):
+            sleep(0.4)
+            return single_get(path)
+        return response, error
+
     online = {'commit': None, 'run': None}
     checks = []
     reasons = []
@@ -344,14 +359,11 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
                 'online': online, 'checks': checks, 'reasons': reasons,
                 'version': version_verdict, 'exit_code': code}
 
-    # 接替：不探测、不误报；后续运行会发布新提交。
-    if publish_state == 'superseded':
-        reasons.append('publish_superseded')
-        return finish('superseded')
-    # 未知/缺失分类：不探测，保留发布结论。
-    if publish_state not in ('deployed', 'failed', 'rolled_back', 'timeout'):
-        reasons.append('publish_unknown')
-        return finish('unknown')
+    # 接替仍记录实际在线版本。合法组合之外只给出待核实，绝不把失败升级为成功。
+    success = publish_state in ('deployed', 'superseded') and publish_outcome == 'success'
+    failure = publish_state in ('failed', 'rolled_back', 'rollback_failed', 'timeout') and publish_outcome == 'failure'
+    if not (success or failure):
+        publish_state = 'unknown'
     if not (COMMIT_RE.fullmatch(expected_commit or '') and RUN_RE.fullmatch(expected_run or '')):
         reasons.append('identity_invalid')
         return finish('unknown')
@@ -387,7 +399,7 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
     codes = [code for _, code in checks]
     http_seen = (err1 is None or err2 is None) or surface_http
 
-    if publish_state in ('failed', 'rolled_back', 'timeout'):
+    if publish_state != 'deployed':
         # 失败/回退/超时：保留原始发布结论（工作流仍失败）；探测只作补充证据。
         reasons.append('publish_' + publish_state)
         reasons.extend(code for code in codes if code != 'ok')
@@ -405,6 +417,17 @@ def collect(publish_state, publish_outcome, expected_commit, expected_run, fetch
     if version_verdict != 'match' or any(code in TRANSPORT_CODES for code in codes):
         return finish('unknown')
     return finish('verified')
+
+
+def follow_up(relation, successor, surface):
+    """30 分钟复查的只读判定。relation 来自 GitHub compare 目标提交...线上提交。"""
+    if surface == 'bad':
+        return 'action_required'
+    if relation in ('ahead', 'identical') and surface == 'ok':
+        return 'covered'
+    if relation == 'behind' and successor == 'failure':
+        return 'action_required'
+    return 'pending'
 
 
 def _clean_reasons(reasons):
@@ -430,12 +453,22 @@ def render(result, expected_commit, expected_run):
     online_commit = online['commit'] if COMMIT_RE.fullmatch(online['commit'] or '') else 'none'
     online_run = online['run'] if RUN_RE.fullmatch(online['run'] or '') else 'none'
     publish = result['publish'] if result['publish'] in (
-        'superseded', 'deployed', 'rolled_back', 'failed', 'timeout') else 'unknown'
-    line = ('SEL_RELEASE_EVIDENCE v1 state=%s publish=%s commit=%s run=%s '
-            'online_commit=%s online_run=%s reasons=%s'
-            % (state, publish, commit, run,
-               online_commit, online_run, ','.join(reasons) or 'none'))
+        'superseded', 'deployed', 'rolled_back', 'failed', 'rollback_failed', 'timeout') else 'unknown'
+    rollback = {'rolled_back': 'succeeded', 'failed': 'not_needed',
+                'rollback_failed': 'failed'}.get(publish, 'unknown')
+    checks = {name: code if code in CODE_LABELS else 'unknown'
+              for name, code in result['checks'] if name in CHECK_LABELS}
+    surface_codes = [checks.get(name) for name in CHECK_LABELS if name != 'version']
+    surface = ('bad' if any(code in CONTENT_FAIL_CODES for code in surface_codes) else
+               'ok' if all(code == 'ok' for code in surface_codes) else 'unknown')
+    payload = dict(schema=1, state=state, publish=publish, rollback=rollback,
+                   commit=commit, run=run, online_commit=online_commit, online_run=online_run,
+                   checks=checks, surface=surface, reasons=reasons)
+    line = 'SEL_RELEASE_EVIDENCE ' + json.dumps(payload, separators=(',', ':'), sort_keys=True)
     title, impact, action = STATE_TEXT[state]
+    if surface == 'bad' and state not in ('rollback_failed', 'probe_failed'):
+        impact += ' 匿名入口核对异常。'
+        action = '请优先检查异常入口，再处理发布。' + action
     log_lines = [line,
                  '结论：%s' % title,
                  '学生影响：%s' % impact,
@@ -446,11 +479,11 @@ def render(result, expected_commit, expected_run):
                '- 线上版本：commit `%s`，run `%s`' % (online_commit, online_run),
                '- 学生影响：%s' % impact,
                '- 行动建议：%s' % action, '', '| 探测项 | 结果 |', '| --- | --- |']
-    for name, code in result['checks']:
+    for name, code in checks.items():
         label = CHECK_LABELS.get(name, name)
         summary.append('| %s | %s（%s） |' % (label, CODE_LABELS.get(code, code), code))
-    if not result['checks']:
-        summary.append('| （未探测） | %s |' % ('接替跳过' if state == 'superseded' else '证据不足'))
+    if not checks:
+        summary.append('| （未探测） | %s |' % '证据不足')
     summary.extend(['', '原因码：`%s`' % ('`, `'.join(reasons) or 'none'), '',
                     '未测：真实识别、登录后操作、真机体验。探测不可用不代表服务宕机；'
                     '本步骤不重新提交归档、不访问数据、不迁移、不重启、不回滚。'])
