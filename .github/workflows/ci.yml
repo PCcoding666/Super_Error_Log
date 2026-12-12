@@ -55,6 +55,11 @@ jobs:
     name: server (typecheck, build, vitest, playwright)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # 迁移预检需要只读下载历史发布包（actions: read）。PR 文件仅用本地合并提交与第一父提交比较。
+    # 全部只读；本 job 没有任何部署凭证，发布密钥只经 deploy job 传入，预检步骤拿不到。
+    permissions:
+      contents: read
+      actions: read
     env:
       # 全程使用 mock 模式：不需要、也不会读取任何 AI 密钥，不会发出真实模型请求。
       SEL_AI_MODE: mock
@@ -64,6 +69,9 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
       - name: Set up Node.js 24
         # package.json engines 要求 node >= 24（用到 node:sqlite），runner 自带的是 22，所以必须显式安装。
@@ -93,6 +101,46 @@ jobs:
           bash -n deploy/ci/publish.sh
           sh -n deploy/ci/ssh-entry.sh
           python3 -m unittest discover -s tests/deploy -p 'test_*.py'
+
+      # PR 只生成不受信的合并结果指纹。默认分支的 migration-advisory.yml 隔离读取。
+      - name: Export candidate fingerprints
+        if: github.event_name == 'pull_request'
+        id: candidate
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          SEL_PREFLIGHT_PR: ${{ github.event.pull_request.number }}
+          SEL_CANDIDATE_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          SEL_CANDIDATE_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I scripts/ci-migration-preflight.py --dist dist \
+            --export-candidate "$RUNNER_TEMP/fingerprints.json" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload candidate fingerprints only
+        if: github.event_name == 'pull_request' && steps.candidate.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v7
+        with:
+          name: sel-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fingerprints.json
+          if-no-files-found: error
+          retention-days: 3
+
+      # 迁移预检（#313）：只读提示，预报相对已验证线上版本的受保护产物累积差异。
+      # continue-on-error + 独立超时：命中保护、未知、超时都不阻断原 CI，不新增必需检查，
+      # 也不影响 deploy job（server 结果仍按原样判定）。服务器继续执行最终独立比较。
+      - name: Migration preflight (advisory)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          # 令牌只在本步注入：job 的临时只读 github.token，脚本仅用于固定的 gh 只读命令。
+          GH_TOKEN: ${{ github.token }}
+          SEL_PREFLIGHT_BEFORE: ${{ github.event.before }}
+        run: |
+          python3 -I scripts/ci-migration-preflight.py --dist dist \
+            --output migration-preflight.json --summary "$GITHUB_STEP_SUMMARY"
 
       - name: Install Playwright Chromium
         # 必须在 Vitest 之前：tests/globalSetup.ts 会调用 generateFixtures()（用 Chromium 渲染合成试卷），
