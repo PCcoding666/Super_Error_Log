@@ -442,3 +442,68 @@ test('confirm hides selected rows immediately, shows progress, and a second conf
     await g.close();
   }
 });
+
+test('filtered page 1 can inspect and dismiss a grouped stem on page 2 without deleting its sibling', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [
+    { parts: [
+      { role: 'question', number: '16', subpart: '(1)', text: 'PAGED-DROP 求角 A。' },
+      { role: 'question', number: '16', subpart: '(2)', text: 'PAGED-KEEP 求角 B。' },
+    ] },
+    { parts: [
+      { role: 'teacher_mark', number: '16', subpart: '(1)', text: '×' },
+      { role: 'student_work', number: '16', subpart: '(1)', text: '40°' },
+      { role: 'teacher_mark', number: '16', subpart: '(2)', text: '√' },
+      { role: 'student_work', number: '16', subpart: '(2)', text: '60°' },
+    ] },
+    ...Array.from({ length: 7 }, (_, i) => ({ parts: [{ role: 'question' as const, number: String(i + 1), text: 'NEWER-' + i }] })),
+  ] });
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadPaperAndSheet(page);
+    const card = page.getByTestId('intake-question-card').filter({ hasText: 'PAGED-KEEP' });
+    const drop = card.getByTestId('pick-candidate').filter({ hasText: 'PAGED-DROP' });
+    await expect(drop).toBeVisible({ timeout: 30_000 });
+    const stem = stemOf(await g.snapshot(), 'PAGED-DROP');
+
+    // Seven newer uploads put the answer sheet at #8 and its source paper at #9.
+    await page.locator('[data-testid="capture-mode-control"]:visible').last().click();
+    await page.getByTestId('capture-mode-single').click();
+    const newer = await Promise.all(Array.from({ length: 7 }, (_, i) => jpeg({ r: 120 + 10 * i, g: 190, b: 140 })));
+    await page.locator('#capture-start-input').setInputFiles(newer);
+    await expect.poll(async () => (await g.snapshot()).material_asset?.length, { timeout: 30_000 }).toBe(9);
+    await expect.poll(async () => (await g.snapshot()).material_job!.every(job => !['running', 'queued'].includes(String(job.state))), { timeout: 30_000 }).toBe(true);
+
+    const filtered = page.waitForResponse(response => /\/s\/api\/intake\?.*date=/.test(response.url()));
+    await page.getByTestId('day-filter-toggle').click();
+    const first = await (await filtered).json() as import('../../src/web/apiTypes.js').IntakeResponse;
+    expect(first.photos).toHaveLength(8);
+    expect(first.photos.some(photo => photo.id === stem.photoId)).toBe(false);
+    const grouped = first.groups?.flatMap(group => group.candidates).find(candidate => candidate.excerpt.includes('PAGED-DROP'));
+    expect(grouped?.photoId).toBe(stem.photoId);
+    await expect(page.getByTestId('day-filter-next')).toBeVisible();
+    await expect(drop).toBeVisible();
+    const posts: { path: string; ids: string[] }[] = [];
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'POST' && /\/(select|dismiss-candidates)$/.test(path)) {
+        posts.push({ path, ids: request.postDataJSON().ids });
+      }
+    });
+    await drop.getByTestId('candidate-detail').click();
+    const detail = page.getByTestId('candidate-detail-sheet');
+    await expect(detail.getByTestId('candidate-stem')).toContainText('PAGED-DROP');
+    await expect(detail.getByTestId('candidate-work')).toContainText('40°');
+    await detail.getByTestId('candidate-delete').click();
+    await sheetButton(page, '删除').click();
+    await expect(detail).toBeHidden();
+    await expect(drop).toHaveCount(0);
+    await expect.poll(() => posts).toEqual([{ path: '/s/api/intake/photos/' + stem.photoId + '/dismiss-candidates', ids: [grouped!.id] }]);
+    await expect(page.getByTestId('intake-delete-progress')).toHaveCount(0);
+    await page.getByTestId('day-filter-next').click();
+    await expect(page.getByTestId('day-filter-prev')).not.toHaveAttribute('aria-disabled', 'true');
+    await expect(card.getByTestId('pick-candidate')).toHaveCount(1);
+    await expect(card).toContainText('PAGED-KEEP');
+    await expect(drop).toHaveCount(0);
+  } finally { await g.close(); }
+});
