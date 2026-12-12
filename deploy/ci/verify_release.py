@@ -91,7 +91,8 @@ CHECK_LABELS = {
     'entry_new': '录入入口 /s/new（未登录）',
     'entry_me': '个人入口 /s/me（未登录）',
     'notebook': '错题本接口 /s/api/notebook（匿名）',
-    'manifest': '安装清单 /s/manifest.webmanifest',
+    'manifest': 'iPhone 主屏幕清单（standalone）',
+    'manifest_android': 'Android 桌面快捷方式清单（browser）',
     'help': '帮助页 /help/',
     'guard_health': '受保护接口 /v1/health（匿名须 401）',
     'guard_week': '受保护接口 /v2/week（匿名须 401）',
@@ -146,7 +147,13 @@ def fetch(opener, path, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return None, 'probe_timeout'
-    request = urllib.request.Request(PUBLIC_ORIGIN + path, method='GET')
+    # Android 桌面快捷方式必须保留浏览器文件选择器。两个请求只改变 UA。
+    headers = {}
+    if path in ('/s/manifest.webmanifest', 'android_manifest'):
+        platform = 'Android' if path == 'android_manifest' else 'iPhone'
+        headers['User-Agent'] = 'Mozilla/5.0 (%s) sel-release-evidence/1' % platform
+        path = '/s/manifest.webmanifest'
+    request = urllib.request.Request(PUBLIC_ORIGIN + path, headers=headers, method='GET')
     try:
         with opener.open(request, timeout=min(REQUEST_TIMEOUT, remaining)) as resp:
             body = resp.read(MAX_BODY + 1)
@@ -231,7 +238,7 @@ def parse_version(resp):
     return {'commit': commit, 'run': run} if commit and run else None
 
 
-def manifest_ok(resp):
+def manifest_ok(resp, display):
     if resp is None or resp.status != 200:
         return False
     if 'manifest+json' not in resp.content_type.lower() and 'json' not in resp.content_type.lower():
@@ -240,7 +247,8 @@ def manifest_ok(resp):
         data = json.loads(resp.body.decode('utf-8'))
     except (ValueError, UnicodeDecodeError):
         return False
-    return (isinstance(data, dict) and data.get('start_url') == '/s/' and data.get('display') == 'standalone'
+    return (isinstance(data, dict) and data.get('start_url') == '/s/' and data.get('display') == display
+            and data.get('scope') == '/s/'
             and isinstance(data.get('icons'), list) and len(data['icons']) > 0)
 
 
@@ -309,9 +317,11 @@ def probe_surface(fetcher):
     else:
         checks.append(('notebook', _status_code(resp, err, 'notebook_bad')))
     # 安装清单与帮助页。
-    resp, err = fetcher('/s/manifest.webmanifest')
-    checks.append(('manifest', 'ok' if err is None and manifest_ok(resp)
-                   else _status_code(resp, err, 'manifest_bad')))
+    for name, path, display in (('manifest', '/s/manifest.webmanifest', 'standalone'),
+                                ('manifest_android', 'android_manifest', 'browser')):
+        resp, err = fetcher(path)
+        checks.append((name, 'ok' if err is None and manifest_ok(resp, display)
+                       else _status_code(resp, err, 'manifest_bad')))
     resp, err = fetcher('/help/')
     checks.append(('help', 'ok' if err is None and help_ok(resp)
                    else _status_code(resp, err, 'help_bad')))
@@ -454,7 +464,7 @@ def render(result, expected_commit, expected_run):
     online_run = online['run'] if RUN_RE.fullmatch(online['run'] or '') else 'none'
     publish = result['publish'] if result['publish'] in (
         'superseded', 'deployed', 'rolled_back', 'failed', 'rollback_failed', 'timeout') else 'unknown'
-    rollback = {'rolled_back': 'succeeded', 'failed': 'not_needed',
+    rollback = {'rolled_back': 'succeeded', 'failed': 'not_needed', 'deployed': 'not_needed',
                 'rollback_failed': 'failed'}.get(publish, 'unknown')
     checks = {name: code if code in CODE_LABELS else 'unknown'
               for name, code in result['checks'] if name in CHECK_LABELS}

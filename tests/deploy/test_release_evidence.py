@@ -59,6 +59,7 @@ def good_routes():
         '/s/new': ev.Response(200, 'text/html', LOGIN_HTML),
         '/s/me': ev.Response(200, 'text/html', LOGIN_HTML),
         '/s/api/notebook': ev.Response(200, 'text/html', LOGIN_HTML),
+        'android_manifest': ev.Response(200, 'application/manifest+json', MANIFEST.replace(b'standalone', b'browser')),
         '/s/manifest.webmanifest': ev.Response(200, 'application/manifest+json', MANIFEST),
         '/help/': ev.Response(200, 'text/html', HELP_HTML),
         '/v1/health': ev.Response(401, '', b''),
@@ -237,6 +238,29 @@ class SurfaceFailures(unittest.TestCase):
         routes = good_routes()
         routes['/v2/week'] = ev.Response(200, '', b'')
         self.assert_probe_failed(routes, 'guard_open')
+
+    def test_wrong_android_manifest_breaks_file_picker_contract(self):
+        routes = good_routes()
+        routes['android_manifest'] = routes['/s/manifest.webmanifest']
+        self.assert_probe_failed(routes, 'manifest_bad')
+
+    def test_both_agents_hit_exact_same_manifest_path(self):
+        class Recorder:
+            def __init__(self):
+                self.requests = []
+
+            def open(self, request, timeout):
+                self.requests.append(request)
+                raise TimeoutError()
+
+        opener = Recorder()
+        for path in ('/s/manifest.webmanifest', 'android_manifest'):
+            ev.fetch(opener, path, ev.time.monotonic() + 20)
+        ios, android = opener.requests
+        self.assertEqual(ios.full_url, android.full_url)
+        self.assertEqual(ios.full_url, ev.PUBLIC_ORIGIN + '/s/manifest.webmanifest')
+        self.assertIn('iPhone', ios.get_header('User-agent'))
+        self.assertIn('Android', android.get_header('User-agent'))
 
     def test_manifest_bad_fails(self):
         routes = good_routes()
@@ -490,7 +514,7 @@ class WorkflowWiring(unittest.TestCase):
 
     def test_evidence_step_runs_always_after_publish_not_skipped(self):
         self.assertIn('id: evidence', self.text)
-        self.assertRegex(self.text, r'if: \$\{\{ always\(\) && !cancelled\(\) && steps\.publish\.outcome != \'skipped\' \}\}')
+        self.assertIn("always() && !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure')", self.text)
         self.assertIn('timeout-minutes: 3', self.text)
         self.assertIn('run: python3 deploy/ci/verify_release.py', self.text)
 

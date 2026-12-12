@@ -61,7 +61,7 @@ deploy_deadline=$((SECONDS + 1050))
 while ((SECONDS < deploy_deadline)); do
   if status="$(timeout 30 ssh "${ssh_args[@]}" "status ${run_id}" 2>/dev/null)"; then
     # status 包含服务器私有信息。只允许已知的状态与本次运行匹配，禁止原样写日志。
-    read -r phase rollback < <(printf '%s' "$status" | python3 -c '
+    if ! read -r phase rollback < <(printf '%s' "$status" | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -79,8 +79,7 @@ try:
     print(phase, rollback)
 except Exception:
     print("unknown unknown")
-' "$run_id" "$GITHUB_SHA")
-    if [[ -z "$phase" || "$phase" == unknown ]]; then
+' "$run_id" "$GITHUB_SHA") || [[ "$phase" == unknown ]]; then
       echo "Unrecognized or mismatched status. Check the server job before retrying."
       publish_state unknown
       exit 1

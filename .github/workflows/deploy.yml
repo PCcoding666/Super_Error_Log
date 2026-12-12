@@ -75,7 +75,7 @@ jobs:
       # 探测不可用记为「等待核实」，绝不解释为发布失败或服务宕机；失败/超时保留原始发布结论。
       - name: Verify student entry and online version
         id: evidence
-        if: ${{ always() && !cancelled() && steps.publish.outcome != 'skipped' }}
+        if: ${{ always() && !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure') }}
         timeout-minutes: 3
         env:
           SEL_PUBLISH_STATE: ${{ steps.publish.outputs.sel_publish_state }}
