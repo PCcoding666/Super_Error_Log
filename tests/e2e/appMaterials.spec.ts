@@ -5,11 +5,13 @@ import { fork } from 'node:child_process';
 import path from 'node:path';
 import sharp from 'sharp';
 import { expect, test as base, type Page } from '@playwright/test';
+import { MOCK_TRANSCRIPT } from '../../src/ai/asr.js';
 
 const test = base.extend<{ gateway: { base: string; codes: string[] } }>({
   gateway: async ({}, use) => {
     const child = fork(path.resolve('tests/e2e/studentHostServer.ts'), [], {
-      execArgv: ['--import', 'tsx'], env: { ...process.env, NODE_ENV: 'test', SEL_AI_MODE: 'mock', SEL_E2E_MATERIAL_CAPTURE: '1' },
+      // 走完整的合成提取和录入批改流程，生成真实保存在该题上的 AI 判断。
+      execArgv: ['--import', 'tsx'], env: { ...process.env, NODE_ENV: 'test', SEL_AI_MODE: 'mock', SEL_E2E_MATERIAL_CAPTURE: '1', SEL_E2E_MATERIAL_DELAY: '0' },
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
     });
     try {
@@ -39,7 +41,7 @@ async function jpeg(): Promise<{ name: string; mimeType: string; buffer: Buffer 
 }
 const url = (page: Page): string => new URL(page.url()).pathname;
 
-test('邀请码登录后先选学段，拍照收录材料里的题，详情显示整页原图，可以退出', async ({ page, gateway }) => {
+test('邀请码登录后拍照收录，详情显示整页原图、AI 判断和我的笔记，可以退出', async ({ page, gateway }) => {
   await page.goto(gateway.base + '/s/');
   await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
   await page.getByRole('button', { name: '进入我的错题本' }).click();
@@ -101,15 +103,30 @@ test('邀请码登录后先选学段，拍照收录材料里的题，详情显�
   await expect(page.frameLocator('[data-testid="solution-figure"]').locator('#t')).toContainText(/mock 交互图已运行（看到 [1-9]/);
   await page.getByTestId('solution-close').click();
   await expect(page.getByTestId('solution-sheet')).toHaveClass(/overlay-hidden/);
-  // 真正走邀请码网关：录音带打开本页时的会话标记，模拟转写保存在对应题目的备注里。
+  const judgmentHeading = page.getByRole('heading', { name: 'AI 判断', exact: true });
+  const judgmentPanel = page.getByTestId('item-intake-judgment');
+  const judgment = judgmentPanel.getByText(/还不能判断对错\s*合成测试批改建议，无法确定真实正确性。/);
+  await expect(judgmentHeading).toBeVisible();
+  await expect(judgment).toBeVisible();
+  await expect(judgmentPanel.getByRole('textbox')).toHaveCount(0);
+  const note = page.getByRole('textbox', { name: '我的笔记', exact: true });
+  await expect(note).toHaveValue('');
+  const typed = '下次想试试在草稿上画图。';
+  await note.fill(typed);
+  await expect(page.getByTestId('remark-status')).toHaveText('已保存');
+  // 录音带打开本页时的会话标记，转写结果追加到打字记录的笔记。
   await page.getByTestId('voice-button').click();
   await expect(page.getByTestId('voice-button')).toContainText(/说完了 0:0[1-9]/);
   const voiceResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/s/voice');
   await page.getByTestId('voice-button').click();
   expect((await voiceResponse).status()).toBe(200);
+  const combined = `${typed}\n${MOCK_TRANSCRIPT}`;
+  await expect(note).toHaveValue(combined);
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
   await page.reload();
-  await expect(page.getByTestId('item-remark').locator('textarea')).toHaveValue(/我以为移项不用变号/);
+  await expect(judgmentHeading).toBeVisible();
+  await expect(judgment).toBeVisible();
+  await expect(note).toHaveValue(combined);
   await page.getByTestId('back-link').click();
   await page.getByTestId('settings-link').click();
   await expect(page.getByTestId('settings-my-invite')).toHaveAttribute('href', '/s/account');

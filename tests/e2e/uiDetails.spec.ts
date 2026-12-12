@@ -16,7 +16,7 @@ const test = base.extend<{ gateway: MaterialGateway }>({
 test.use({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
 
 const STAGE_HEADING = '你现在读初中还是高中？';
-const REMARK_PLACEHOLDER = '错在哪？下次注意什么？';
+const REMARK_PLACEHOLDER = '写下想记的内容';
 
 let shade = 0;
 async function jpeg(): Promise<{ name: string; mimeType: string; buffer: Buffer }> {
@@ -267,13 +267,15 @@ test('分组标题的颜色在错题本和设置页上对比度都不低于 4.5:
   await expectReadableLabels(page, content.locator('ion-list-header.group-label'), '设置页');
 });
 
-test('题目详情的备注提示语是「错在哪？下次注意什么？」，一行放得下、不被截断', async ({ page, gateway }) => {
+test('我的笔记提示「写下想记的内容」，在手机上完整显示', async ({ page, gateway }) => {
   await login(page, gateway);
   await fileOneItem(page);
   await page.getByTestId('item-card').first().click();
+  await expect(page.getByRole('heading', { name: '我的笔记', exact: true })).toBeVisible();
   // Ionic 会克隆 textarea，量真正显示的那一个。
   const remark = page.locator('[data-testid=item-remark] textarea:not(.cloned-input)');
   await expect(remark).toBeVisible();
+  await expect(remark).toHaveAccessibleName('我的笔记');
   await expect(remark).toHaveValue('');
   await expect(remark).toHaveAttribute('placeholder', REMARK_PLACEHOLDER);
   for (const width of [390, 360, 320]) {

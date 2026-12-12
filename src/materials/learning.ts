@@ -4,6 +4,7 @@ import { SUBJECTS, type Subject } from '../domain/types.js';
 import { newId, now } from '../db/connection.js';
 import { MobileRequestError } from '../mobile/service.js';
 import type { MaterialStore } from './store.js';
+import type { Grade } from './contracts.js';
 import { questionExcerpt } from '../text/stemBlocks.js';
 import { unsupportedSubject } from './subjects.js';
 import { fullMarksOf, markFragmentVerdict, teacherMarkMeansRight } from './markText.js';
@@ -139,27 +140,66 @@ function dismissedPreviewFragments(store:MaterialStore):Set<string> {
  for(const progress of readIntakeProgress(store).values()) for(const id of progress.dismissed??[]) ids.add(id);
  return ids;
 }
-const INTAKE_NOTE_PREFIX = 'AI 判断：';
+export const INTAKE_NOTE_PREFIX = 'AI 判断：';
 const INTAKE_NOTE_LABEL = { incorrect: '做错', partial: '部分做错', correct: '做对', uncertain: '还不能判断对错' } as const;
-/** The judgment a student can read in 备注 after the notebook item exists. Intake rows do not show this text. */
-function intakeJudgmentNote(store: MaterialStore, question: import('./contracts.js').QuestionBundle): string | null {
- if (questionIntakeVerdict(store, question).verdict !== 'confirm') return null;
- const grades = question.grades.filter(grade => !grade.stale && grade.source === 'intake');
- const decided = grades.filter(grade => grade.result === 'incorrect' || grade.result === 'partial' || grade.result === 'correct');
- const chosen = decided.length ? (decided.every(grade => grade.result === decided[0]!.result) ? decided[0] : undefined) : grades.find(grade => grade.result === 'uncertain');
- if (!chosen) return null;
- const reason = chosen.findings.map(finding => finding.text.trim()).find(Boolean) ?? '';
- const text = reason ? `${INTAKE_NOTE_PREFIX}${INTAKE_NOTE_LABEL[chosen.result]}\n${reason}` : `${INTAKE_NOTE_PREFIX}${INTAKE_NOTE_LABEL[chosen.result]}`;
- return text.length > 1000 ? text.slice(0, 1000) : text;
+
+function judgmentText(grade: Grade): string {
+ const reason = grade.findings.map(finding => finding.text.trim()).find(Boolean);
+ return reason ? `${INTAKE_NOTE_LABEL[grade.result]}\n${reason}` : INTAKE_NOTE_LABEL[grade.result];
 }
-/** Fill an empty 备注, or replace an earlier intake judgment. A note the student wrote stays. */
-function rememberIntakeJudgment(store: MaterialStore, itemId: string, question: import('./contracts.js').QuestionBundle): void {
- const text = intakeJudgmentNote(store, question);
- if (!text) return;
- const current = store.db.prepare('SELECT text FROM item_note WHERE item_id=?').get(itemId) as { text: string } | undefined;
- if (current && !current.text.startsWith(INTAKE_NOTE_PREFIX)) return;
- if (current?.text === text) return;
- store.db.prepare('INSERT INTO item_note(item_id, text, updated_at) VALUES (?,?,?) ON CONFLICT(item_id) DO UPDATE SET text=excluded.text, updated_at=excluded.updated_at').run(itemId, text, now());
+
+function currentIntakeGrade(store: MaterialStore, question: import('./contracts.js').QuestionBundle): Grade | undefined {
+ if (questionIntakeVerdict(store, question).verdict !== 'confirm') return;
+ const grades = question.grades.filter(grade => !grade.stale && grade.source === 'intake');
+ const decided = grades.filter(grade => grade.result !== 'uncertain');
+ if (!decided.length) return grades.find(grade => grade.result === 'uncertain');
+ if (decided.every(grade => grade.result === decided[0]!.result)) return decided[0];
+}
+
+interface LegacyRemark { text: string; updatedAt: string | null; studentSaved: boolean }
+interface GradeVersion { key: string; judgment: string; block: string; past: boolean; predatesNote: boolean }
+
+/** The old writer sliced the entire prefixed block at 1000 UTF-16 code units before storing it in SQLite as UTF-8. */
+function legacyJudgmentBlock(judgment: string): string {
+ return Buffer.from((INTAKE_NOTE_PREFIX + judgment).slice(0, 1000)).toString('utf8');
+}
+
+function matchLegacyGrade(versions: GradeVersion[], note?: LegacyRemark): GradeVersion | null {
+ if (!note) return null;
+ // Reasons can span lines. Prefer the longest complete block which existed when the note was saved.
+ const matches = versions.filter(v => v.predatesNote && (note.text === v.block || note.text.startsWith(v.block + '\n')));
+ const match = matches.sort((a, b) => b.block.length - a.block.length)[0];
+ if (!match) return null;
+ if (note.studentSaved && (note.text === match.block || note.text === match.block + '\n')) return null;
+ return match;
+}
+
+export function intakeJudgmentView(store: MaterialStore, questionId: string, oldNote?: LegacyRemark, rememberedGrade?: string | null) {
+ const question = readQuestion(store, questionId);
+ if (!question) return { current: null, history: [], matched: null };
+ const chosen = currentIntakeGrade(store, question);
+ const current = chosen ? judgmentText(chosen) : null;
+ // Read versions for this student's question, including any identities that were merged into it.
+ const rows = store.db.prepare(`WITH RECURSIVE family(id) AS (
+   SELECT ? UNION SELECT m.source_key FROM material_legacy_map m JOIN family f ON m.question_id=f.id
+   WHERE m.owner_id=? AND m.source_kind='question_alias'
+ ) SELECT g.id, g.revision, g.content_json, julianday(g.created_at) <= julianday(?) AS predates_note,
+     g.stale OR EXISTS (SELECT 1 FROM material_grade n WHERE n.id=g.id AND n.owner_id=g.owner_id AND n.revision>g.revision) AS past
+   FROM material_grade g JOIN material_attempt a ON a.owner_id=g.owner_id AND a.id=g.attempt_id
+   WHERE g.owner_id=? AND a.question_id IN (SELECT id FROM family) AND json_extract(g.content_json,'$.source')='intake'
+   ORDER BY g.created_at DESC, g.rowid DESC`)
+  .all(question.id, store.studentId, oldNote?.updatedAt ?? null, store.studentId) as
+    { id: string; revision: number; content_json: string; past: number; predates_note: number | null }[];
+ const versions: GradeVersion[] = rows.map(row => {
+  const judgment = judgmentText(JSON.parse(row.content_json) as Grade);
+  return { key: `${row.id}/${row.revision}`, judgment, block: legacyJudgmentBlock(judgment),
+   past: !!row.past, predatesNote: !!row.predates_note };
+ });
+ const matched = matchLegacyGrade(versions, oldNote);
+ // Competing live grades may never have produced a judgment. Only show a past version or a documented old note.
+ const history = [...new Set(versions.filter(v => v.past || v.key === matched?.key || v.key === rememberedGrade)
+  .map(v => v.judgment).filter(text => text !== current))];
+ return { current, history, matched };
 }
 /** Fast-intake chapter (#209): only a 人教版 textbook chapter (see pepTextbook.ts) is written; anything else stays empty
  * (shown as 未分类, the student can classify it). Never writes item_category. */
@@ -205,7 +245,6 @@ export function syncMaterialLearning(store:MaterialStore):void {
    }else{
     store.db.prepare('UPDATE error_item SET text_excerpt=?,subject=?,knowledge_tags=?,updated_at=? WHERE id=?').run(questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),q.subject,JSON.stringify(tags),now(),itemId);
    }
-   rememberIntakeJudgment(store, itemId, q);
   }
  });
 }

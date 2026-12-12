@@ -30,9 +30,11 @@ const WORK_HINT = '只能把认错的字改回纸上实际写的，不能改成�
 const TEXT_HINT = '对照照片，把认错的地方改过来。改完 AI 会按新的内容重新解。';
 
 /**
- * 题目详情：整张上传照片（点开是应用内大图，左上角返回）、题干（识别错了可以改），下面五块：
+ * 题目详情：整张上传照片（点开是应用内大图，左上角返回）、题干（识别错了可以改），下面几块：
  * 你写的、批改痕迹（点开看转写、逐段改）；章节与知识点（点按修改分类）；
- * 正确答案（AI 在后台解好的答案、Markdown 解题过程、交互图；也可以拍照录入答案）；错因（只有学生自己写的备注，可以语音输入；AI 不推测错因）。
+ * 正确答案（AI 在后台解好的答案、Markdown 解题过程、交互图；也可以拍照录入答案）；讲解视频；
+ * AI 判断（收录批改的对错和理由，只读、仅供参考，没有结果时不显示，历史判断单独标注）；
+ * 我的笔记（学生自己写的自由笔记，打字或「按一下说」都行；AI 不推测错因、不代写、不写进笔记）。
  * 右上角「…」里是修改分类、材料来源、移除。
  */
 export function ItemPage(): ReactNode {
@@ -117,7 +119,7 @@ export function ItemPage(): ReactNode {
     api.requestExplainer(id, retry).then(setExplainer, () => setExplainer({ state: 'failed', message: '暂时连不上，稍后再试。', retryable: true, remainingToday: 0 }));
   };
 
-  // 备注：停笔 1 秒或离开输入框就存；一次只发一个请求，按顺序存，最后存下的就是最后写的。
+  // 我的笔记：停笔 1 秒或离开输入框就存；一次只发一个请求，按顺序存，最后存下的就是最后写的。
   const [remark, setRemark] = useState('');
   const [remarkStatus, setRemarkStatus] = useState<keyof typeof REMARK_STATUS>('idle');
   const remarkFor = useRef('');
@@ -150,7 +152,7 @@ export function ItemPage(): ReactNode {
     if (remarkTimer.current) clearTimeout(remarkTimer.current);
     remarkTimer.current = setTimeout(() => saveRemark(text), 1000);
   };
-  // 语音转出来的文字接在已有备注后面，马上存。
+  // 语音转出来的文字接在已有笔记后面，马上存。
   const appendSpoken = (text: string): void => {
     const current = latestRemark.current;
     const next = (current.trim() ? `${current.replace(/\s+$/, '')}\n${text}` : text).slice(0, 1000);
@@ -206,6 +208,7 @@ export function ItemPage(): ReactNode {
     setEditing(true);
   };
   const item = data?.item;
+  const judgmentHistory = data?.intakeJudgmentHistory ?? [];
   const ready = insight?.state === 'ready' ? insight : null;
   const traceEntries = traceKind === 'work' ? data?.work ?? [] : traceKind === 'marking' ? data?.marking ?? [] : [];
   const traceTitle = traceKind === 'work' ? '你写的' : '批改痕迹';
@@ -311,10 +314,29 @@ export function ItemPage(): ReactNode {
           </IonItem>
         </IonList>
 
-        <h2 className="item-section-title">错因（我的备注）</h2>
+        {/* AI 判断：只读的对错和理由，与下面学生可编辑的「我的笔记」分开；没有结果时整块不显示。 */}
+        {data.intakeJudgment || judgmentHistory.length > 0 ? <>
+          <h2 className="item-section-title">AI 判断</h2>
+          <IonList inset lines="full" className="item-section" data-testid="item-intake-judgment">
+            {data.intakeJudgment ? <IonItem lines="none">
+              <IonLabel className="ion-text-wrap">
+                <div className="item-judgment-text" data-testid="intake-judgment-current">{data.intakeJudgment}</div>
+                <p className="muted">收录时的判断，仅供参考。</p>
+              </IonLabel>
+            </IonItem> : null}
+            {judgmentHistory.map(text => <IonItem key={text} lines="none">
+              <IonLabel className="ion-text-wrap">
+                <div className="item-field-label muted">历史判断</div>
+                <div className="item-judgment-text" data-testid="intake-judgment-history">{text}</div>
+              </IonLabel>
+            </IonItem>)}
+          </IonList>
+        </> : null}
+
+        <h2 className="item-section-title">我的笔记</h2>
         <IonList inset lines="full" className="item-section" data-testid="item-cause">
           <IonItem lines="none">
-            <IonTextarea label="我的备注" labelPlacement="stacked" autoGrow rows={2} maxlength={1000} placeholder="错在哪？下次注意什么？" value={remark}
+            <IonTextarea aria-label="我的笔记" autoGrow rows={2} maxlength={1000} placeholder="写下想记的内容" value={remark}
               onIonInput={event => editRemark(String(event.detail.value ?? ''))} onIonBlur={() => saveRemark(remark)} data-testid="item-remark" />
           </IonItem>
         </IonList>
