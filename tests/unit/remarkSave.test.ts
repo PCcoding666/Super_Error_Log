@@ -355,4 +355,68 @@ describe('RemarkSaver 换题与乱序隔离 (#302)', () => {
     calls[2]!.resolve();
     await tick();
   });
+
+  it.each(['resolve', 'reject'] as const)('在途写入后改回原文，旧请求 %s 也必须让服务器回到原文', async outcome => {
+    const { saver, calls, statuses } = harness();
+    saver.bind('item-a', '原文');
+    saver.edit('暂时改动');
+    saver.flush();
+    await tick();
+    saver.edit('原文');
+    saver.flush();
+    expect(last(statuses)).not.toBe('saved');
+    calls[0]![outcome]();
+    await tick();
+    expect(calls.map(c => c.text)).toEqual(['暂时改动', '原文']);
+    calls[1]!.resolve();
+    await tick();
+    expect(last(statuses)).toBe('saved');
+  });
+
+  it('离开并立即换题仍只补发一次，先完成旧题再写新题', async () => {
+    const { saver, calls } = harness();
+    saver.bind('item-a', '');
+    saver.edit('第一稿');
+    saver.flush();
+    await tick();
+    saver.edit('最后一稿');
+    saver.leave();
+    saver.bind('item-b', '');
+    saver.edit('仅写乙题');
+    saver.flush();
+    for (let i = 0; i < 3; i++) {
+      calls[i]!.resolve();
+      await tick();
+    }
+    expect(calls.map(c => [c.id, c.text])).toEqual([
+      ['item-a', '第一稿'], ['item-a', '最后一稿'], ['item-b', '仅写乙题'],
+    ]);
+  });
+
+  it('快速切回同一题时，旧请求不能让后一次编辑漏存，也不能替没编辑的学生回写', async () => {
+    for (const editAgain of [true, false]) {
+      const { saver, calls, statuses } = harness();
+      saver.bind('item-a', '原文');
+      saver.edit('上一会话');
+      saver.flush();
+      await tick();
+      saver.bind('item-b', '');
+      saver.bind('item-a', '原文');
+      if (editAgain) {
+        saver.edit('临时文字');
+        saver.edit('原文');
+        saver.flush();
+      }
+      saver.leave();
+      calls[0]!.resolve();
+      await tick();
+      expect(calls.map(call => call.text)).toEqual(editAgain ? ['上一会话', '原文'] : ['上一会话']);
+      if (editAgain) {
+        expect(last(statuses)).toBe('saving');
+        calls[1]!.resolve();
+        await tick();
+        expect(last(statuses)).toBe('saved');
+      }
+    }
+  });
 });

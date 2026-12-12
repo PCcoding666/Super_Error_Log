@@ -27,11 +27,12 @@ export class RemarkSaver {
   private version = 0;
   private savedVersion = 0;
   private latest = '';
-  private saved = '';
+  private saved: string | null = '';
   private status: RemarkStatus = 'idle';
   private timer: ReturnType<typeof setTimeout> | null = null;
   private inFlight: Attempt | null = null;
   private queued: Attempt | null = null;
+  private readonly pending = new Set<Attempt>();
   private chain: Promise<void> = Promise.resolve();
   private readonly save: RemarkSaverOptions['save'];
   private readonly onStatus: RemarkSaverOptions['onStatus'];
@@ -52,16 +53,15 @@ export class RemarkSaver {
    */
   bind(id: string, text: string): boolean {
     if (this.id === id) return false;
-    this.clearTimer();
-    // 旧题尚未提交 / 已失败的草稿补发一次；已排队或在途（同版本）的不再发。
-    const handoff = this.queued ?? (this.needsLeaveFlush() ? this.snapshot() : null);
+    // 已排队的请求仍保留自己的题目与快照，不让新题改写它。
+    this.leave();
     this.queued = null;
-    if (handoff) this.chain = this.chain.then(() => this.run(handoff));
     this.id = id;
     this.version += 1;
     this.savedVersion = this.version;
     this.latest = text;
-    this.saved = text;
+    // 从甲换到乙再回来时，刚读到的甲题可能先于旧写入。只在学生继续编辑时重新确认。
+    this.saved = [...this.pending].some(attempt => attempt.id === id) ? null : text;
     this.setStatus('idle');
     return true;
   }
@@ -71,7 +71,7 @@ export class RemarkSaver {
     this.latest = text;
     this.version += 1;
     this.setStatus('dirty');
-    if (this.queued) this.queued = this.snapshot();
+    if (this.queued) Object.assign(this.queued, this.snapshot());
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => { this.timer = null; this.flush(); }, this.debounceMs);
   }
@@ -79,26 +79,24 @@ export class RemarkSaver {
   /** 失焦、停笔定时器、重试、语音追加后的立即保存都走这里；同一版本只合并成一次尝试。 */
   flush(): void {
     this.clearTimer();
-    if (this.queued) { this.queued = this.snapshot(); return; }
-    if (this.inFlight && this.inFlight.id === this.id && this.inFlight.version === this.version) return;
-    if (this.latest === this.saved) { if (this.status === 'dirty') this.setStatus('saved'); return; }
-    this.queued = this.snapshot();
-    this.drain();
-  }
-
-  /** 离页（卸载）：尚未提交或已明确失败的最新草稿最多补发一次；已排队或在途（同版本）的不再发。 */
-  leave(): void {
-    this.clearTimer();
-    if (!this.id || this.queued) return;
-    if (!this.needsLeaveFlush()) return;
+    if (!this.id || this.queued || this.status === 'idle' || this.status === 'saved') return;
+    const active = this.inFlight?.id === this.id;
+    if (active && this.inFlight?.version === this.version) return;
+    // 旧请求可能稍后才写入。即使学生已改回原文，也要在它完成后再核对。
+    if (!active && this.latest === this.saved) {
+      if (this.status === 'dirty') this.setStatus('saved');
+      return;
+    }
     const attempt = this.snapshot();
-    this.chain = this.chain.then(() => this.run(attempt));
+    this.queued = attempt;
+    this.pending.add(attempt);
+    this.chain = this.chain.then(async () => {
+      if (this.queued === attempt) this.queued = null;
+      try { await this.run(attempt); } finally { this.pending.delete(attempt); }
+    });
   }
 
-  private needsLeaveFlush(): boolean {
-    if (this.inFlight && this.inFlight.id === this.id && this.inFlight.version === this.version) return false;
-    return this.latest !== this.saved;
-  }
+  leave(): void { this.flush(); }
 
   private clearTimer(): void {
     if (this.timer) { clearTimeout(this.timer); this.timer = null; }
@@ -111,20 +109,10 @@ export class RemarkSaver {
     return attempt.id === this.id && attempt.version === this.version && attempt.text === this.latest;
   }
 
-  private drain(): void {
-    this.chain = this.chain.then(async () => {
-      while (this.queued) {
-        const attempt = this.queued;
-        this.queued = null;
-        await this.run(attempt);
-      }
-    });
-  }
-
   private async run(attempt: Attempt): Promise<void> {
     // 排队期间学生又把文字改回已存下的内容，就不必再发。
-    if (attempt.id === this.id && attempt.text === this.saved && attempt.text === this.latest) {
-      if (attempt.version === this.version) this.setStatus('saved');
+    if (this.matches(attempt) && attempt.text === this.saved) {
+      this.setStatus('saved');
       return;
     }
     this.inFlight = attempt;
@@ -138,6 +126,8 @@ export class RemarkSaver {
       }
       if (this.matches(attempt)) this.setStatus('saved');
     } catch {
+      // 丢失响应无法证明写入失败，不再把旧的本地副本当成服务器现值。
+      if (attempt.id === this.id && attempt.version >= this.savedVersion) this.saved = null;
       if (this.matches(attempt)) this.setStatus('failed');
     } finally {
       this.inFlight = null;
