@@ -7,7 +7,7 @@ import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, 
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionTotals } from '../../../src/web/intakeSelection';
 import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
-import { finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
+import { createSubmitGate, finishButtonAriaLabel, finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, localSubmitLabel, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, otherGroupTitle, processLabel, readVerdict, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { migratePhotoPicks, preselectBatchPicks, stablePickKey, uniqueSourceKeys } from '../lib/intakePreselect';
@@ -117,6 +117,8 @@ export function IntakePage(): ReactNode {
   const [finishing, setFinishing] = useState(false);
   const finishingRef = useRef(finishing);
   finishingRef.current = finishing;
+  // #293: 局部「加入」和底部「完成」共用一把同步互斥锁：任一提交在途时再按另一种不会发出重复请求，成功或失败都释放。
+  const submitGate = useRef(createSubmitGate());
   // 主按钮提交期间整页上锁：勾选、加入、删除一律不生效。运行中新加的勾选不会被悄悄丢掉，去掉的勾选也不会被多提交。
   function guard<A extends unknown[]>(handler: (...args: A) => void): (...args: A) => void {
     return lockedWhileFinishing(() => finishingRef.current, handler);
@@ -454,7 +456,7 @@ export function IntakePage(): ReactNode {
       ],
     });
   });
-  const include = guard(async (photo: IntakePhoto): Promise<void> => {
+  const include = guard((photo: IntakePhoto) => submitGate.current.run(async () => {
     const addable = new Set(orderCandidates(photo.candidates).filter(row => canAddCandidate(row.verdict)).map(row => row.candidate.id));
     const ids = [...(picked[photo.id] ?? [])].filter(id => addable.has(id));
     if (!ids.length) return;
@@ -470,10 +472,10 @@ export function IntakePage(): ReactNode {
     }
     catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
     await reload();
-  });
+  }));
   // 主按钮：先把没提交的勾选按照片逐张交给现有的 api.select，全部成功才 finishBatch 回首页。
   // 任何一张失败就留在录入页，保留那一张的勾选并提示原因。pending 照常算成功，提示带到首页显示。
-  const finish = async (): Promise<void> => {
+  const finish = (): Promise<void | undefined> => submitGate.current.run(async () => {
     if (finishing) return;
     setFinishing(true);
     try {
@@ -503,7 +505,7 @@ export function IntakePage(): ReactNode {
     } finally {
       setFinishing(false);
     }
-  };
+  });
   const setPick = guard((photoId: string, id: string, selected: boolean): void => {
     const candidate = dataRef.current?.photos.find(photo => photo.id === photoId)?.candidates.find(item => item.id === id);
     intakePickMemory.touch(pickKeyOf(photoId, candidate ?? { id }));
@@ -678,7 +680,7 @@ export function IntakePage(): ReactNode {
           </div>
           <div className="intake-actions">
             <IonButton fill="clear" color="danger" size="default" disabled={!selected.length} data-testid="candidate-delete-selected" onClick={() => confirmDelete({ kind: 'candidates', batches: [{ photoId: photo.id, ids: selected }] })}>删除所选</IonButton>
-            <IonButton size="default" disabled={!selected.length} onClick={() => void include(photo)} data-testid="pick-submit">加入{selected.length ? ` ${selected.length} 道` : ''}</IonButton>
+            <IonButton fill="clear" size="default" className="intake-local-submit" disabled={!selected.length} onClick={() => void include(photo)} data-testid="pick-submit">{localSubmitLabel('page', selected.length)}</IonButton>
           </div>
         </> : null}
         {photo.failure ? <IonItem lines="none" className="intake-failure">
@@ -715,7 +717,7 @@ export function IntakePage(): ReactNode {
         return next;
       });
     });
-    const includeGroup = guard(async (): Promise<void> => {
+    const includeGroup = guard(() => submitGate.current.run(async () => {
       const byPhoto = new Map<string, string[]>();
       for (const candidate of selected) {
         if (!candidate.photoId) continue;
@@ -741,7 +743,7 @@ export function IntakePage(): ReactNode {
         });
       } catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
       await reload();
-    });
+    }));
     return <section key={group.id} className="intake-photo" data-testid="intake-question-card" data-question={group.title}>
       <IonList inset lines="full">
         <IonItem lines="full" className="intake-head" detail={false}>
@@ -781,7 +783,7 @@ export function IntakePage(): ReactNode {
               }
               confirmDelete({ kind: 'candidates', batches });
             }}>删除所选</IonButton>
-            <IonButton size="default" disabled={!selected.length} onClick={() => void includeGroup()} data-testid="pick-submit">加入{selected.length ? ` ${selected.length} 道` : ''}</IonButton>
+            <IonButton fill="clear" size="default" className="intake-local-submit" disabled={!selected.length} onClick={() => void includeGroup()} data-testid="pick-submit">{localSubmitLabel('group', selected.length)}</IonButton>
           </div>
         </> : null}
       </IonList>
@@ -851,7 +853,7 @@ export function IntakePage(): ReactNode {
         <p className={selectedLine.visible ? 'intake-selected' : 'intake-selected intake-selected-quiet'} role="status" data-testid="intake-selected">{selectedText}</p>
         <div className="intake-bar">
           <CaptureDock placement="inline" />
-          <IonButton shape="round" size="large" className="intake-done" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done"><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
+          <IonButton shape="round" size="large" className="intake-done" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done" aria-label={finishButtonAriaLabel(finishCount)}><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
         </div>
       </div>
       <IonToast isOpen={!!toast} message={toast ?? ''} duration={toastMs} onDidDismiss={() => setToast(null)} />

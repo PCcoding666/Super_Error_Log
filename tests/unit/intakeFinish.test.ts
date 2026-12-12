@@ -21,12 +21,12 @@ describe('intake finish plan and button label', () => {
     ]);
     expect(plan).toEqual([{ photoId: 'p1', ids: ['a', 'b'] }, { photoId: 'p2', ids: ['c'] }]);
     expect(finishPlanCount(plan)).toBe(3);
-    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入 3 道并完成');
+    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入已选 3 道并完成');
   });
 
   it('label-is-完成-only-when-nothing-is-left-to-submit', () => {
     expect(finishButtonLabel(0)).toBe('完成');
-    expect(finishButtonLabel(1)).toBe('加入 1 道并完成');
+    expect(finishButtonLabel(1)).toBe('加入已选 1 道并完成');
     expect(intakeFinishPlan(picks({}), [])).toEqual([]);
     expect(finishPlanCount(intakeFinishPlan(picks({ p1: [] }), [photo('p1', [])]))).toBe(0);
   });
@@ -37,7 +37,7 @@ describe('intake finish plan and button label', () => {
       photo('p1', [{ id: 'saved', submitted: true }, { id: 'right', verdict: 'right' }, { id: 'keep', verdict: 'wrong' }]),
     ]);
     expect(plan).toEqual([{ photoId: 'p1', ids: ['right', 'keep'] }]);
-    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入 2 道并完成');
+    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入已选 2 道并完成');
     // A photo whose every pick is already submitted drops out of the plan entirely.
     expect(intakeFinishPlan(picks({ p1: ['saved'] }), [photo('p1', [{ id: 'saved', submitted: true }])])).toEqual([]);
   });
@@ -46,7 +46,7 @@ describe('intake finish plan and button label', () => {
     const plan = intakeFinishPlan(picks({ shown: ['a'], hidden: ['x', 'y'] }), [photo('shown', [{ id: 'a' }])]);
     expect(plan).toEqual([{ photoId: 'shown', ids: ['a'] }, { photoId: 'hidden', ids: ['x', 'y'] }]);
     expect(finishPlanCount(plan)).toBe(3);
-    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入 3 道并完成');
+    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入已选 3 道并完成');
     // The status line uses the same plan: hidden picks count towards N and are announced as retained.
     const totals = selectionTotals(Object.fromEntries(plan.map(batch => [batch.photoId, batch.ids])), new Set([intakePickKey('shown', 'a')]));
     expect(totals).toEqual({ total: 3, visible: 1, hidden: 2 });

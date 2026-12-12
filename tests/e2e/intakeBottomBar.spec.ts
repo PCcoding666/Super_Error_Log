@@ -5,12 +5,14 @@
  * opaque and equal to the page background in BOTH light and dark (no transparent gradient, no light
  * haze), and the capture entry / main button must keep their #109/#111 data-testids and stay clickable.
  * The combined capture input (#camera-input) keeps its multiple / no-capture attributes (#111).
+ * #293: with 12 picks the CTA reads 「加入已选 12 道并完成」 (accessible 「加入全部已选 12 道并完成」),
+ * and the in-card 「仅加入本页 12 道」 stays text-only on the same row as 删除所选 with a ≥44px hit area.
  */
 import sharp from 'sharp';
 import { expect, test, type Page } from '@playwright/test';
 import { materialGateway } from '../helpers/materialGateway.js';
 
-const questions = Array.from({ length: 8 }, (_, index) => ({
+const questions = Array.from({ length: 12 }, (_, index) => ({
   role: 'question' as const,
   number: String(index + 1),
   text: `${index + 1}. 计算 ${index + 1}+${index + 1}。`,
@@ -31,7 +33,7 @@ async function login(page: Page, base: string, code: string): Promise<void> {
 async function upload(page: Page): Promise<void> {
   await page.locator('#home-capture-input').setInputFiles(await jpeg());
   await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
-  await expect(page.getByTestId('pick-candidate')).toHaveCount(8, { timeout: 30_000 });
+  await expect(page.getByTestId('pick-candidate')).toHaveCount(12, { timeout: 30_000 });
 }
 
 /** Opaque background that matches the page background token, read from the live computed styles. */
@@ -127,9 +129,11 @@ test.describe('320×568 紧凑实底栏', () => {
       // The mode link is still present and reachable.
       await expect(page.locator('.capture-inline [data-testid="capture-mode-control"]')).toBeVisible();
 
-      // With picks the main button reads 「加入 8 道并完成」: one line, 44px, bar still compact.
+      // With picks the main button reads 「加入已选 12 道并完成」: one line, 44px, bar still compact.
       await page.locator('section.intake-photo').getByTestId('pick-page').click();
-      await expect(page.getByTestId('intake-done')).toHaveText('加入 8 道并完成');
+      await expect(page.getByTestId('intake-done')).toHaveText('加入已选 12 道并完成');
+      // #293: the accessible name spells out 全部已选; the visible copy stays the short 加入已选.
+      await expect(page.getByTestId('intake-done')).toHaveAccessibleName('加入全部已选 12 道并完成');
       const done = await page.getByTestId('intake-done').boundingBox();
       expect(done?.height ?? 0).toBeLessThanOrEqual(48);
       const label = await page.getByTestId('intake-done').evaluate(element => {
@@ -138,6 +142,29 @@ test.describe('320×568 紧凑实底栏', () => {
       });
       if (label) expect(label.scroll).toBeLessThanOrEqual(label.client + 1);
       expect((await page.locator('.intake-bottom').boundingBox())!.height).toBeLessThanOrEqual(100);
+
+      // #293: the in-card submit is low-emphasis text on the same row as 删除所选 at 320px,
+      // keeps a ≥44px hit area, and leaves the bottom CTA as the only solid button.
+      const photoSection = page.locator('section.intake-photo');
+      const local = photoSection.getByTestId('pick-submit');
+      await expect(local).toHaveText('仅加入本页 12 道');
+      const localBox = await local.boundingBox();
+      expect(localBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+      const deleteBox = await photoSection.getByTestId('candidate-delete-selected').boundingBox();
+      expect(localBox!.y).toBeLessThan(deleteBox!.y + deleteBox!.height);
+      expect(deleteBox!.y).toBeLessThan(localBox!.y + localBox!.height);
+      expect(localBox!.x + localBox!.width).toBeLessThanOrEqual(320);
+      expect(deleteBox!.x).toBeGreaterThanOrEqual(0);
+      const fills = await page.evaluate(() => {
+        const bg = (testid: string): string => {
+          const native = document.querySelector(`[data-testid="${testid}"]`)?.shadowRoot?.querySelector('.button-native');
+          return native ? getComputedStyle(native).backgroundColor : '';
+        };
+        return { local: bg('pick-submit'), done: bg('intake-done') };
+      });
+      expect(fills.local === 'rgba(0, 0, 0, 0)' || fills.local === 'transparent').toBe(true);
+      expect(fills.done).not.toBe('rgba(0, 0, 0, 0)');
+      expect(fills.done).not.toBe('transparent');
     } finally { await g.close(); }
   });
 });

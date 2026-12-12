@@ -374,7 +374,7 @@ test('the main button saves ticks without the card button: home grows and intake
     await expect(page.getByTestId('intake-done')).toHaveText('完成');
     await photo.getByTestId('pick-page').click();
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 2 题');
-    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入已选 2 道并完成');
     // No pick-submit press: the main button alone must file both picks.
     await page.getByTestId('intake-done').click();
     await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
@@ -410,7 +410,7 @@ test('one press of the main button submits picks on two photos', async ({ page }
     await photoA.getByTestId('pick-page').click();
     await photoB.getByTestId('pick-page').click();
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 3 题');
-    await expect(page.getByTestId('intake-done')).toHaveText('加入 3 道并完成');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入已选 3 道并完成');
     await page.getByTestId('intake-done').click();
     await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
     await expect(page.getByTestId('item-card')).toHaveCount(3, { timeout: 20_000 });
@@ -453,7 +453,7 @@ test('a failed select keeps the student on intake with the picks and a reason', 
     await expect(photoB.getByTestId('pick-candidate')).toHaveCount(1);
     await photoA.getByTestId('pick-checkbox').click();
     await photoB.getByTestId('pick-checkbox').click();
-    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入已选 2 道并完成');
     await page.getByTestId('intake-done').click();
     // The second photo's select fails: stay on intake, show the reason, keep that photo's tick.
     await expect.poll(() => toastText(page)).toContain('这张照片暂时加不进去，请稍后再试。');
@@ -463,7 +463,7 @@ test('a failed select keeps the student on intake with the picks and a reason', 
     await expect(photoA.getByTestId('intake-question')).toHaveCount(1, { timeout: 20_000 });
     await expect(photoA.getByTestId('pick-checkbox')).toHaveCount(0);
     await expect(page.getByTestId('intake-selected')).toHaveText('已选 1 题');
-    await expect(page.getByTestId('intake-done')).toHaveText('加入 1 道并完成');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入已选 1 道并完成');
     expect(selectCount).toBe(2);
     // Once the failure clears, pressing the main button again submits the rest and goes home.
     failSecond = false;
@@ -501,7 +501,7 @@ test('a pending select result carries the notice home once, and a reload does no
     const photo = page.locator('section.intake-photo');
     await expect(photo.getByTestId('pick-candidate')).toHaveCount(2, { timeout: 30_000 });
     await photo.getByTestId('pick-page').click();
-    await expect(page.getByTestId('intake-done')).toHaveText('加入 2 道并完成');
+    await expect(page.getByTestId('intake-done')).toHaveText('加入已选 2 道并完成');
     await page.getByTestId('intake-done').click();
     await expect.poll(() => new URL(page.url()).pathname).toMatch(/^\/s\/?$/);
     expect(selectPosts).toHaveLength(1);

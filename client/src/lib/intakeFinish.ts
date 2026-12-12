@@ -1,5 +1,5 @@
 /**
- * The bottom primary button (完成 / 加入 N 道并完成) must save every unsubmitted pick
+ * The bottom primary button (完成 / 加入已选 N 道并完成) must save every unsubmitted pick
  * before it finishes the batch and goes home. These helpers keep that decision pure:
  * what to submit, what the button says, and what a select result means.
  */
@@ -58,7 +58,43 @@ export function finishPlanCount(plan: readonly IntakeFinishBatch[]): number {
 
 /** 完成 with nothing left to submit; otherwise the count is exactly what the press will submit. */
 export function finishButtonLabel(count: number): string {
-  return count > 0 ? `加入 ${count} 道并完成` : '完成';
+  return count > 0 ? `加入已选 ${count} 道并完成` : '完成';
+}
+
+/** #293: the accessible name spells out 全部已选, so 「全部」 can never read as including unticked rows. */
+export function finishButtonAriaLabel(count: number): string {
+  return count > 0 ? `加入全部已选 ${count} 道并完成` : '完成';
+}
+
+/**
+ * #293: the low-emphasis in-card submit, scoped to what this card's own request sends — one photo
+ * for a page card (仅加入本页), the group's member photos for a question card (仅加入本组). A disabled
+ * card with no pick keeps the bare scope word, never a 0 count.
+ */
+export function localSubmitLabel(scope: 'page' | 'group', count: number): string {
+  const base = scope === 'page' ? '仅加入本页' : '仅加入本组';
+  return count > 0 ? `${base} ${count} 道` : base;
+}
+
+/**
+ * #293: the in-card 加入 and the bottom 完成 share one synchronous gate. A second press while either
+ * is in flight is a no-op instead of a duplicate request, and the gate releases when the run ends —
+ * success or failure. A plain mutable flag, unlike the finishing state, so two presses in the same
+ * tick cannot both start work.
+ */
+export interface SubmitGate {
+  run: <T>(task: () => Promise<T>) => Promise<T | undefined>;
+}
+
+export function createSubmitGate(): SubmitGate {
+  let running = false;
+  return {
+    run: async <T>(task: () => Promise<T>): Promise<T | undefined> => {
+      if (running) return undefined;
+      running = true;
+      try { return await task(); } finally { running = false; }
+    },
+  };
 }
 
 /** The same copy the in-card 加入 button shows for a select result. */

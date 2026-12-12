@@ -177,8 +177,8 @@ describe('finish plan count and button label (requirement 2)', () => {
       { photoId: 'photo-bio-plant', ids: ['q-bio-4'] },
     ];
     expect(finishPlanCount(plan)).toBe(4);
-    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入 4 道并完成');
-    expect(finishButtonLabel(1)).toBe('加入 1 道并完成');
+    expect(finishButtonLabel(finishPlanCount(plan))).toBe('加入已选 4 道并完成');
+    expect(finishButtonLabel(1)).toBe('加入已选 1 道并完成');
     expect(finishPlanCount([])).toBe(0);
     expect(finishButtonLabel(0)).toBe('完成');
   });

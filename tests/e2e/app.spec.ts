@@ -80,7 +80,7 @@ test('配对后看到错题本，拍照进入录入态，自动收录的题左�
   await expect(unmarked.getByTestId('pick-candidate')).toHaveCount(3);
   await expect(unmarked.getByTestId('pick-submit')).toHaveAttribute('aria-disabled', 'true');
   await unmarked.getByTestId('pick-checkbox').first().click();
-  await expect(unmarked.getByTestId('pick-submit')).toHaveText('加入 1 道');
+  await expect(unmarked.getByTestId('pick-submit')).toHaveText('仅加入本页 1 道');
   await unmarked.getByTestId('pick-submit').click();
   await expect(page.locator('section.intake-photo[data-state="done"]')).toHaveCount(2, { timeout: 40_000 });
   await expect(page.locator('.intake-top p')).toContainText('找到 4 道');
