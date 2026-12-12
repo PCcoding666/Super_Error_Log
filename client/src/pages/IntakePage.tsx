@@ -534,7 +534,7 @@ export function IntakePage(): ReactNode {
     if (result.truncated) notify(`一次最多加入 ${selectLimit} 道，多出来的请分批加入。`);
     setPicked(currentPicks => ({ ...currentPicks, [photo.id]: new Set(result.ids) }));
   });
-  const openDetail = guard((photo: IntakePhoto, candidate: IntakeCandidate, addable = true): void => {
+  const openDetail = guard((photo: IntakePhoto, candidate: IntakeCandidate, addable: boolean = true): void => {
     if (scrollerRef.current) liveScroll.current = scrollerRef.current.scrollTop;
     savedScroll.current = liveScroll.current;
     scrollFrozen.current = true;
