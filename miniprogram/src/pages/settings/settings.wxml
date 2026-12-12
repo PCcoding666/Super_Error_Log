@@ -17,10 +17,6 @@
           <text class="muted">{{settings.grade}} ›</text>
         </view>
       </picker>
-      <view class="row-item">
-        <text>练习</text>
-        <text class="muted">即将推出</text>
-      </view>
     </view>
 
     <view class="group-label">应用</view>

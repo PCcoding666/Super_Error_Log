@@ -15,8 +15,6 @@ export interface DebugTraceBadge {
   lastFailureRule?: string | null;
 }
 
-export type NotebookStatusGroup = 'todo' | 'practicing' | 'mastered' | 'stable';
-
 export interface NotebookItem {
   id: string;
   shortId: string | null;
@@ -25,8 +23,6 @@ export interface NotebookItem {
   chapter: string;
   knowledgeTags: string[];
   excerpt: string;
-  status: NotebookStatusGroup;
-  statusLabel: string;
   thumb: string;
   intakeDay: string | null;
 }
@@ -44,13 +40,11 @@ export interface NotebookResponse {
   stages: string[];
   chapter: string;
   chapters: string[];
-  status: NotebookStatusGroup | '';
   tag: string;
   tags: string[];
   q: string;
   total: number;
   shown: number;
-  todo: number;
   groups: NotebookGroup[];
   finding: number;
   pendingIntake: number;
