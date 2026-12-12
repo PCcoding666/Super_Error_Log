@@ -11,7 +11,6 @@
  *   reports ambiguous associations so the page can ask the student to pick again instead of guessing.
  */
 import { intakePickKey } from '../../../src/web/intakeSelection.js';
-import { sourceKeyFragment } from '../../../src/web/intakeSourceKey.js';
 import { orderCandidates, shouldPreselect } from './intakeVerdict.js';
 
 export interface PreselectCandidate {
@@ -74,7 +73,7 @@ export function preselectBatchPicks(
       const candidate = row.candidate;
       if (hidden.has(candidate.id)) continue;
       // 拆分 / 合并 / 归属不明（同一来源对应多行）：不自动选中，交给学生重新勾选。
-      if (candidate.sourceKey && unique.get(candidate.sourceKey) !== candidate.id) continue;
+      if (candidate.sourceKey === '' || (candidate.sourceKey && unique.get(candidate.sourceKey) !== candidate.id)) continue;
       if (!shouldPreselect(candidate, touched.has(stablePickKey(photo.id, candidate, unique)))) continue;
       if (set.has(candidate.id) || set.size >= limit) continue;
       set.add(candidate.id);
@@ -90,65 +89,71 @@ export function preselectBatchPicks(
 
 export interface PickMigrationPhoto {
   id: string;
-  candidates: readonly { id: string; sourceKey?: string }[];
+  candidates: readonly { id: string; sourceKey?: string; submitted?: boolean }[];
 }
 export interface PickMigrationResult {
   picks: Record<string, Set<string>>;
   changed: boolean;
+  blocked: Set<string>;
   /** Associations that could not be mapped one-to-one (split / merge): the student must pick again. */
   ambiguous: { photoId: string; key: string }[];
 }
 
-/** The stable part of a versioned candidate id (`questionId:revision` / `fragmentId:sourceRevision`). */
-function idPrefix(id: string): string | null {
-  const index = id.lastIndexOf(':');
-  return index > 0 ? id.slice(0, index) : null;
-}
+type Snapshot = ReadonlyMap<string, PickMigrationPhoto['candidates']>;
 
 /**
- * Carry picks whose id vanished to the one new candidate that is the same source. Only a one-to-one
- * mapping migrates; a split / merge / unknown attribution drops the pick and is reported so the page
- * can ask the student to re-select. Photos absent from this response are untouched (cross-day picks stay).
+ * Match both snapshots by source, never by a question id prefix alone. A revision can
+ * change both the id and the mapping. Do not let the next poll undo an ambiguous match.
+ * Photos missing from a filtered response keep their previous snapshot and selections.
  */
 export function migratePhotoPicks(
   picks: Record<string, Set<string>>,
   photos: readonly PickMigrationPhoto[],
+  previous: Snapshot,
 ): PickMigrationResult {
+  const ambiguous: PickMigrationResult['ambiguous'] = [];
+  const blocked = new Set<string>();
   let changed = false;
-  const ambiguous: { photoId: string; key: string }[] = [];
-  const next: Record<string, Set<string>> = { ...picks };
+  const next = { ...picks };
   for (const photo of photos) {
-    const current = next[photo.id];
-    if (!current || !current.size) continue;
-    const offered = new Set(photo.candidates.map(candidate => candidate.id));
-    const vanished = [...current].filter(id => !offered.has(id) && idPrefix(id) !== null);
-    if (!vanished.length) continue;
-    const matches = new Map<string, string[]>();
-    for (const old of vanished) {
-      const prefix = idPrefix(old)!;
-      const possible = photo.candidates
-        .filter(candidate => idPrefix(candidate.id) === prefix || (candidate.sourceKey ? sourceKeyFragment(candidate.sourceKey) === prefix : false))
-        .map(candidate => candidate.id);
-      matches.set(old, possible);
-    }
-    const claims = new Map<string, number>();
-    for (const ids of matches.values()) for (const id of ids) claims.set(id, (claims.get(id) ?? 0) + 1);
-    const set = new Set(current);
-    let photoChanged = false;
-    for (const old of vanished) {
-      const possible = matches.get(old)!;
-      if (possible.length === 1 && claims.get(possible[0]!) === 1) {
-        set.delete(old);
-        set.add(possible[0]!);
-        photoChanged = true;
-      } else {
-        ambiguous.push({ photoId: photo.id, key: idPrefix(old)! });
+    const before = previous.get(photo.id);
+    if (!before) continue;
+    const oldUnique = uniqueSourceKeys(before);
+    const newUnique = uniqueSourceKeys(photo.candidates);
+    const byId = new Map(photo.candidates.map(row => [row.id, row]));
+    const oldSources = new Set(before.map(row => row.sourceKey));
+    const oldByBase = new Map(before.map(row => [row.id.replace(/:\d+$/, ''), row.sourceKey]));
+    for (const row of photo.candidates) {
+      const base = row.id.replace(/:\d+$/, '');
+      const source = row.sourceKey;
+      // A previous split that has merged again, or an id reused with another source,
+      // is not a new suggestion. Keep the student's choice explicit.
+      if ((source && oldSources.has(source) && !oldUnique.has(source))
+        || (oldByBase.has(base) && oldByBase.get(base) !== source)) {
+        blocked.add(stablePickKey(photo.id, row, newUnique));
       }
     }
-    if (photoChanged) {
-      next[photo.id] = set;
-      changed = true;
+    const selected = picks[photo.id];
+    if (!selected?.size) continue;
+    const revised = new Set<string>();
+    for (const id of selected) {
+      const old = before.find(row => row.id === id);
+      const key = old?.sourceKey;
+      if (byId.has(id) && byId.get(id)?.sourceKey === key) {
+        if (!byId.get(id)?.submitted) revised.add(id);
+        continue;
+      }
+      const replacement = key && oldUnique.get(key) === id ? newUnique.get(key) : undefined;
+      if (replacement) {
+        if (!byId.get(replacement)?.submitted) revised.add(replacement);
+      } else {
+        if (key) blocked.add(intakePickKey(photo.id, key));
+        ambiguous.push({ photoId: photo.id, key: key || id });
+      }
     }
+    if (revised.size === selected.size && [...revised].every(id => selected.has(id))) continue;
+    next[photo.id] = revised;
+    changed = true;
   }
-  return { picks: next, changed, ambiguous };
+  return { picks: next, changed, ambiguous, blocked };
 }

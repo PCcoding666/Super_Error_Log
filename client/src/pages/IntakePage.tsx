@@ -84,7 +84,11 @@ export function IntakePage(): ReactNode {
   const listParams = intakeListParams(filter);
   const { data, error, reload } = useLoad(() => api.intake(listParams), [listParams.date ?? '', listParams.page ?? '']);
   // #288: 重进录入页沿用本次应用内存里学生自己的勾选；硬刷新 / 新标签从空开始，旧题不会被自动勾回。
-  const [picked, setPicked] = useState<Record<string, Set<string>>>(() => intakePickMemory.picksSnapshot());
+  const [storedPicks, setPicked] = useState(() => intakePickMemory.picksSnapshot());
+  const namespace = data?.mode === 'materials' ? data.draftNamespace : data?.mode;
+  const switched = !!namespace && !intakePickMemory.belongsTo(namespace);
+  const picked: Record<string, Set<string>> = switched ? {} : storedPicks;
+  const [earlierOpen, setEarlierOpen] = useState(false);
   const [hiddenCandidates, setHiddenCandidates] = useState<Set<string>>(() => new Set());
   const [hiddenQuestions, setHiddenQuestions] = useState<Set<string>>(() => new Set());
   const [deletePending, setDeletePending] = useState(0);
@@ -97,7 +101,12 @@ export function IntakePage(): ReactNode {
   picksRef.current = picked;
   dataRef.current = data;
   // #288: 把学生自己的勾选写回本次应用内存，重进时沿用；主动操作记录在 intakePickMemory 里跨挂载保留。
-  useEffect(() => { intakePickMemory.replacePicks(picked); }, [picked]);
+  useLayoutEffect(() => {
+    if (!namespace) return;
+    intakePickMemory.bind(namespace);
+    if (switched) setPicked({});
+    else intakePickMemory.replacePicks(storedPicks);
+  }, [namespace, switched, storedPicks]);
   const inFlightCandidateIds = useRef(new Set<string>());
   const inFlightQuestionIds = useRef(new Set<string>());
   const deleteQueue = useRef(createDeleteQueue());
@@ -162,14 +171,9 @@ export function IntakePage(): ReactNode {
   }, [data]);
   const pickKeyOf = (photoId: string, candidate: { id: string; sourceKey?: string }): string => stablePickKey(photoId, candidate, sourceKeys.get(photoId));
 
-  const namespaceRef = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!data) return;
     uploader.setMode(data.mode === 'materials' && data.draftNamespace ? { kind: 'materials', namespace: data.draftNamespace } : { kind: 'legacy' });
-    // 换了学生 / 命名空间：本次内存里的主动选择与操作记录作废，不能带给另一个学生。
-    const namespace = data.mode === 'materials' ? data.draftNamespace : 'legacy';
-    if (namespaceRef.current !== null && namespaceRef.current !== namespace) intakePickMemory.reset();
-    namespaceRef.current = namespace;
   }, [data]);
   // 还在找题、还在上传、或刚传完还没登记：每 3 秒取一次，只换数据不整页刷新。
   // 传完的照片会留在队列里直到点「完成」。只有全部列表或今天的第一页一定会收录它。
@@ -220,7 +224,9 @@ export function IntakePage(): ReactNode {
   const selectLimit = data?.mode === 'legacy' ? INTAKE_SELECT_LIMIT.legacy : INTAKE_SELECT_LIMIT.materials;
   // #288: 只有展开的照片算「在当前列表」。折叠在「更早」里、或被日期筛选藏起的勾选都计入隐藏数，
   // 底栏提示行据此说明「其中 N 题不在当前列表，仍会保留」；数量与主按钮用的是同一份提交计划。
-  const visibleKeys = new Set((listReady ? current : []).flatMap(photo => photo.candidates.map(candidate => intakePickKey(photo.id, candidate.id))));
+  useEffect(() => { if (!earlier.length) setEarlierOpen(false); }, [earlier.length]);
+  const visiblePhotos = earlierOpen ? [...current, ...earlier] : current;
+  const visibleKeys = new Set(visiblePhotos.flatMap(photo => photo.candidates.map(candidate => intakePickKey(photo.id, candidate.id))));
   // 「已选 N 题」和主按钮数的是同一份未提交勾选：已提交的在卡片上已有状态，不再计入；
   // 换日期筛选后看不见的照片上的勾选仍在计划里，仍会保留并提交。
   const finishPlan = intakeFinishPlan(picked, listReady ? data?.photos ?? [] : []);
@@ -234,7 +240,11 @@ export function IntakePage(): ReactNode {
   // #288: 候选 id 变了（预览 → 正式、版本刷新）先把勾选按一一对应的来源迁过去；拆分 / 合并迁不动的提示重新勾选。
   useEffect(() => {
     if (!listReady || !data) return;
-    const migrated = migratePhotoPicks(picksRef.current, data.photos);
+    const migrated = migratePhotoPicks(picksRef.current, data.photos, intakePickMemory.sources);
+    for (const key of migrated.blocked) intakePickMemory.touch(key);
+    for (const photo of data.photos) {
+      intakePickMemory.sources.set(photo.id, photo.candidates.map(({ id, sourceKey }) => ({ id, sourceKey })));
+    }
     for (const { photoId, key } of migrated.ambiguous) {
       const token = `${photoId}\u0000${key}`;
       if (ambiguousNotified.current.has(token)) continue;
@@ -250,8 +260,9 @@ export function IntakePage(): ReactNode {
   // #288: 默认建议只作用于当前未结束批次里成功回执确认的新照片；学生主动取消过的来源不再勾回。
   useEffect(() => {
     if (!listReady || !data) return;
+    if (switched) return;
     setPicked(currentPicks => preselectBatchPicks(currentPicks, data.photos, preselectIds, intakePickMemory.touchedKeys(), hiddenCandidates, selectLimit));
-  }, [data, hiddenCandidates, listReady, selectLimit, preselectIds]);
+  }, [data, hiddenCandidates, listReady, selectLimit, preselectIds, switched]);
 
   // A reload that still lists an id shows it again, except while that id's delete is in flight.
   // Ids the server dropped stay hidden so a slow list cannot paint them back.
@@ -473,7 +484,11 @@ export function IntakePage(): ReactNode {
           });
         },
         notify,
-        finishBatch: () => uploader.finishBatch(),
+        finishBatch: () => {
+          uploader.finishBatch();
+          intakePickMemory.reset();
+          setPicked({});
+        },
         goHome: notice => navigate('/', { replace: true, state: notice ? { intakeNotice: notice } : null }),
       });
       if (!outcome.finished) await reload();
@@ -538,6 +553,15 @@ export function IntakePage(): ReactNode {
     setDetailRequest(null);
     setDetailLoading(false);
   };
+  // An already-open sheet must never apply the old version's toggle to a different row.
+  useEffect(() => {
+    if (!detailRequest || !listReady || !data) return;
+    const current = data.photos.find(photo => photo.id === detailRequest.photoId);
+    if (current?.candidates.some(candidate => candidate.id === detailRequest.candidateId)) return;
+    if (data.groups?.some(group => group.candidates.some(candidate => candidate.id === detailRequest.candidateId))) return;
+    requestCloseDetail();
+    notify('题目已更新，请重新打开查看。');
+  }, [data, detailRequest, listReady]);
   const closeDetail = (): void => {
     requestCloseDetail();
     const top = savedScroll.current;
@@ -811,7 +835,7 @@ export function IntakePage(): ReactNode {
         <IonButton fill="clear" disabled={!filter.page} data-testid="day-filter-prev" onClick={() => dispatchFilter({ type: 'page', page: filter.page - 1 })}>上一页</IonButton>
         <IonButton fill="clear" disabled={!data?.hasMore} data-testid="day-filter-next" onClick={() => dispatchFilter({ type: 'page', page: filter.page + 1 })}>下一页</IonButton>
       </div> : null}
-      {earlier.length ? <details className="intake-earlier"><summary>更早的 {earlier.length} 张</summary>{earlierGroups.map(renderGroup)}{earlier.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}</details> : null}
+      {earlier.length ? <details className="intake-earlier" open={earlierOpen} onToggle={event => setEarlierOpen(event.currentTarget.open)}><summary>更早的 {earlier.length} 张</summary>{earlierGroups.map(renderGroup)}{earlier.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}</details> : null}
       <div className="bottom-space intake-space" data-testid="intake-scroll-pad" style={dockPad > 0 ? { height: dockPad } : undefined} />
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}

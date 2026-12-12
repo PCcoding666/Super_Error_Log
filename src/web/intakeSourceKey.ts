@@ -13,14 +13,8 @@ export function fragmentSourceKey(fragment: Pick<Fragment, 'assetId' | 'fragment
   return `${fragment.assetId}\u0000${fragment.fragmentId}`;
 }
 
-/** The primary question stem fragment identifies the row; fall back to the first stem fragment. */
-export function questionSourceKey(question: Pick<QuestionBundle, 'stem'>): string | null {
-  const fragment = question.stem.find(item => item.role === 'question') ?? question.stem[0];
-  return fragment ? fragmentSourceKey(fragment) : null;
-}
-
-/** The fragment part of a source key, used to relate a vanished preview id to its formal row. */
-export function sourceKeyFragment(sourceKey: string): string | null {
-  const index = sourceKey.indexOf('\u0000');
-  return index >= 0 ? sourceKey.slice(index + 1) : null;
+/** An empty source means no unambiguous stem. Never treat such a row as a new suggestion. */
+export function questionSourceKey(question: Pick<QuestionBundle, 'stem'>): string {
+  const stems = question.stem.filter(item => item.role === 'question');
+  return stems.length === 1 ? fragmentSourceKey(stems[0]!) : '';
 }

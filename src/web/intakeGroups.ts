@@ -125,7 +125,7 @@ export function buildIntakeGroups(store: MaterialStore, questions: readonly Ques
         photoId,
         verdict: row.verdict.verdict,
         preselected: row.verdict.preselected,
-        sourceKey: questionSourceKey(question) ?? undefined,
+        sourceKey: questionSourceKey(question),
       });
     }
     if (!candidates.length && !questionsInGroup.length) continue;

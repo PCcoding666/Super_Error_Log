@@ -4,48 +4,78 @@ import { intakePickMemory } from '../../client/src/lib/intakePickMemory.js';
 
 /** #288 regression: auto-preselect eligibility is an in-memory active-batch record held by the upload queue. */
 
+type Flight = { resolve: (id: string) => void; reject: (error: unknown) => void };
+
 function harness() {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'cap-1' }), { status: 200, headers: { 'content-type': 'application/json' } })));
-  const flights = new Map<string, { resolve: (id: string) => void; reject: (error: unknown) => void }>();
+  // One entry per attempt: a retry reuses the key but opens a fresh POST.
+  const flights = new Map<string, Flight[]>();
   const uploader = new Uploader({
     prepare: async () => new Blob(['jpeg'], { type: 'image/jpeg' }),
     random: () => 0.5,
     xhrUpload: async (_url, _body, headers) => {
       const key = headers['x-upload-id'] ?? headers.key ?? 'legacy';
-      return new Promise<string>((resolve, reject) => { flights.set(key, { resolve, reject }); });
+      return new Promise<string>((resolve, reject) => {
+        const list = flights.get(key) ?? [];
+        list.push({ resolve, reject });
+        flights.set(key, list);
+      });
     },
   });
   uploader.setMode({ kind: 'materials', namespace: 'ns-288' });
   return { uploader, flights };
 }
 
-const photo = (): File => new File(['page'], 'page.jpg', { type: 'image/jpeg' });
+const lastFlight = (flights: Map<string, Flight[]>, key: string): Flight => {
+  const list = flights.get(key)!;
+  return list[list.length - 1]!;
+};
+const stateOf = (uploader: Uploader, key: string): string | undefined => uploader.entries.find(entry => entry.key === key)?.state;
 
-async function enqueue(uploader: Uploader, flights: Map<string, { resolve: (id: string) => void; reject: (error: unknown) => void }>, name = 'page.jpg'): Promise<string> {
-  uploader.add([new File(['page'], name, { type: 'image/jpeg' })]);
+async function enqueue(uploader: Uploader, flights: Map<string, Flight[]>): Promise<string> {
+  uploader.add([new File(['page'], 'page.jpg', { type: 'image/jpeg' })]);
   const entry = uploader.entries[uploader.entries.length - 1]!;
-  await vi.waitFor(() => expect(flights.has(entry.key)).toBe(true));
+  await vi.waitFor(() => expect(flights.get(entry.key)?.length ?? 0).toBeGreaterThan(0));
   return entry.key;
 }
 
-async function succeed(uploader: Uploader, flights: Map<string, { resolve: (id: string) => void }>, key: string, id: string): Promise<void> {
-  flights.get(key)!.resolve(id);
-  await vi.waitFor(() => expect(uploader.entries.find(entry => entry.key === key)?.state).toBe('succeeded'));
+async function succeed(uploader: Uploader, flights: Map<string, Flight[]>, key: string, id: string): Promise<void> {
+  lastFlight(flights, key).resolve(id);
+  await vi.waitFor(() => expect(stateOf(uploader, key)).toBe('succeeded'));
+}
+
+async function failOnce(uploader: Uploader, flights: Map<string, Flight[]>, key: string): Promise<void> {
+  lastFlight(flights, key).reject(new UploadFailure('upload_400', '这张照片暂时没传上去。', true, 'rid-288', 'server_error', 0, 400));
+  await vi.waitFor(() => expect(stateOf(uploader, key)).toBe('failed'));
+}
+
+async function retryAndWait(uploader: Uploader, flights: Map<string, Flight[]>, key: string): Promise<void> {
+  const before = flights.get(key)?.length ?? 0;
+  uploader.retry();
+  await vi.waitFor(() => expect(flights.get(key)?.length ?? 0).toBeGreaterThan(before));
 }
 
 describe('uploader active-batch preselect eligibility (#288)', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); intakePickMemory.reset(); });
 
-  it('grants eligibility only on a successful receipt in the open batch, and dedups duplicate receipts', async () => {
+  it('grants eligibility only on a successful receipt in the open batch; revoke removes one photo', async () => {
     const { uploader, flights } = harness();
     expect(uploader.preselectPhotoIds.size).toBe(0);
     const key = await enqueue(uploader, flights);
     expect(uploader.preselectPhotoIds.size).toBe(0); // still uploading
     await succeed(uploader, flights, key, 'asset-288-a');
     expect([...uploader.preselectPhotoIds]).toEqual(['asset-288-a']);
-    // A duplicate receipt for the same photo does not double it.
     uploader.revokePreselect('asset-288-a');
     expect(uploader.preselectPhotoIds.size).toBe(0);
+  });
+
+  it('dedups a duplicate receipt for the same photo', async () => {
+    const { uploader, flights } = harness();
+    const a = await enqueue(uploader, flights);
+    await succeed(uploader, flights, a, 'asset-288-dup');
+    const b = await enqueue(uploader, flights);
+    await succeed(uploader, flights, b, 'asset-288-dup'); // same photo id again
+    expect([...uploader.preselectPhotoIds]).toEqual(['asset-288-dup']);
   });
 
   it('revokes the whole batch on 完成, including a zero-question finish', async () => {
@@ -61,36 +91,36 @@ describe('uploader active-batch preselect eligibility (#288)', () => {
     const { uploader, flights } = harness();
     const oldKey = await enqueue(uploader, flights); // batch 1, still in flight
     uploader.finishBatch();
-    const newKey = await enqueue(uploader, flights); // batch 2
-    await succeed(uploader, flights, oldKey, 'asset-288-old'); // late receipt from batch 1
+    // Batch 2 is enqueued while batch 1 still holds the single upload slot, so it waits queued.
+    uploader.add([new File(['page'], 'page.jpg', { type: 'image/jpeg' })]);
+    const newKey = uploader.entries[uploader.entries.length - 1]!.key;
+    await succeed(uploader, flights, oldKey, 'asset-288-old'); // late receipt from batch 1 frees the slot
     expect(uploader.preselectPhotoIds.has('asset-288-old')).toBe(false);
+    await vi.waitFor(() => expect(flights.get(newKey)?.length ?? 0).toBeGreaterThan(0));
     await succeed(uploader, flights, newKey, 'asset-288-new');
     expect([...uploader.preselectPhotoIds]).toEqual(['asset-288-new']);
   });
 
-  it('an old-batch failed photo retried in a new batch earns no eligibility; a same-batch retry does', async () => {
+  it('an old-batch failed photo retried in a new batch earns no eligibility', async () => {
     const { uploader, flights } = harness();
     const oldKey = await enqueue(uploader, flights);
-    flights.get(oldKey)!.reject(new UploadFailure('upload_400', '这张照片暂时没传上去。', true, 'rid-288', 'server_error', 0, 400));
-    await vi.waitFor(() => expect(uploader.entries.find(entry => entry.key === oldKey)?.state).toBe('failed'));
+    await failOnce(uploader, flights, oldKey);
     uploader.finishBatch();
     const newKey = await enqueue(uploader, flights); // batch 2
     await succeed(uploader, flights, newKey, 'asset-288-new'); // free the single upload slot
-    uploader.retry(); // retries the old failed photo with its original key
-    await vi.waitFor(() => expect(flights.has(oldKey)).toBe(true));
+    await retryAndWait(uploader, flights, oldKey); // retries the old failed photo with its original key
     await succeed(uploader, flights, oldKey, 'asset-288-retry-old');
     expect(uploader.preselectPhotoIds.has('asset-288-retry-old')).toBe(false);
     expect(uploader.preselectPhotoIds.has('asset-288-new')).toBe(true);
+  });
 
-    // A failure inside the still-open batch keeps its eligibility when retried.
-    const { uploader: u2, flights: f2 } = harness();
-    const k = await enqueue(u2, f2);
-    f2.get(k)!.reject(new UploadFailure('upload_400', '这张照片暂时没传上去。', true, 'rid-288', 'server_error', 0, 400));
-    await vi.waitFor(() => expect(u2.entries.find(entry => entry.key === k)?.state).toBe('failed'));
-    u2.retry();
-    await vi.waitFor(() => expect(f2.has(k)).toBe(true));
-    await succeed(u2, f2, k, 'asset-288-retry-same');
-    expect(u2.preselectPhotoIds.has('asset-288-retry-same')).toBe(true);
+  it('a failure inside the still-open batch keeps its eligibility when retried', async () => {
+    const { uploader, flights } = harness();
+    const key = await enqueue(uploader, flights);
+    await failOnce(uploader, flights, key);
+    await retryAndWait(uploader, flights, key);
+    await succeed(uploader, flights, key, 'asset-288-retry-same');
+    expect(uploader.preselectPhotoIds.has('asset-288-retry-same')).toBe(true);
   });
 
   it('switching student / namespace voids eligibility', async () => {

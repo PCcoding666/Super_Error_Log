@@ -223,9 +223,10 @@ export class Uploader {
   setMode(mode: UploadMode): void {
     const same = this.mode !== null && mode.kind === this.mode.kind && (mode.kind !== 'materials' || this.mode.kind !== 'materials' || mode.namespace === this.mode.namespace);
     if (same) return;
+    const switched = this.mode !== null;
     this.mode = mode; this.materialsCaptureRequestId = uuid(); this.captureSlots.delete('ambient');
     // #288: 换了学生 / 命名空间就是另一回事：旧批的资格与在途回执一律作废，不能给新学生带来旧题建议。
-    this.batchToken += 1; this.preselectIds = new Set();
+    if (switched) { this.batchToken += 1; this.preselectIds = new Set(); this.emit(); }
   }
   /** 拍摄条据此决定要不要显示「多页」。生产邀请码空间是 materials；旧单学生演示才是 legacy。 */
   route(): Promise<UploadMode> { return this.resolveMode(); }
@@ -299,9 +300,10 @@ export class Uploader {
       const photoId = await this.send(entry);
       entry.photoId = photoId; entry.state = 'succeeded'; entry.progress = 100; entry.message = '已上传 · AI 正在找题'; entry.blob = null; entry.file = null;
       this.attempts.delete(entry.key);
-      if (!this.batchIds.includes(photoId)) { this.batchIds = [...this.batchIds, photoId]; this.saveBatch(); }
+      const firstReceipt = !this.batchIds.includes(photoId);
+      if (firstReceipt) { this.batchIds = [...this.batchIds, photoId]; this.saveBatch(); }
       // #288: 只有当前未结束批次里、绑定本批标识的成功回执才带来预选资格；重复回执去重，旧批迟到回执不算。
-      if (!this.batchClosed && this.entryBatch.get(entry.key) === this.batchToken && !this.preselectIds.has(photoId)) {
+      if (firstReceipt && !this.batchClosed && this.entryBatch.get(entry.key) === this.batchToken) {
         this.preselectIds = new Set([...this.preselectIds, photoId]);
       }
     } catch (error) {

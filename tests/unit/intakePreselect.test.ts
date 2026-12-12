@@ -67,48 +67,46 @@ describe('stable source keys (#288)', () => {
 });
 
 describe('pick migration across id changes (#288)', () => {
-  it('carries a pick across a revision bump (one-to-one)', () => {
-    const picks = { photo: new Set(['q-288:1']) };
-    const photos = [{ id: 'photo', candidates: [{ id: 'q-288:2', sourceKey: 'photo\u0000mfr_stem' }] }];
-    const result = migratePhotoPicks(picks, photos);
-    expect(result.changed).toBe(true);
-    expect([...result.picks.photo!]).toEqual(['q-288:2']);
-    expect(result.ambiguous).toEqual([]);
+  const source = 'photo\u0000mfr_stem';
+  const transition = (oldIds: string[], ids: string[], nextSource = source) =>
+    migratePhotoPicks({ photo: new Set([oldIds[0]!]) },
+      [{ id: 'photo', candidates: ids.map(id => wrong(id, nextSource)) }],
+      new Map([['photo', oldIds.map(id => wrong(id, source))]]));
+
+  it.each([['q-288:1', 'q-288:2'], ['mfr_stem:3', 'q-288:1'], ['q-288:2', 'other:5']])(
+    'carries a pick from %s to %s when both snapshots have a unique source', (from, to) => {
+      const result = transition([from], [to]);
+      expect(result.changed).toBe(true);
+      expect([...result.picks.photo!]).toEqual([to]);
+      expect(result.ambiguous).toEqual([]);
+    },
+  );
+
+  it.each([
+    [['mfr_stem:3'], ['q-split-a:1', 'q-split-b:1']],
+    [['q:1'], ['q:2', 'r:1']],
+    [['q:1', 'r:1'], ['q:2']],
+  ])('drops picks on a split or merge and prevents the next auto-check', (from, to) => {
+    const result = transition(from, to);
+    expect([...result.picks.photo!]).toEqual([]);
+    expect(result.ambiguous).toEqual([{ photoId: 'photo', key: source }]);
+    const after = preselectBatchPicks(result.picks, [{ id: 'photo', candidates: to.map(id => wrong(id, source)) }],
+      new Set(['photo']), result.blocked, new Set(), 120);
+    expect([...after.photo!]).toEqual([]);
   });
 
-  it('carries a preview pick to its formal question via the shared source fragment', () => {
-    const picks = { photo: new Set(['mfr_stem:3']) };
-    const photos = [{ id: 'photo', candidates: [{ id: 'q-288:1', sourceKey: 'photo\u0000mfr_stem' }] }];
-    const result = migratePhotoPicks(picks, photos);
-    expect([...result.picks.photo!]).toEqual(['q-288:1']);
-    expect(result.ambiguous).toEqual([]);
+  it('does not carry an old pick to a new source that reused the id prefix', () => {
+    const result = transition(['q:1'], ['q:2'], 'other');
+    expect([...result.picks.photo!]).toEqual([]);
+    expect(result.blocked.has('photo\u0000other')).toBe(true);
   });
 
-  it('does not migrate a split / merge and reports it for re-selection', () => {
-    const picks = { photo: new Set(['mfr_stem:3']) };
-    const photos = [{ id: 'photo', candidates: [
-      { id: 'q-split-a:1', sourceKey: 'photo\u0000mfr_stem' },
-      { id: 'q-split-b:1', sourceKey: 'photo\u0000mfr_stem' },
-    ] }];
-    const result = migratePhotoPicks(picks, photos);
-    expect(result.changed).toBe(false);
-    expect([...result.picks.photo!]).toEqual(['mfr_stem:3']);
-    expect(result.ambiguous).toEqual([{ photoId: 'photo', key: 'mfr_stem' }]);
-  });
-
-  it('leaves picks on photos absent from this response untouched (cross-day retention)', () => {
-    const picks = { otherDay: new Set(['q-other:1']), photo: new Set(['q-288:1']) };
-    const photos = [{ id: 'photo', candidates: [{ id: 'q-288:2', sourceKey: 'photo\u0000mfr_stem' }] }];
-    const result = migratePhotoPicks(picks, photos);
-    expect([...result.picks.otherDay!]).toEqual(['q-other:1']);
-    expect([...result.picks.photo!]).toEqual(['q-288:2']);
-  });
-
-  it('drops a vanished pick with no successor without inventing a selection', () => {
-    const picks = { photo: new Set(['q-gone:1']) };
-    const photos = [{ id: 'photo', candidates: [{ id: 'q-unrelated:1', sourceKey: 'photo\u0000mfr_other' }] }];
-    const result = migratePhotoPicks(picks, photos);
-    expect(result.changed).toBe(false);
-    expect(result.ambiguous).toEqual([{ photoId: 'photo', key: 'q-gone' }]);
+  it('keeps picks on other days, drops missing rows, and never files submitted rows again', () => {
+    const picks = { otherDay: new Set(['elsewhere']), photo: new Set(['q:1', 'gone:1']) };
+    const result = migratePhotoPicks(picks, [{ id: 'photo', candidates: [{ ...wrong('q:2', source), submitted: true }] }],
+      new Map([['photo', [wrong('q:1', source), wrong('gone:1', 'missing')]]]));
+    expect([...result.picks.otherDay!]).toEqual(['elsewhere']);
+    expect([...result.picks.photo!]).toEqual([]);
+    expect(result.ambiguous).toEqual([{ photoId: 'photo', key: 'missing' }]);
   });
 });

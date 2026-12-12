@@ -8,6 +8,13 @@
  * record; this store only remembers what the student explicitly did.
  */
 class IntakePickMemory {
+  private namespace: string | undefined;
+  readonly sources = new Map<string, { id: string; sourceKey?: string }[]>();
+  belongsTo(namespace: string): boolean { return this.namespace === undefined || this.namespace === namespace; }
+  bind(namespace: string): void {
+    if (!this.belongsTo(namespace)) this.reset();
+    this.namespace = namespace;
+  }
   private touched = new Set<string>();
   private picks: Record<string, Set<string>> = {};
   /** Record an explicit toggle (single row, select-all, clear-all, detail sheet). */
@@ -17,7 +24,12 @@ class IntakePickMemory {
   picksSnapshot(): Record<string, Set<string>> { return this.picks; }
   replacePicks(picks: Record<string, Set<string>>): void { this.picks = picks; }
   /** A different student / namespace starts with no decisions. */
-  reset(): void { this.touched = new Set(); this.picks = {}; }
+  reset(): void {
+    this.namespace = undefined;
+    this.touched = new Set();
+    this.picks = {};
+    this.sources.clear();
+  }
 }
 
 export const intakePickMemory = new IntakePickMemory();
