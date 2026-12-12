@@ -67,10 +67,12 @@ for (const recoverHistory of [false, true]) {
         await expect(old).not.toBeChecked();
         await old.click();
         expected.push(await row(page, 'FIRST').getAttribute('data-candidate-id'));
+        await expect(done).toContainText('加入 2 道');
+        await expect.soft(page.getByTestId('intake-selected')).not.toContainText('不在当前列表');
         await history.locator('summary').click();
         await expect(history).toHaveJSProperty('open', false);
         await expect(page.getByTestId('intake-selected')).toBeVisible();
-        await expect(page.getByTestId('intake-selected')).toContainText(/更早.*1|1.*更早/);
+        await expect(page.getByTestId('intake-selected')).toContainText(/更早.*1|1.*更早|其中\s*1\s*[题道]不在当前列表/);
         await page.getByTestId('day-filter-toggle').click();
         await page.getByTestId('day-filter-date').fill('2020-01-01');
         await expect(page.getByTestId('day-filter-empty')).toBeVisible();
@@ -153,4 +155,51 @@ test('an upload acknowledged after its batch ended is ineligible for suggestions
     release();
     await g.close();
   }
+});
+
+test('first upload stays eligible when the route probe resolves after picking a file', async ({ page }) => {
+  const g = await materialGateway({ pages: [paper('1', 'COLD')] });
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await page.route('**/s/api/upload', async route => {
+      await delayed;
+      await route.continue();
+    });
+    await login(page, g);
+    await page.locator('#home-capture-input').setInputFiles(await image(80));
+    await expect(page).toHaveURL(/\/s\/new$/);
+    release();
+    await expect(row(page, 'COLD')).toHaveAttribute('data-verdict', 'wrong', { timeout: 30_000 });
+    await expect(checkbox(page, 'COLD')).toBeChecked();
+  } finally {
+    release();
+    await g.close();
+  }
+});
+
+test('a changed namespace invalidates hidden picks before finishing a filtered day', async ({ page }) => {
+  const g = await materialGateway({ pages: [paper('1', 'OLD-NAMESPACE')] });
+  try {
+    await login(page, g);
+    await page.locator('#home-capture-input').setInputFiles(await image(90));
+    const old = checkbox(page, 'OLD-NAMESPACE');
+    await expect(old).toBeChecked({ timeout: 30_000 });
+    await old.click();
+    await old.click();
+    await page.getByTestId('day-filter-toggle').click();
+    await expect(page.getByTestId('day-filter-date')).toBeVisible();
+    await page.route(/\/s\/api\/intake\?/, async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      await route.fulfill({ response, json: { ...json, draftNamespace: 'synthetic-different-namespace' } });
+    });
+    await page.getByTestId('day-filter-date').fill('2020-01-01');
+    await expect(page.getByTestId('day-filter-empty')).toBeVisible();
+    await expect(page.getByTestId('intake-done')).toHaveText('完成');
+    const submitted = trackSubmittedIds(page);
+    await page.getByTestId('intake-done').click();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    expect(submitted).toEqual([]);
+  } finally { await g.close(); }
 });
