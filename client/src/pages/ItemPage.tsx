@@ -2,9 +2,10 @@ import {
   IonActionSheet, IonBackButton, IonButton, IonButtons, IonContent, IonHeader, IonIcon, IonInput, IonItem, IonLabel, IonList, IonModal, IonPage, IonPopover, IonSelect, IonSelectOption,
   IonSkeletonText, IonSpinner, IonTextarea, IonTitle, IonToast, IonToolbar,
 } from '@ionic/react';
-import { cameraOutline, chevronBack, ellipsisHorizontal, expandOutline } from 'ionicons/icons';
+import { cameraOutline, chevronBack, ellipsisHorizontal } from 'ionicons/icons';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { ItemPhotoPreview, ItemPhotoThumb, PhotoViewerBody } from '../components/ItemImages';
 import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { TraceBadge } from '../components/TraceBadge';
@@ -16,6 +17,7 @@ import { VoiceButton } from '../components/VoiceButton';
 import { api } from '../lib/api';
 import { detailOrigin, stageRemoval } from '../lib/detailRemoval';
 import { useLoad } from '../lib/hooks';
+import { useImageLoads } from '../lib/imageRetry';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { prepare } from '../lib/uploader';
 
@@ -65,6 +67,8 @@ export function ItemPage(): ReactNode {
   const [viewing, setViewing] = useState<ItemImage | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   const view = (image: ItemImage): void => { setViewing(image); setViewerOpen(true); };
+  // #303 每张原图/答案照片按题目×预览/全屏×原始地址独立记录加载失败与重试，后台轮询不清除、不主动重发。
+  const imageLoads = useImageLoads(id);
 
   // AI 解答：服务器在后台排队做。打开时还没轮到就请它排到最前（不会马上调用模型）；还没好就隔一会儿看一眼，离开页面就停。
   const [insight, setInsight] = useState<ItemInsight | null>(null);
@@ -244,14 +248,11 @@ export function ItemPage(): ReactNode {
   const photoButtons = photos.map((image, index) => {
     const number = photos.length > 1 ? `第 ${index + 1} 张` : '';
     const label = number ? `原卷 · ${number}` : '查看原卷';
-    return <button key={image.url} type="button" className={stemFirst ? 'item-photo item-photo-thumb' : 'item-photo'}
-      onClick={() => view(image)} aria-label={stemFirst ? label : `${image.title}${number}，查看大图`} data-testid="item-photo">
-      <img src={image.url} alt={image.title} />
-      {stemFirst ? <>
-        <span>{label}{photos.length === 1 ? <span className="item-photo-note" data-testid="item-photo-note">你拍的整张照片</span> : null}</span>
-        <IonIcon aria-hidden="true" icon={expandOutline} />
-      </> : null}
-    </button>;
+    return stemFirst
+      ? <ItemPhotoThumb key={image.url} image={image} label={label} loads={imageLoads} onOpen={() => view(image)} openLabel={label}
+          note={photos.length === 1 ? <span className="item-photo-note" data-testid="item-photo-note">你拍的整张照片</span> : null} />
+      : <ItemPhotoPreview key={image.url} image={image} loads={imageLoads} onOpen={() => view(image)}
+          openLabel={`${image.title}${number}，查看大图`} contentEl={contentEl} />;
   });
   const photoNote = !photos.length ? '这道题没有保存的原图。'
     : photos.length > 1 ? `共 ${photos.length} 张原图，点开可以放大。`
@@ -411,6 +412,7 @@ export function ItemPage(): ReactNode {
         </div></IonContent>
       </IonModal>
       <SolutionModal open={solutionOpen} onClose={() => setSolutionOpen(false)} insight={insight} sourceAnswers={data?.sourceAnswers ?? []} answerPhotos={data?.answerPhotos ?? []}
+        imageLoads={imageLoads}
         onEditSource={data?.editable ? trace => editRecognized('参考答案', trace.id, trace.text, TEXT_HINT) : undefined}
         onViewPhoto={photo => view({ url: photo.imageUrl, fullUrl: photo.imageUrl, title: '答案照片' })}
         onEditPhoto={editPhoto}
@@ -425,7 +427,7 @@ export function ItemPage(): ReactNode {
           <IonTitle>{viewing?.title}</IonTitle>
         </IonToolbar></IonHeader>
         <IonContent>
-          {viewing ? <div className="photo-viewer-body"><img src={viewing.fullUrl} alt={viewing.title} /></div> : null}
+          <PhotoViewerBody viewing={viewing} loads={imageLoads} />
         </IonContent>
       </IonModal>
       <IonModal isOpen={editing} onDidDismiss={() => setEditing(false)}>

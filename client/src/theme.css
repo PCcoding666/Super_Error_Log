@@ -360,18 +360,31 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 }
 .item-title { font-size: 28px; font-weight: 700; margin: 8px 20px 2px; }
 .item-subtitle { margin: 0 20px 14px; color: var(--sel-muted); font-size: 15px; }
-.item-photo { display: block; width: calc(100% - 40px); margin: 0 20px 8px; padding: 0; border: 0; border-radius: 16px; overflow: hidden; background: var(--ion-item-background); cursor: pointer; }
+.item-photo { display: block; width: calc(100% - 40px); margin: 0 20px 8px; padding: 0; border: 0; border-radius: 16px; overflow: hidden; background: var(--ion-item-background); }
 .item-photo img { display: block; width: 100%; height: auto; }
+/* #303 失败/加载中保留稳定占位：未加载过预留 4∶3（有已知宽高比则沿用），无破图图标。 */
+.item-photo-frame { position: relative; width: 100%; background: rgba(120, 120, 128, 0.08); }
+.item-photo-hit { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.item-photo-fallback { padding: 12px 16px 14px; }
+.item-photo-fallback-text { margin: 0 0 10px; color: var(--sel-muted); font-size: 14px; line-height: 1.4; }
+.item-photo-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.item-photo-actions ion-button { margin: 0; }
 .item-photo-note { margin: 0 20px 14px; color: var(--sel-muted); font-size: 13px; }
 .item-stem { margin: 0 20px; padding: 18px 20px; background: var(--ion-item-background); border-radius: 16px; font-size: 20px; line-height: 1.5; }
 /* #295 可靠的文字题把整页原卷作为题干内的一行入口。缩略图保留全页比例。 */
 .item-source { margin: 0 20px; border-radius: 16px; background: var(--ion-item-background); overflow: hidden; }
 .item-source .item-stem { margin: 0; }
 .item-photo-thumb { display: flex; align-items: center; gap: 12px; width: 100%; margin: 0; padding: 10px 20px; border-radius: 0; border-top: .5px solid var(--sel-line); color: var(--ion-text-color); text-align: start; font-size: 16px; line-height: 1.35; }
-.item-photo-thumb:active { background: var(--sel-line); }
-.item-photo-thumb img { width: 38px; height: 52px; border-radius: 4px; object-fit: contain; outline: .5px solid var(--sel-line); }
+.item-photo-thumb-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+.item-photo-thumb-open:active { background: var(--sel-line); }
+.item-photo-thumb-media { flex: none; width: 38px; height: 52px; }
+.item-photo-thumb-media img { width: 38px; height: 52px; border-radius: 4px; object-fit: contain; outline: .5px solid var(--sel-line); display: block; }
+.item-photo-thumb-fallback { display: block; width: 38px; height: 52px; border-radius: 4px; background: rgba(120, 120, 128, 0.12); outline: .5px solid var(--sel-line); }
+.item-photo-thumb-label { flex: 1; min-width: 0; }
 .item-photo-thumb ion-icon { margin-inline-start: auto; color: var(--ion-color-primary); font-size: 20px; }
 .item-photo-thumb .item-photo-note { display: block; margin: 2px 0 0; }
+.item-photo-thumb-retry { flex: none; align-self: center; padding: 6px 12px; border: .5px solid var(--sel-line); border-radius: 8px; background: transparent; color: var(--ion-color-primary); font-size: 14px; cursor: pointer; }
+.item-photo-thumb-retry:disabled { color: var(--sel-muted); cursor: default; }
 .item .item-photo-warning { margin: 0 20px 12px; }
 .stem-text { white-space: pre-wrap; }
 .stem-table-wrap { margin: 10px -8px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -384,6 +397,10 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .photo-viewer ion-content { --background: #000; }
 .photo-viewer-body { min-height: 100%; display: flex; align-items: center; justify-content: center; touch-action: pan-x pan-y pinch-zoom; }
 .photo-viewer-body img { display: block; width: 100%; height: auto; }
+/* #303 全屏黑底用浅色提示，加载中/失败都有解释，重试可点，返回始终在标题栏。 */
+.photo-viewer-status { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; color: #f2f2f7; text-align: center; }
+.photo-viewer-status p { margin: 0; font-size: 15px; line-height: 1.5; }
+.photo-viewer-retry { --border-color: rgba(255, 255, 255, 0.6); --color: #fff; }
 .item-hint { margin: 8px 20px 0; font-size: 14px; }
 .item-rows { margin-top: 14px; }
 .item-section-title { margin: 22px 36px 6px; font-size: 13px; font-weight: 400; color: var(--sel-muted); }
@@ -400,8 +417,12 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .trace-entry pre { flex: 1; }
 .trace-entry ion-button { flex: none; margin-top: -4px; }
 .answer-photo { display: flex; gap: 12px; margin-bottom: 14px; }
+.answer-photo-media { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; }
 .answer-photo-thumb { flex: none; width: 72px; height: 72px; padding: 0; border: 0; border-radius: 10px; overflow: hidden; background: var(--ion-item-background); cursor: pointer; }
 .answer-photo-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.answer-photo-fallback { display: block; width: 72px; height: 72px; border-radius: 10px; background: rgba(120, 120, 128, 0.12); }
+.answer-photo-retry { padding: 4px 10px; border: .5px solid var(--sel-line); border-radius: 8px; background: transparent; color: var(--ion-color-primary); font-size: 13px; cursor: pointer; }
+.answer-photo-retry:disabled { color: var(--sel-muted); cursor: default; }
 .answer-photo-body { flex: 1; min-width: 0; }
 .answer-photo-body p { margin: 0 0 4px; }
 .figure-frame { display: block; width: 100%; border: 0; border-radius: 12px; background: var(--ion-item-background); }
