@@ -523,7 +523,9 @@ test('a pending select result carries the notice home once, and a reload does no
     await expect.poll(() => toastText(page), { timeout: 10_000 }).not.toContain(notice);
     // …and a reload must not resurrect it: the navigation state was consumed.
     await page.reload();
-    await expect(page.getByTestId('empty-notebook')).toBeVisible({ timeout: 20_000 });
+    // #307: 两道题都待校验（pending=2），空本让位给 intake-hint，不显示拍摄引导。
+    await expect(page.getByTestId('intake-hint')).toContainText('照片里还有 2 道没收进错题本', { timeout: 20_000 });
+    await expect(page.getByTestId('empty-notebook')).toHaveCount(0);
     expect(await noticeToasts()).toBe(0);
     expect(await toastText(page)).not.toContain(notice);
   } finally { await g.close(); }

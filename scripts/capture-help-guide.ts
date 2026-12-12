@@ -148,9 +148,11 @@ async function main(): Promise<void> {
     // 不再先弹单页/多页层；配图拍这个空闲入口本身，不点开系统选择器。
     await page.waitForFunction(() => document.querySelector('[data-testid="capture-dock"]')?.getAttribute('data-capture-choice') === 'direct');
     await page.locator('[data-testid="capture-mode-control"]:visible').last().waitFor();
-    await page.getByText('拍一张你的错题照片').waitFor();
-    await page.getByText('AI 会找出错题，放进这里。').waitFor();
-    if (await page.getByText('拍一张批改过的卷子').count()) throw new Error('notebook-empty still shows the old empty-state headline');
+    await page.getByText('这里还没有错题').waitFor();
+    await page.getByText('拍下试卷，选出想收进错题本的题。').waitFor();
+    if (await page.getByText('拍一张你的错题照片').count()) throw new Error('notebook-empty still shows the old empty-state headline');
+    if (await page.getByText('AI 会找出错题，放进这里。').count()) throw new Error('notebook-empty still implies questions are filed automatically');
+    if (await page.getByText('拍一张批改过的卷子').count()) throw new Error('notebook-empty still shows the legacy empty-state headline');
     await save(page, 'notebook-empty');
     if (onlyEmpty) return;
 

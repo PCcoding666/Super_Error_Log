@@ -1,4 +1,6 @@
-/** Notebook home keeps the processing hint while a material extract is queued and no question exists yet. */
+/** Notebook home keeps the processing hint while a material extract is queued and no question exists yet.
+ * #307: while finding, the capture guidance and body entry stay hidden (corner 新增 remains); once the
+ * extract fails with no progress left, the truly-empty copy and body entry return. Polling stays. */
 import { expect, test, type Page } from '@playwright/test';
 import { materialGateway, type MaterialGateway } from '../helpers/materialGateway.js';
 
@@ -13,7 +15,7 @@ async function enter(page: Page, gateway: MaterialGateway): Promise<void> {
   await expect(page.getByTestId('empty-notebook')).toBeVisible();
 }
 
-test('a queued extract with zero questions shows intake-hint above the empty notebook and the home keeps polling', async ({ page }) => {
+test('a queued extract with zero questions shows intake-hint instead of capture guidance and the home keeps polling', async ({ page }) => {
   const gateway = await materialGateway();
   const notebookGets: number[] = [];
   page.on('request', request => {
@@ -39,12 +41,12 @@ test('a queued extract with zero questions shows intake-hint above the empty not
     const empty = page.getByTestId('empty-notebook');
     await expect(hint).toBeVisible();
     await expect(hint).toContainText('AI 正在找题（1 张照片）');
-    await expect(empty).toBeVisible();
-    await expect(empty).toContainText('拍一张你的错题照片');
+    // #307: 找题期间不显示拍摄引导和页身新增；角落新增仍在，且全页只有一个「新增」。
+    await expect(empty).toHaveCount(0);
+    await expect(page.locator('#home-capture-input')).toHaveCount(0);
+    await expect(page.locator('[data-testid="capture-dock"]:visible [data-testid="capture-add"]')).toBeVisible();
+    await expect(page.locator('[data-testid="capture-add"]:visible')).toHaveCount(1);
     await expect(page.locator('.home-subtitle')).toContainText('0 道错题');
-    const hintBox = await hint.boundingBox();
-    const emptyBox = await empty.boundingBox();
-    expect(hintBox && emptyBox && hintBox.y + hintBox.height <= emptyBox.y + 1).toBe(true);
     await page.screenshot({ path: test.info().outputPath('notebook-processing-hint.png') });
 
     // The first paint can fetch twice (mount and view enter). The next fetch is the 3s poll.
@@ -62,9 +64,16 @@ test('a queued extract with zero questions shows intake-hint above the empty not
     expect(failed.updated).toBe(1);
     await expect.poll(() => notebookGets.length, { timeout: 8000 }).toBeGreaterThan(beforeFail);
     await expect(hint).toHaveCount(0);
+    // 识别失败且无剩余进度：回到真正的空本说明，页身新增恢复，角落不再重复。
     await expect(empty).toBeVisible();
+    await expect(empty).toContainText('这里还没有错题');
+    await expect(empty).toContainText('拍下试卷，选出想收进错题本的题。');
+    await expect(page.locator('#home-capture-input')).toBeVisible();
+    await expect(page.locator('[data-testid="capture-add"]:visible')).toHaveCount(1);
     const cleared = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/s/api/notebook' && response.ok());
     await page.reload();
     expect(await (await cleared).json()).toMatchObject({ finding: 0, pendingIntake: 0, total: 0 });
+    await expect(empty).toBeVisible();
+    await expect(empty).toContainText('这里还没有错题');
   } finally { await gateway.close(); }
 });

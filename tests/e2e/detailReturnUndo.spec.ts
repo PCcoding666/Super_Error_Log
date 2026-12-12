@@ -101,7 +101,10 @@ test('直链详情移除后回错题本，恢复失败仍能重试，刷新后�
   await expect(tab.getByTestId('question-text')).toContainText('12 + 5');
   await remove(tab, 'bottom');
   await expect(tab).toHaveURL(url => url.origin === new URL(detail).origin && /^\/s\/?$/.test(url.pathname));
-  await expect(tab.getByTestId('empty-notebook')).toBeVisible();
+  // #307: 移出的题已不在，但同卷另一题仍待收录——空本让位给 intake-hint，不再显示拍摄引导。
+  await expect(tab.getByTestId('item-card')).toHaveCount(0);
+  await expect(tab.getByTestId('intake-hint')).toContainText('照片里还有 1 道没收进错题本');
+  await expect(tab.getByTestId('empty-notebook')).toHaveCount(0);
   const restores: string[] = [];
   await tab.route('**/s/api/items/*/restore', route => {
     restores.push(new URL(route.request().url()).pathname);
