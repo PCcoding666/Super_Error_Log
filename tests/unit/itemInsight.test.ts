@@ -3,7 +3,7 @@ import { repairLatexEscapes, validateAnswerReading, validateInsight } from '../.
 import { EXPLAIN_JSON_SCHEMA } from '../../src/ai/stagedProvider.js';
 import { FIGURE_CSP, figureDocument, groupTraces, toItemInsight } from '../../src/web/api.js';
 
-type JsonSchemaNode = { type?: string | string[]; additionalProperties?: boolean; required?: string[]; properties?: Record<string, JsonSchemaNode>; items?: JsonSchemaNode };
+type JsonSchemaNode = { type?: string | string[]; additionalProperties?: boolean; required?: string[]; properties?: Record<string, JsonSchemaNode>; items?: JsonSchemaNode; maxItems?: number };
 function collectObjectNodes(node: JsonSchemaNode, out: JsonSchemaNode[] = []): JsonSchemaNode[] {
   const types = Array.isArray(node.type) ? node.type : node.type ? [node.type] : [];
   if (types.includes('object')) out.push(node);
@@ -87,16 +87,34 @@ describe('详情页 AI 解答的契约', () => {
     expect(validateInsight({ ...valid, figures: [partOf(dupPoints)] }).figures).toEqual([]);
   });
 
-  it('按小问数组（#331）：none 必须给理由；未知 kind、缺 part、重复 part 都判失败', () => {
+  it('按小问数组（#331，复核宽容化）：未知 kind、非数组、非对象条目才作废；空 part、重复 part、none 无理由只丢该张', () => {
     expect(validateInsight({ ...valid, figures: [{ part: '(2)', kind: 'none', caption: '纯代数计算，看图无益' }] }).figures).toEqual([{ part: '(2)', kind: 'none', caption: '纯代数计算，看图无益' }]);
     expect(() => validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'video', html: '<svg/>' }] })).toThrow(/kind/);
-    expect(() => validateInsight({ ...valid, figures: [{ kind: 'none', caption: '纯计算' }] })).toThrow(/part/);
-    expect(() => validateInsight({ ...valid, figures: [{ part: '  ', kind: 'none', caption: '纯计算' }] })).toThrow(/part/);
-    expect(() => validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'none', caption: ' ' }] })).toThrow(/caption/);
-    expect(() => validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'none', caption: '纯计算' }, { part: '(1)', kind: 'none', caption: '重复' }] })).toThrow(/重复/);
     expect(() => validateInsight({ ...valid, figures: '不是数组' })).toThrow();
-    // html 的 caption 可选：给了就带上（ trim、限长），没给为 null。
+    expect(() => validateInsight({ ...valid, figures: ['不是对象'] })).toThrow();
+    // 空 part / 缺 part：丢该张，解答照常。
+    expect(validateInsight({ ...valid, figures: [{ kind: 'none', caption: '纯计算' }, { part: '  ', kind: 'none', caption: '纯计算' }, { part: '(1)', kind: 'none', caption: '留下' }] }).figures).toEqual([{ part: '(1)', kind: 'none', caption: '留下' }]);
+    // none 没写理由：丢该张。
+    expect(validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'none', caption: ' ' }, { part: '(2)', kind: 'none', caption: '纯计算' }] }).figures).toEqual([{ part: '(2)', kind: 'none', caption: '纯计算' }]);
+    // 重复 part：丢后者。
+    expect(validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'none', caption: '先' }, { part: '(1)', kind: 'none', caption: '后' }] }).figures).toEqual([{ part: '(1)', kind: 'none', caption: '先' }]);
+    // html 的 caption 可选：给了就带上（trim、限长），没给为 null。
     expect(validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'html', html: '<svg/>', caption: ' 拖动滑块 ' }] }).figures).toEqual([{ part: '(1)', kind: 'html', html: '<svg/>', caption: '拖动滑块' }]);
+  });
+
+  it('输出预算与数量上限（#331 复核）：11 张保留前 10；html 超过 3 张丢后者；解答仍 ready', () => {
+    const none = (i: number) => ({ part: `(${i})`, kind: 'none' as const, caption: `第 ${i} 问纯计算` });
+    const eleven = Array.from({ length: 11 }, (_, i) => none(i + 1));
+    const kept = validateInsight({ ...valid, figures: eleven }).figures;
+    expect(kept).toHaveLength(10);
+    expect(kept[0]).toEqual(none(1));
+    expect(kept.at(-1)).toEqual(none(10));
+    // html 全题最多 3 张：第 4 张 html 丢掉，solid 与 none 不受影响。
+    const html = (i: number) => ({ part: `h${i}`, kind: 'html' as const, html: `<svg id="s${i}"/>`, caption: null });
+    const solid = { part: 's', kind: 'solid' as const, points: { A: [0, 0, 0], B: [1, 0, 0], C: [0, 1, 0] } as Record<string, [number, number, number]>, edges: [['A', 'B'], ['B', 'C'], ['C', 'A']] as Array<[string, string]>, highlights: [], faces: [], caption: null };
+    const figures = validateInsight({ ...valid, figures: [html(1), html(2), html(3), html(4), solid, none(9)] }).figures;
+    expect(figures.map(f => f.part)).toEqual(['h1', 'h2', 'h3', 's', '(9)']);
+    expect(figures.filter(f => f.kind === 'html')).toHaveLength(3);
   });
 
   it('explain strict json_schema：顶层强制为对象、所有对象节点闭合、拒绝数组与回显输入 (#235)', () => {
@@ -109,9 +127,10 @@ describe('详情页 AI 解答的契约', () => {
       expect(node.additionalProperties).toBe(false);
       expect([...(node.required ?? [])].sort()).toEqual(Object.keys(node.properties ?? {}).sort());
     }
-    // #331：figures 是按小问的数组，每项带 part，kind 允许 none。
+    // #331：figures 是按小问的数组，每项带 part，kind 允许 none；上限与校验器一致（复核）。
     const figures = root.properties!.figures!;
     expect(figures.type).toBe('array');
+    expect(figures.maxItems).toBe(10);
     expect(figures.items!.properties!.part).toEqual({ type: 'string' });
     expect(figures.items!.properties!.kind).toEqual({ type: 'string', enum: ['solid', 'html', 'none'] });
     // 线上故障形态：外包数组、回显输入数组，必须被校验器拒绝。

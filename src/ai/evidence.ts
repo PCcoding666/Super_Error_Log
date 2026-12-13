@@ -190,31 +190,37 @@ export const INSIGHT_FIGURES_MAX = 10;
 const PART_LABEL_MAX_CHARS = 40;
 const FIGURE_CAPTION_MAX_CHARS = 200;
 
+/** html 交互图全题上限（#331 复核，输出预算）：超出的 html 丢后者，solid / none 不受影响。 */
+export const INSIGHT_HTML_FIGURES_MAX = 3;
+
 /**
- * 按小问校验图数组（#331）：part 必填且唯一；kind 只能是 solid / html / none，
- * none 必须在 caption 写明一句理由；solid / html 的载荷仍走 validateFigure——
- * 结构不对、太大就丢掉那一张，不作废整次解答（和旧单图同一个取舍）。
+ * 按小问校验图数组（#331，复核改为宽容）：只有形状错误（非数组、条目非对象、未知 kind）才作废整次解答；
+ * 其余一律「丢该张、保住解答」——超过 10 张截断、空 part 丢该张、重复 part 丢后者、none 没写理由丢该张、
+ * html 超过 3 张丢后者；solid / html 载荷仍走 validateFigure，坏载荷丢该张（和旧单图同一个取舍）。
  */
 export function validatePartFigures(value: unknown): PartFigure[] {
-  const entries = list(value, 'figures', INSIGHT_FIGURES_MAX);
+  if (!Array.isArray(value)) bad('figures');
   const figures: PartFigure[] = [];
   const seen = new Set<string>();
-  for (const raw of entries) {
+  let htmlCount = 0;
+  for (const raw of value.slice(0, INSIGHT_FIGURES_MAX)) {
     const f = obj(raw, 'figures[]');
-    const part = str(f.part, 'figures[].part', true).trim();
-    if (!part || part.length > PART_LABEL_MAX_CHARS) bad('figures[].part');
-    if (seen.has(part)) bad('figures[].part 重复');
-    seen.add(part);
+    const part = (typeof f.part === 'string' ? f.part.trim() : '').slice(0, PART_LABEL_MAX_CHARS);
+    if (!part || seen.has(part)) continue;
     if (f.kind === 'none') {
-      const caption = str(f.caption, 'figures[].caption', true).trim();
-      if (!caption) bad('kind none 必须在 caption 写明无需图的理由');
+      const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
+      if (!caption) continue;
+      seen.add(part);
       figures.push({ part, kind: 'none', caption: caption.slice(0, FIGURE_CAPTION_MAX_CHARS) });
       continue;
     }
     if (f.kind !== 'solid' && f.kind !== 'html') bad('figures[].kind');
     const figure = validateFigure(f);
     if (!figure) continue;
+    if (figure.kind === 'html' && htmlCount >= INSIGHT_HTML_FIGURES_MAX) continue;
+    seen.add(part);
     if (figure.kind === 'solid') { figures.push({ part, ...figure }); continue; }
+    htmlCount += 1;
     const caption = typeof f.caption === 'string' && f.caption.trim() ? f.caption.trim().slice(0, FIGURE_CAPTION_MAX_CHARS) : null;
     figures.push({ part, kind: 'html', html: figure.html, caption });
   }

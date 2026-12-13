@@ -264,6 +264,8 @@ export function normalizeExplainerScript(raw: unknown): unknown {
   };
   scenes.forEach((scene, i) => {
     if (!isObj(scene)) return;
+    // #331 复核：非 diagram 场景的 part:"" 当没写（dropNulls 只去 null）；diagram 的 part 空串仍由校验报错。
+    if (scene.type !== 'diagram' && scene.part === '') delete scene.part;
     const span = spanOf(i);
     if (Array.isArray(scene.rows)) scene.rows = scene.rows.map(row => (isObj(row) ? { ...row, at: fixAt(row.at, span) } : row));
     if (Array.isArray(scene.items)) scene.items = scene.items.map(item => (isObj(item) ? { ...item, at: fixAt(item.at, span) } : item));
@@ -288,7 +290,7 @@ const OFF_TOPIC = ['先别往下看', '想三秒', '想 3 秒', '自己想', '�
 
 /**
  * 校验模型脚本。收集全部错误，每条点名出错的 id/字段。
- * 规则：句子 6–40 句、say 合计 100–750 字（提示词要求更窄，这里留余量）；第一个场景是 question，之后至少一个 steps 或 options；
+ * 规则：句子 6–40 句、say 合计 100–750 字（提示词要求更窄，这里留余量）；第一个场景是 question，之后至少一个 steps、diagram 或 options；
  * 场景只能是 question / steps / options / diagram / summary；每个 at 落在本场景范围内；不许出现 OFF_TOPIC 里的话。模型多写的 keyPoint 直接丢掉。
  * #331：parts 声明小问划分（旧脚本可缺省）；diagram:true 的小问必须有 part 指向它的 diagram 场景，diagram 场景的 part 必须是声明过的 label。
  */
@@ -351,7 +353,8 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
   if (totalSay < 100 || totalSay > 750) errors.push(`所有 say 合计字数必须为 100–750，当前 ${totalSay}`);
 
   // ---- scenes 结构 ----
-  if (scenesRaw.length < 2 || scenesRaw.length > 10) errors.push(`scenes 场景数必须为 2–10，当前 ${scenesRaw.length}`);
+  // 上限 11（#331 复核）：10 个小问全要图时 question + 10 个 diagram 也要放得下。
+  if (scenesRaw.length < 2 || scenesRaw.length > 11) errors.push(`scenes 场景数必须为 2–11，当前 ${scenesRaw.length}`);
   const scenes: ExplainerScene[] = [];
   const fromIdx: number[] = [];
   scenesRaw.forEach((rawScene, i) => {

@@ -122,7 +122,10 @@ describe('EXPLAINER_JSON_SCHEMA 满足 strict 模式', () => {
     expect(Object.keys(scene.properties).sort()).toEqual(['diagram', 'from', 'items', 'knowledge', 'mark', 'options', 'part', 'patterns', 'result', 'rows', 'stem', 'title', 'type']);
     // #331：顶层必须声明 parts（小问划分 + 是否需要图示）。
     expect((EXPLAINER_JSON_SCHEMA.required as string[])).toContain('parts');
-    expect(Object.keys(EXPLAINER_JSON_SCHEMA.properties.parts as object).sort()).toEqual(['items', 'type']);
+    expect(Object.keys(EXPLAINER_JSON_SCHEMA.properties.parts as object).sort()).toEqual(['items', 'maxItems', 'type']);
+    // #331 复核：数组上限与校验器一致——parts ≤10，scenes ≤11（10 小问全要图时 question+10 diagram 放得下）。
+    expect((EXPLAINER_JSON_SCHEMA.properties.parts as { maxItems: number }).maxItems).toBe(10);
+    expect((EXPLAINER_JSON_SCHEMA.properties.scenes as { maxItems: number }).maxItems).toBe(11);
   });
 });
 

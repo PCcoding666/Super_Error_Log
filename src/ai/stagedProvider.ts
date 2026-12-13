@@ -54,6 +54,7 @@ export const EXPLAIN_JSON_SCHEMA = {
     uncertain: { type: ['string', 'null'] },
     figures: {
       type: 'array',
+      maxItems: 10,
       items: {
         type: 'object',
         additionalProperties: false,
@@ -98,7 +99,7 @@ const EXPLAIN_PROMPT = [
   'solution：完整解题过程，面向中学生讲清每一步的依据和思路，必要时补一句「为什么想到这一步」和易错点。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。最后单独一行写「**答案：……**」（选择题写选项字母）。',
   'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。必须和 solution 最后那一行「答案：」一致；推导中改了结论，answer 跟着改。',
   'uncertain：需要学生对照原题核实的地方（照片看不清、识别文字和照片不一致、和参考答案不一致），不超过 100 字；没有就是 JSON null。',
-  'figures：按小问的图数组，硬规则：每一小问各给对应图示，part 写小问标识（如 "(1)"、"(2)"，和题干小问一一对应，不重复）；整题共用一张图时 part 写 "整题"。看图无益的小问（纯代数计算等）不要硬画图：kind 写 "none"，并在 caption 写一句理由（如 "纯计算，看图无益"）。每项必须写全 part、kind、html、points、edges、highlights、faces、caption 八个字段，本类型用不到的字段写 null。kind 分三种：',
+  'figures：按小问的图数组，硬规则：每一小问各给对应图示，part 写小问标识（如 "(1)"、"(2)"，和题干小问一一对应，不重复）；整题共用一张图时 part 写 "整题"。看图无益的小问（纯代数计算等）不要硬画图：kind 写 "none"，并在 caption 写一句理由（如 "纯计算，看图无益"）。输出预算硬规则：全题最多 10 张图，其中 html 交互图全题最多 3 张，其余小问用 solid 或 none+理由。每项必须写全 part、kind、html、points、edges、highlights、faces、caption 八个字段，本类型用不到的字段写 null。kind 分三种：',
   '③ none：{"part":"(2)","kind":"none","html":null,"points":null,"edges":null,"highlights":null,"faces":null,"caption":"一句理由"}。',
   'solid / html 两种图的画法：',
   '① 立体几何（正方体、长方体、棱柱、棱锥、四面体等）只给结构化数据，程序会画成能用手指旋转的 3D 图：{"part":"(1)","kind":"solid","html":null,"points":[{"name":"A","x":0,"y":0,"z":0},…],"edges":[["A","B"],…],"highlights":[{"from":"A1","to":"C","label":"A₁C"}],"faces":[["A","B","C","D"]],"caption":"一句话说明"}。坐标按题目真实尺寸（z 轴朝上）；edges 列出全部棱；highlights 是要强调的线段（要求的线、射影、辅助线、高，最多 8 条，label 可为 null）；faces 是要淡淡标出的面（可选，没有就 []）；点名只用字母和数字（A1 而不是 A₁）；caption 说明各颜色的线是什么，不用 LaTeX。',

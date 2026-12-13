@@ -536,6 +536,38 @@ describe('按小问的 diagram 覆盖（#331）', () => {
     expect(normalized.scenes[0]).not.toHaveProperty('part');
     expect(validateExplainerScript(normalized).ok).toBe(true);
   });
+
+  it('normalizeExplainerScript：非 diagram 场景 part:"" 当没写；diagram 的 part 空串仍判失败（#331 复核）', () => {
+    const s = withDiagram('(1)');
+    (s.scenes[0] as { part?: string }).part = '';
+    const normalized = normalizeExplainerScript(s) as ExplainerScript;
+    expect(normalized.scenes[0]).not.toHaveProperty('part');
+    expect(validateExplainerScript(normalized).ok).toBe(true);
+    // diagram 的空串 part 不被清理：覆盖校验照常报错。
+    expectInvalid(withDiagram(''), 'parts 里声明的小问 label');
+    expect(validateExplainerScript(normalizeExplainerScript(withDiagram(''))).ok).toBe(false);
+  });
+
+  it('10 个小问全要图仍可满足：question + 10 个 diagram = 11 个场景（#331 复核）', () => {
+    const lines: ExplainerScript['lines'] = [{ id: 'q1', say: '这道题一共十个小问，条件都写在题干里，先认真读题。', sub: '十个小问，条件在题干' }];
+    const scenes: ExplainerScript['scenes'] = [{ type: 'question', from: 'q1', stem: '如图，回答下列十个小问。' }];
+    const parts: Array<{ label: string; diagram: boolean }> = [];
+    for (let i = 1; i <= 10; i++) {
+      lines.push({ id: `s${i}`, say: `第 ${i} 问先画示意图，再结合图形计算，结果是 ${i}。`, sub: `第 ${i} 问画图再算` });
+      parts.push({ label: `(${i})`, diagram: true });
+      scenes.push({
+        type: 'diagram', from: `s${i}`, part: `(${i})`, title: `第 ${i} 问示意图`,
+        diagram: { xRange: [-5, 5], yRange: [-5, 5], showAxes: true, curves: [{ kind: 'linear', a: 1, b: 0, at: { line: `s${i}` } }], segments: [], points: [], labels: [] },
+      });
+    }
+    const s: ExplainerScript = { version: 1, title: '十问逐题讲', answer: '见各小问', parts, lines, scenes };
+    const result = validateExplainerScript(normalizeExplainerScript(s));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) {
+      expect(result.script.scenes).toHaveLength(11);
+      expect(result.script.parts).toHaveLength(10);
+    }
+  });
 });
 
 describe('summary 套路与知识点总结场景校验 (#261)', () => {
