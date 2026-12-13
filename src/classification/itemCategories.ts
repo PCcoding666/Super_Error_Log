@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { getDb } from '../db/connection.js';
 import { JUNIOR_CATALOG } from './juniorCatalog.js';
 import { matchPepChapter } from './pepTextbook.js';
-import { isStage, STAGE_REQUIRED_MESSAGE } from './stages.js';
+import { isStage, STAGE_REQUIRED_MESSAGE, type Stage } from './stages.js';
 
 export { STAGE_REQUIRED_MESSAGE, STAGES, isStage, stageChoices, type Stage } from './stages.js';
 export interface ItemCategory { grade: string; subject: string; chapter: string }
@@ -127,4 +127,10 @@ export function categoryForItem(itemId: string): ItemCategory {
   const owner = db.prepare('SELECT student_id FROM error_item WHERE id=?').get(itemId) as {student_id:string}|undefined;
   if (!owner) throw new Error('题目不存在');
   return readItemCategory(db, owner.student_id, itemId)!;
+}
+
+/** 解答/讲解提示词用的学段（#330）：题目分类 grade（首次读取时从学生档案 grade 落库），异常值兜底初中。 */
+export function stageForItem(itemId: string): Stage {
+  const grade = categoryForItem(itemId).grade;
+  return isStage(grade) ? grade : '初中';
 }

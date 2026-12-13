@@ -18,6 +18,7 @@ import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import type { Insight } from '../ai/evidence.js';
 import type { InsightProvider } from '../ai/provider.js';
 import { getDb, newId, now } from '../db/connection.js';
+import { stageForItem } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, getLearningSource, learningImageFragments, learningIncluded, materialStoreForItem } from '../learning/sources.js';
 import { readFragmentImage } from '../materials/media.js';
@@ -183,7 +184,8 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
       let error: string | null = null;
       try {
         const images = await questionImages(itemId);
-        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true };
+        // 学段（#330）：题目分类 grade 优先，落库时已从学生档案 grade 取值；解法须落在该学段工具范围内。
+        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true, stage: stageForItem(itemId) };
         let value = (await explainer.explainItem(request)).value;
         // 答案栏和解题过程的结论对不上（#232）：这次记成失败（inconsistent），带上哪里不一致立即重解一次；
         // 还对不上也记失败，不给学生看、也不拿去做讲解视频。两次调用各记一行，自动尝试就此用完，不会再从头重来。

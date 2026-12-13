@@ -12,6 +12,7 @@ import { AiError } from '../ai/errors.js';
 import type { ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
+import { stageForItem } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, learningCard } from '../learning/sources.js';
 import { PreemptedError } from '../studentHost/parentPermit.js';
@@ -311,10 +312,12 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       }
 
       attemptId = recordAttempt(itemId);
-      let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
+      // 学段（#330）：与解答请求同源（题目分类 grade），讲解按 insight 的学段解法讲。
+      const stage = stageForItem(itemId);
+      let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true, stage });
       let validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) {
-        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true });
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true, stage });
         validated = validateExplainerScript(normalizeExplainerScript(result.value));
         if (!validated.ok) {
           setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
@@ -329,7 +332,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         return;
       }
       if (estimateSeconds(script) > MAX_SECONDS) {
-        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true });
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true, stage });
         validated = validateExplainerScript(normalizeExplainerScript(result.value));
         if (!validated.ok) {
           setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });

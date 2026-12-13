@@ -12,6 +12,7 @@ import { AiError } from '../../src/ai/errors.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import type { AnswerPhotoRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { getDb, now } from '../../src/db/connection.js';
+import { categoryForItem, updateStudentGrade } from '../../src/classification/itemCategories.js';
 import { toItemInsight } from '../../src/web/api.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import {
@@ -339,6 +340,49 @@ describe('学生备注', () => {
     clearPracticeFixtures();
     for (const table of ['item_note', 'item_insight', 'item_answer_photo']) {
       expect((getDb().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
+    }
+  });
+});
+
+describe('学段送进解答请求（#330）', () => {
+  it('学生档案默认初中：explainItem 请求带 stage 初中', async () => {
+    const item = seed(evidence([WORK]));
+    await drainInsightQueue();
+    expect(stub.explains).toHaveLength(1);
+    expect(stub.explains[0]!.stage).toBe('初中');
+  });
+
+  it('题目分类学段优先于学生档案：分类改成高中后请求带 stage 高中', async () => {
+    const item = seed(evidence([WORK]));
+    categoryForItem(item); // 首次读取落分类行（此时档案是初中）
+    getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+    await drainInsightQueue();
+    expect(stub.explains).toHaveLength(1);
+    expect(stub.explains[0]!.stage).toBe('高中');
+  });
+
+  it('档案改成高中：新题带高中，已有题保留分类里的初中；改回初中后新题又是初中', async () => {
+    const student = ensureStudentProfile();
+    try {
+      const old = seed(evidence([WORK], '旧题：一共 121 个人患了流感，每轮平均传染几个人？'));
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('旧题'))!.stage).toBe('初中');
+      updateStudentGrade(getDb(), student.id, '高中');
+      seed(evidence([WORK], '新题：一共 256 个人患了流感，每轮平均传染几个人？'));
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('新题'))!.stage).toBe('高中');
+      // 旧题改了识别文字后重解：仍用分类里保留的初中，不跟着档案变。
+      getDb().prepare('UPDATE evidence_record SET content_json=?, updated_at=? WHERE item_id=?')
+        .run(JSON.stringify(evidence([WORK], '旧题改：一共 144 个人患了流感，每轮平均传染几个人？')), now(), old);
+      requestInsight(old);
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('旧题改'))!.stage).toBe('初中');
+      updateStudentGrade(getDb(), student.id, '初中');
+      seed(evidence([WORK], '改回题：一共 169 个人患了流感，每轮平均传染几个人？'));
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('改回题'))!.stage).toBe('初中');
+    } finally {
+      updateStudentGrade(getDb(), student.id, '初中');
     }
   });
 });

@@ -121,7 +121,8 @@ export interface InsightProvider {
 
 /** images：题目照片（旧流程整题图或材料裁图，JPEG）；providedAnswers：学生拍照录入的答案转写；background：后台任务，排在前台请求之后。 */
 /** fixErrors：上一版答案栏和解题过程结论不一致（#232），带着具体说明重新解一遍。 */
-export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[] }
+/** stage：学生学段（#330），取题目分类 grade，缺省回退学生档案 grade；解法必须落在该学段工具范围内。 */
+export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[]; stage: '初中' | '高中' }
 export interface AnswerPhotoRequest { context: LearningContext; photo: Buffer; background: boolean }
 
 // ---------- 学生端详情页：讲解短视频脚本 ----------
@@ -136,9 +137,11 @@ export interface ExplainerProvider {
 }
 
 /** insight：这道题已就绪的 AI 解答（答案/过程）；fixErrors：上一版脚本的校验错误，要求全部改掉后重输出；background：后台任务。 */
+/** stage：学生学段（#330），与 insight 请求同源；讲解按 insight 的学段解法讲。 */
 export interface ExplainerRequest {
   context: LearningContext;
   insight: { answer: string; solution: string };
   fixErrors?: string[];
   background: boolean;
+  stage: '初中' | '高中';
 }

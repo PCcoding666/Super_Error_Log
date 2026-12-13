@@ -12,6 +12,7 @@ import type { Evidence, Insight } from '../../src/ai/evidence.js';
 import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
+import { categoryForItem } from '../../src/classification/itemCategories.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
@@ -91,7 +92,7 @@ beforeAll(async () => {
   ensureStudentProfile();
   const mock = new MockAiProvider();
   const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
-  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true })).value as ExplainerScript;
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true, stage: '初中' })).value as ExplainerScript;
   scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
     inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
     recognizeQuestion: async () => { throw new Error('unused'); },
@@ -501,5 +502,28 @@ describe('讲解视频：HTTP 接口', () => {
     expect(audioRes.status).toBe(200);
     expect(audioRes.headers.get('content-type')).toContain('audio/wav');
     expect(Buffer.from(await audioRes.arrayBuffer())).toEqual(Buffer.from(`audio-${first.say}`));
+  });
+});
+
+describe('学段送进讲解请求（#330）', () => {
+  it('默认初中：解答与讲解请求都带 stage 初中', async () => {
+    const item = seed();
+    await readyInsight(item);
+    expect(insightStub.explains[0]!.stage).toBe('初中');
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls).toHaveLength(1);
+    expect(explainerStub.calls[0]!.stage).toBe('初中');
+  });
+
+  it('题目分类改成高中：讲解请求带 stage 高中（不是常量）', async () => {
+    const item = seed();
+    await readyInsight(item);
+    categoryForItem(item); // 首次读取落分类行（此时档案是初中）
+    getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls).toHaveLength(1);
+    expect(explainerStub.calls[0]!.stage).toBe('高中');
   });
 });

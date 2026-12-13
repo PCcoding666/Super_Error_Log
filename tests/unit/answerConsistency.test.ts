@@ -146,8 +146,8 @@ describe('解答提示词和重解请求', () => {
     const client = new ChatClient({ baseUrl: 'https://synthetic.example/v1', apiKey: 'synthetic', timeoutMs: 1000, bailianOnly: false, models: { explain: 'explain-model' } });
     const context = validateLearningContext({ version: 1, questionNumber: '7', questionText: '下列说法正确的是', subject: '物理', chapter: '', knowledgeTags: [], questionType: '选择', questionRegion: { x: 0, y: 0, width: 1, height: 1 }, requiresDiagram: false, regions: [], observations: [], uncertainties: [] });
     const provider = new StagedProvider(client);
-    await provider.explainItem({ context, images: [], providedAnswers: [], background: true });
-    await provider.explainItem({ context, images: [], providedAnswers: [], background: true, fixErrors: ['answer 写的是「A」，但 solution 最后的结论是「B」'] });
+    await provider.explainItem({ context, images: [], providedAnswers: [], background: true, stage: '高中' });
+    await provider.explainItem({ context, images: [], providedAnswers: [], background: true, fixErrors: ['answer 写的是「A」，但 solution 最后的结论是「B」'], stage: '高中' });
     const system = bodies[0]!.messages[0]!.content as string;
     expect(system.indexOf('"solution":"……","answer":"……"')).toBeGreaterThan(0);
     expect(system).toContain('最后单独一行写「**答案：……**」');
