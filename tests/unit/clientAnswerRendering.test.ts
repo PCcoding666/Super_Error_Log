@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import Markdown from '../../client/src/components/Markdown.js';
-import { AnswerText } from '../../src/web/views/answerText.js';
+import { AnswerText, MAX_RENDERED_FORMULAS } from '../../src/shared/answerText.js';
 
 const BADCASE_LINES = [
   '第 (3) 问，$\\triangle PBC$ 面积最大。$B(3,0)$，$C(0,-3)$，直线 $BC: y=x-3$。设 $P(t, t^2-2t-3)$（$0<t<3$）。',
@@ -55,5 +55,15 @@ describe('#329 AnswerText (reference answers / traces): typeset formulas, keep v
     const html = renderToStaticMarkup(AnswerText({ text }));
     expect(html).not.toContain('<math');
     expect(html).toContain('a'.repeat(100));
+  });
+
+  it('bounds rendered formula count; overflow stays readable verbatim（审查 #333）', () => {
+    const many = '$a$ '.repeat(MAX_RENDERED_FORMULAS + 100);
+    const html = renderToStaticMarkup(AnswerText({ text: many }));
+    const mathCount = (html.match(/<math/gu) ?? []).length;
+    expect(mathCount).toBeGreaterThan(0);
+    expect(mathCount).toBeLessThanOrEqual(MAX_RENDERED_FORMULAS);
+    // 超出上限的 $a$ 按原文保留，文字不丢。
+    expect(html).toContain('$a$');
   });
 });

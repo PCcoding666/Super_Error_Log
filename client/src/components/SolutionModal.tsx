@@ -11,11 +11,14 @@ export function Md(props: { text: string; inline?: boolean }): ReactNode {
   return <Suspense fallback={<div className="md md-fallback">{props.text}</div>}><Markdown text={props.text} inline={props.inline} /></Suspense>;
 }
 
-const AnswerText = lazy(() => import('../../../src/web/views/answerText').then(m => ({ default: m.AnswerText })));
+const answerTextChunk = () => import('../../../src/shared/answerText');
+const AnswerText = lazy(() => answerTextChunk().then(m => ({ default: m.AnswerText })));
 /** #329：识别文字/参考答案走 AnswerText——公式排成 MathML、文字逐字保留（「查看原文」兜底），不再 <pre> 直显 $…$。按需加载，加载前先显示原文。 */
 export function TraceAnswer(props: { text: string }): ReactNode {
   return <Suspense fallback={<pre>{props.text}</pre>}><AnswerText text={props.text} /></Suspense>;
 }
+/** 审查 #333：详情页挂载即预载排版 chunk，冷缓存慢网下打开弹层不再先露 $…$ 原文。 */
+export function preloadAnswerText(): void { void answerTextChunk(); }
 
 const PHOTO_STATUS: Record<ItemAnswerPhoto['status'], string> = { reading: '正在找这道题的答案…', done: '', not_found: '照片里没找到这道题的答案，可以自己填。', failed: '没认出来，可以重新识别或自己填。' };
 

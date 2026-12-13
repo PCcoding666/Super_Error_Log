@@ -161,7 +161,10 @@ export function checkLegacyViewsFreeze(repoRoot: string): PolicyFinding[] {
   for (const full of activeSurfaces) {
     const rel = path.relative(repoRoot, full);
     const text = fs.readFileSync(full, 'utf8');
-    const viewImports = [...text.matchAll(/from\s+['"]([^'"]*\/web\/views\/[^'"]+|\.\/views\/[^'"]+|\.\.\/views\/[^'"]+)['"]/g)].map(m => m[1]!);
+    // 审查 #333：动态 import('…views…') 同样算引用 deprecated SSR views，堵住 lazy 绕过。
+    const viewSpec = /from\s+['"]([^'"]*\/web\/views\/[^'"]+|\.\/views\/[^'"]+|\.\.\/views\/[^'"]+)['"]/g;
+    const dynamicViewSpec = /import\s*\(\s*['"]([^'"]*\/web\/views\/[^'"]+|\.\/views\/[^'"]+|\.\.\/views\/[^'"]+)['"]/g;
+    const viewImports = [...text.matchAll(viewSpec), ...text.matchAll(dynamicViewSpec)].map(m => m[1]!);
     const forbidden = rel === 'src/web/api.ts'
       ? viewImports.filter(spec => spec !== './views/materials.js')
       : viewImports;

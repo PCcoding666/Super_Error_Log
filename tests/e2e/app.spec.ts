@@ -314,10 +314,17 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   await input.fill('完全换成另一个正确答案 x = 100');
   await page.getByTestId('text-edit-save').click();
   await expect(page.getByTestId('text-edit-error')).toContainText('超过允许幅度');
-  const work = await page.locator('ion-modal[data-testid="trace-sheet"] pre').first().textContent();
+  // 审查 #333：排版后原文只在「查看原文」disclosure 的 pre 里；纯文本则没有 pre。
+  // 读原文优先 disclosure，回退到排版内容；断言 likewise，不再依赖隐藏节点或列表顺序。
+  const traceSheet = page.locator('ion-modal[data-testid="trace-sheet"]');
+  const rawPre = traceSheet.locator('.answer-original pre');
+  const work = (await rawPre.count()) > 0
+    ? await rawPre.first().textContent()
+    : await traceSheet.locator('.answer-content').first().textContent();
   await input.fill(`${work!.slice(0, -1)}9`);
   await page.getByTestId('text-edit-save').click();
-  await expect(page.locator('ion-modal[data-testid="trace-sheet"] pre').first()).toHaveText(`${work!.slice(0, -1)}9`);
+  if ((await rawPre.count()) > 0) await expect(rawPre.first()).toHaveText(`${work!.slice(0, -1)}9`);
+  else await expect(traceSheet.locator('.answer-content').first()).toHaveText(`${work!.slice(0, -1)}9`);
   await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
   await expect(page.getByTestId('trace-sheet')).toHaveClass(/overlay-hidden/);
   // 拍照录入答案：后台转写这道题的答案，放进「正确答案」里。
