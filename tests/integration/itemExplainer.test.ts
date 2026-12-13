@@ -534,24 +534,51 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     const category = categoryForItem(item);
     return editItemCategory(getDb(), ensureStudentProfile().id, item, { grade, subject: category.subject, chapter: category.chapter });
   };
+  const hashesOf = (table: string, item: string): string[] =>
+    (getDb().prepare(`SELECT basis_hash FROM ${table} WHERE item_id=?`).all(item) as Array<{ basis_hash: string }>).map(r => r.basis_hash);
 
-  it('分类改学段：解答与讲解缓存被清（配音级联），重新生成带新学段', async () => {
+  it('分类改学段：解答与讲解缓存墓碑化（行/配音保留），重新生成带新学段，旧讲解转 superseded 计配额', async () => {
     const item = seed();
     await readyInsight(item);
     requestExplainer(item);
     await drainExplainerQueue();
-    expect(explainerState(item).state).toBe('ready');
+    const readyState = explainerState(item);
+    expect(readyState.state).toBe('ready');
+    const before = readyState.state === 'ready' ? readyState.remainingToday : -1;
     expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
     expect(changeGrade(item, '高中')).toBeNull();
-    expect(countRows('item_insight', item)).toBe(0);
-    expect(countRows('item_explainer', item)).toBe(0);
-    expect(countRows('item_explainer_audio')).toBe(0);
+    // 行保留但 hash 墓碑化（账本 intact）；配音不动。
+    expect(countRows('item_insight', item)).toBe(1);
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(hashesOf('item_insight', item).every(h => h.endsWith(':stage'))).toBe(true);
+    expect(hashesOf('item_explainer', item).every(h => h.endsWith(':stage'))).toBe(true);
+    expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
     await drainInsightQueue();
     expect(insightStub.explains.at(-1)!.stage).toBe('高中');
     requestExplainer(item);
     await drainExplainerQueue();
     expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
-    expect(explainerState(item).state).toBe('ready');
+    const after = explainerState(item);
+    expect(after.state).toBe('ready');
+    // 旧 ready 行转 superseded（花费已发生，仍计配额）：remainingToday 比再就绪前少 1。
+    expect((getDb().prepare("SELECT COUNT(*) AS n FROM item_explainer WHERE item_id=? AND status='superseded'").get(item) as { n: number }).n).toBe(1);
+    expect(after.state === 'ready' ? after.remainingToday : -1).toBe(before - 1);
+  });
+
+  it('切换学段不退还当日配额：ready 行墓碑化后 remainingToday 不增', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const readyState = explainerState(item);
+    expect(readyState.state).toBe('ready');
+    const before = readyState.state === 'ready' ? readyState.remainingToday : -1;
+    expect(changeGrade(item, '高中')).toBeNull();
+    expect(countRows('item_explainer', item)).toBe(1); // 墓碑保留，不是删除
+    await drainInsightQueue(); // 解答按新学段重生成
+    const after = explainerState(item);
+    expect(after.state).toBe('none');
+    expect(after.state === 'none' ? after.remainingToday : -1).toBe(before); // 配额不退还
   });
 
   it('生成期间改分类：讲解不持久化、不消耗尝试（blocked: explainer.stage_changed），之后按新学段重生成', async () => {
@@ -566,18 +593,54 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     requestExplainer(item);
     await drainExplainerQueue();
     expect(explainerState(item).state).not.toBe('ready');
-    expect(countRows('item_explainer', item)).toBe(0);
+    // 生成中的行被墓碑化保留（不是 0 行），尝试退回，配音没落库。
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(hashesOf('item_explainer', item).every(h => h.endsWith(':stage'))).toBe(true);
     expect(countRows('item_explainer_attempt', item)).toBe(0);
     expect(countRows('item_explainer_audio')).toBe(0);
     const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
     expect(blocked?.ruleCode).toBe('explainer.stage_changed');
-    // 解答按新学段重生成后，讲解也能重新就绪。
+    // 解答按新学段重生成后，重新请求讲解能按新学段就绪。
     await drainInsightQueue();
     expect(insightStub.explains.at(-1)!.stage).toBe('高中');
     requestExplainer(item);
     await drainExplainerQueue();
     expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
     expect(explainerState(item).state).toBe('ready');
+  });
+
+  it('守卫重新发起：insight 仍就绪时同一轮队列按新学段重新生成（requestExplainer 不是死代码）', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      // 直接改分类（解答缓存未墓碑化、仍就绪）：守卫退尝试后应自动重新发起并同一轮做完。
+      getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls.map(r => r.stage)).toEqual(['初中', '高中']);
+    expect(explainerState(item).state).toBe('ready');
+    expect(countRows('item_explainer_attempt', item)).toBe(1); // 只有成功那次计尝试
+  });
+
+  it('生成期间改走又改回：学段回到原值但 basis 已失效 → 退尝试并记 blocked', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      await new Promise(resolve => setTimeout(resolve, 5)); // 保证 updated_at（毫秒）与 run 开头不同
+      changeGrade(item, '高中');
+      changeGrade(item, '初中');
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(countRows('item_explainer_attempt', item)).toBe(0); // 改走改回也退尝试
+    expect(countRows('item_explainer', item)).toBe(0); // 过期行删掉（从未 ready，无配额价值）
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
+    expect(blocked?.ruleCode).toBe('explainer.stage_changed');
   });
 
   it('生成期间题目被删：不记 model_failed、trace 跳过', async () => {

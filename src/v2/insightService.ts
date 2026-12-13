@@ -233,10 +233,11 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
           ruleDetail: caught instanceof Error ? caught.message : undefined,
         });
       }
-      // 生成期间学生改了分类学段（#330 审查）：本次结果不持久化，排回去按新学段重生成；#232 重解与重试路径不受影响。
+      // 生成期间学生改了分类学段（#330 审查）：只拦「成功结果的持久化」，排回去按新学段重生成；
+      // 本次已失败（model_failed/rule_failed）则保留原失败 trace 与失败行会计，不覆盖成 blocked。#232 重解与重试路径不受影响。
       const stageNow = readStage(itemId);
       if (stageNow === null) { skipCurrentTrace(); return; } // 题目已删除：不记失败
-      if (stageNow !== stage) {
+      if (stageNow !== stage && content) {
         setTraceOutcome({ outcome: 'blocked', ruleCode: 'insight.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
         prioritizeInsight(itemId);
         return;
@@ -284,9 +285,10 @@ function eligibleItems(options: InsightQueueOptions, onlyWithoutInsight: boolean
   const days = options.backfillDays ?? 30;
   if (days <= 0) return [];
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  // 墓碑行（basis_hash 以 ':stage' 结尾，学段变更失效）不算「已有解答」：快速补生成仍要按新学段重做（#330 审查 round 2）。
   return (getDb().prepare(`SELECT id FROM error_item WHERE student_id = ? AND created_at >= ?
     AND NOT (status = 'archived_not_worth_review' AND archived_reason = 'not_a_mistake')
-    ${onlyWithoutInsight ? 'AND NOT EXISTS (SELECT 1 FROM item_insight s WHERE s.item_id = error_item.id)' : ''}
+    ${onlyWithoutInsight ? "AND NOT EXISTS (SELECT 1 FROM item_insight s WHERE s.item_id = error_item.id AND s.basis_hash NOT LIKE '%:stage')" : ''}
     ORDER BY created_at DESC, id`).all(ensureStudentProfile().id, since) as Array<{ id: string }>).map(row => row.id);
 }
 

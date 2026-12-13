@@ -75,6 +75,12 @@ function readStage(itemId: string): Stage | null {
   }
 }
 
+/** 分类行的 updated_at（毫秒 ISO，editItemCategory 写入）：识别生成期间「改走又改回」——学段回到原值但分类被动过。 */
+function categoryUpdatedAt(itemId: string): string | null {
+  const row = getDb().prepare('SELECT updated_at FROM item_category WHERE item_id=?').get(itemId) as { updated_at: string } | undefined;
+  return row?.updated_at ?? null;
+}
+
 /** 现在还能不能开始一次尝试：配置 > 0 时，每题最近一小时或本学生今天（北京日）达到上限即拒绝；配置为 0 则不限制。 */
 function attemptCap(itemId: string): 'item_rate_limited' | 'day_rate_limited' | null {
   if (isDebugStudent()) return null;
@@ -327,6 +333,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
         return;
       }
+      const categoryUpdatedAt0 = categoryUpdatedAt(itemId);
       attemptId = recordAttempt(itemId);
       let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true, stage });
       let validated = validateExplainerScript(normalizeExplainerScript(result.value));
@@ -384,13 +391,25 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       if (stageNow !== stage) {
         setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
         if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
-        db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+        // 这条按旧学段生成：墓碑化（保留行与账本），再按既有语义重新发起。insight 未就绪（缓存随学段变更一起墓碑化）时
+        // requestExplainer 按既有语义返回提示，等解答按新学段重生成后再请求；insight 仍就绪时同一轮队列就会按新学段重做。
+        db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+        requestExplainer(itemId);
         return;
       }
       // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
+      // 墓碑化后行还在：按库里的最新 basis_hash 比对，行被墓碑化/删除也算过期，避免把成果写进失效行。
       const current = basisOf(itemId);
-      if (!current || current.hash !== row.basis_hash) {
-        skipCurrentTrace();
+      const fresh = db.prepare('SELECT basis_hash FROM item_explainer WHERE id = ?').get(row.id) as { basis_hash: string } | undefined;
+      if (!current || !fresh || fresh.basis_hash !== row.basis_hash || current.hash !== fresh.basis_hash) {
+        // 改走又改回（#330 审查 round 2）：学段回到原值但分类被动过、basis 已失效 → 退这次尝试并记 blocked；
+        // 分类没动过（改题文字等）保持既有语义：跳 trace、不退尝试。
+        if (categoryUpdatedAt(itemId) !== categoryUpdatedAt0) {
+          setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: '分类在生成期间被改过（学段改走又改回），basis 已失效' });
+          if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+        } else {
+          skipCurrentTrace();
+        }
         db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
         return;
       }
