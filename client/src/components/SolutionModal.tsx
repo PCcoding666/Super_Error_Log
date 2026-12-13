@@ -1,6 +1,8 @@
 import { IonButton, IonButtons, IonContent, IonHeader, IonModal, IonTitle, IonToolbar } from '@ionic/react';
 import { lazy, Suspense, type ReactNode } from 'react';
 import type { ItemAnswerPhoto, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
+import type { ImageLoadsApi } from '../lib/imageRetry';
+import { AnswerPhotoThumb } from './ItemImages';
 import { FigureFrame } from './FigureFrame';
 
 const Markdown = lazy(() => import('./Markdown'));
@@ -18,6 +20,8 @@ export function SolutionModal(props: {
   insight: ItemInsight | null;
   sourceAnswers: ItemTrace[];
   answerPhotos: ItemAnswerPhoto[];
+  /** #303 答案照片缩略图与共用查看器共享的加载失败/重试状态。 */
+  imageLoads: ImageLoadsApi;
   /** 识别结果能改时才有。 */
   onEditSource?: (trace: ItemTrace) => void;
   onViewPhoto: (photo: ItemAnswerPhoto) => void;
@@ -44,7 +48,7 @@ export function SolutionModal(props: {
       {props.answerPhotos.length ? <section className="sheet-card" data-testid="answer-photos">
         <h3>你拍的答案</h3>
         {props.answerPhotos.map(photo => <div key={photo.id} className="answer-photo" data-testid="answer-photo">
-          <button type="button" className="answer-photo-thumb" onClick={() => props.onViewPhoto(photo)} aria-label="查看答案照片"><img src={photo.imageUrl} alt="答案照片" /></button>
+          <AnswerPhotoThumb imageUrl={photo.imageUrl} loads={props.imageLoads} onOpen={() => props.onViewPhoto(photo)} />
           <div className="answer-photo-body">
             {photo.status === 'done' && photo.text ? <Md text={photo.text} /> : <p className="muted">{PHOTO_STATUS[photo.status]}</p>}
             <div>
