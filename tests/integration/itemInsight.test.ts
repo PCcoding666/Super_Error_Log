@@ -471,6 +471,8 @@ describe('学段变更与解答缓存（#330 审查）', () => {
     expect(tomb).toHaveLength(1);
     expect(tomb[0]!.content_json).not.toBeNull();
     expect(insightState(item).state).toBe('ready');
+    // 墓碑行未服务，不进 ready 遥测：只有服务的高中那行发 item_insight_ready（round 4）。
+    expect((getDb().prepare("SELECT COUNT(*) AS n FROM audit_event WHERE name='item_insight_ready' AND entity_id=?").get(item) as { n: number }).n).toBe(1);
     const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', outcome: 'blocked' }).find(t => t.entityId === item);
     expect(blocked?.ruleCode).toBe('insight.stage_changed');
   });

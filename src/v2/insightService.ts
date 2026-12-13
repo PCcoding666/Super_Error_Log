@@ -139,6 +139,8 @@ function stateFor(itemId: string, basis: Basis): InsightState {
   if (requested.has(itemId) && record.failures < AUTO_ATTEMPTS) return { state: 'queued' };
   const limited = rateLimited(itemId);
   // 限流期间 GET 状态与 POST 重试一致（#330 审查 round 3）：返回 failed/rateLimited，不再说「none（会生成）」。
+  // 已接受边缘（round 4，不改行为）：限流即 failed 的 UI 语义——学生短暂看到「失败/限流」而非「排队」，
+  // 与 POST 重试一致、语义可辩护。
   if (limited) return { state: 'failed', rateLimited: true };
   if (record.failures >= AUTO_ATTEMPTS || (record.failures > 0 && limited)) return { state: 'failed', rateLimited: limited };
   return { state: record.failures > 0 ? 'queued' : 'none' };
@@ -173,7 +175,12 @@ function recordInsight(itemId: string, hash: string, content: StoredInsight | nu
   try {
     getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
       .run(newId('ins'), itemId, hash, content ? JSON.stringify(content) : null, error, now());
-    audit(content ? 'item_insight_ready' : 'item_insight_failed', 'item', itemId);
+    if (content) {
+      // 墓碑行（学段变更丢弃的成功，hash 以 ':stage' 结尾）未服务，不进 ready 遥测（#330 审查 round 4）；正常行不变。
+      if (!hash.endsWith(':stage')) audit('item_insight_ready', 'item', itemId);
+    } else {
+      audit('item_insight_failed', 'item', itemId);
+    }
   } catch { /* 题目已不在 */ }
 }
 

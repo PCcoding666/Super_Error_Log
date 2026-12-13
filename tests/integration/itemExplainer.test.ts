@@ -582,9 +582,12 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     expect(after.state === 'none' ? after.remainingToday : -1).toBe(before); // 配额不退还
   });
 
-  it('生成期间改分类：讲解不持久化、不消耗尝试（blocked: explainer.stage_changed），之后按新学段重生成', async () => {
+  it('生成期间改分类：讲解不持久化、不消耗尝试但计当日配额（blocked: explainer.stage_changed），之后按新学段重生成', async () => {
     const item = seed();
     await readyInsight(item);
+    const initial = explainerState(item);
+    expect(initial.state).toBe('none');
+    const quota0 = initial.state === 'none' ? initial.remainingToday : -1;
     let changed = false;
     const original = explainerStub.writeExplainerScript.bind(explainerStub);
     explainerStub.writeExplainerScript = async request => {
@@ -606,10 +609,16 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     // 解答按新学段重生成后，重新请求讲解能按新学段就绪。
     await drainInsightQueue();
     expect(insightStub.explains.at(-1)!.stage).toBe('高中');
+    // 丢弃的调用花费已发生：ready_day 记今天，当日配额减 1（尝试与配额是两本账，round 4）。
+    const midState = explainerState(item);
+    expect(midState.state).toBe('none');
+    expect(midState.state === 'none' ? midState.remainingToday : -1).toBe(quota0 - 1);
     requestExplainer(item);
     await drainExplainerQueue();
     expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
-    expect(explainerState(item).state).toBe('ready');
+    const finalState = explainerState(item);
+    expect(finalState.state).toBe('ready');
+    expect(finalState.state === 'ready' ? finalState.remainingToday : -1).toBe(quota0 - 2);
   });
 
   it('守卫重新发起：insight 仍就绪时同一轮队列按新学段重新生成（requestExplainer 不是死代码）', async () => {

@@ -392,10 +392,10 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       if (stageNow !== stage) {
         setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
         if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
-        // 这条按旧学段生成：墓碑化并转 superseded（花费已发生，不留 generating 残留；ready_day 为空不计当日配额），
-        // 再按既有语义重新发起。insight 未就绪（缓存随学段变更一起墓碑化）时 requestExplainer 按既有语义返回提示，
-        // 等解答按新学段重生成后再请求；insight 仍就绪时同一轮队列就会按新学段重做。
-        db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage', status = 'superseded', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+        // 这条按旧学段生成：墓碑化并转 superseded，ready_day 记今天——模型花费已发生，计入 5/天配额（round 4）；
+        // 尝试仍退（attempt 与配额是两本账）。再按既有语义重新发起：insight 未就绪（缓存随学段变更一起墓碑化）时
+        // requestExplainer 按既有语义返回提示，等解答按新学段重生成后再请求；insight 仍就绪时同一轮队列就会按新学段重做。
+        db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage', status = 'superseded', ready_day = ?, stage = NULL, updated_at = ? WHERE id = ?").run(beijingDay(), now(), row.id);
         requestExplainer(itemId);
         return;
       }
@@ -407,6 +407,8 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         // 过期原因判定（#330 审查 round 3）：学段变化已在上面的守卫处理（退尝试+blocked）；这里学段必然没变——
         // 只改学科（updated_at 也会变）不算学段变化，保持既有 expired 语义：不退尝试、不记 stage_changed；
         // 学科没变但分类被动过 → 学段改走又改回，退尝试并记 blocked；分类完全没动（改题文字等）保持既有语义。
+        // 已接受边缘（round 4，不改行为）：chapter-only 编辑与改题干并发时，updated_at 变化会被标成 stage_changed——
+        // 窄并发窗口、退尝试对学生无害，语义可辩护。
         if (categoryForItem(itemId).subject !== subjectStart) {
           skipCurrentTrace();
         } else if (categoryUpdatedAt(itemId) !== categoryUpdatedAt0) {
