@@ -85,6 +85,23 @@ export function HomePage(): ReactNode {
   const intakeUndo = useIntakeRemovalUndo('/', message => showToast(message), reload);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
   const capture = useCaptureSession();
+  const cancelTouch = useRef<{ x: number; y: number; t: number } | null>(null);
+  // ionCancel 在 touchstart 就会收起搜索，原处马上变成设置或筛选。按实际落点判断，
+  // 不按按钮中心猜测（系统字体可能令取消键变宽）。别处的点击和键盘操作照常响应。
+  const rememberCancel = (event: ReactPointerEvent): void => {
+    if (event.pointerType === 'touch' && event.target instanceof Element && event.target.closest('.searchbar-cancel-button')) {
+      cancelTouch.current = { x: event.clientX, y: event.clientY, t: event.timeStamp };
+    }
+  };
+  const guardCancelTap = (event: ReactMouseEvent): void => {
+    const touch = cancelTouch.current;
+    if (!touch || event.timeStamp - touch.t > 300 || (event.type === 'click' && event.detail === 0)) return;
+    if (Math.hypot(event.clientX - touch.x, event.clientY - touch.y) > 24) return;
+    // 同时拦住设置的 pointerup 兜底和普通 click，只影响刚刚露出的工具组。
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
   // routerLink 会把 ion-button 画成 shadow DOM 里的 <a href>。点在图标上时，iOS 会先给按钮
   // 加上按下态（pointerdown → ion-activated），再把 click 丢掉——可滚动的 ion-content、以及
   // 筛选弹层的全屏遮罩刚收起时都容易这样。筛选按钮是普通 button + onClick，同样的点按能打开菜单。
@@ -333,6 +350,7 @@ export function HomePage(): ReactNode {
     </IonHeader> : null}
     <IonContent fullscreen className="home" scrollEvents={false} ref={setContent}>
       {!selecting ? <div className={searchVisible ? 'home-top is-searching' : 'home-top'}
+        onPointerDownCapture={rememberCancel}
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={event => {
           composing.current = false;
@@ -342,7 +360,8 @@ export function HomePage(): ReactNode {
             patch({ q: input.value });
           }
         }}>
-        <div className={`capsule${searchVisible ? ' capsule-hidden' : ''}`} ref={capsuleEl}>
+        <div className={`capsule${searchVisible ? ' capsule-hidden' : ''}`} ref={capsuleEl}
+          onPointerDownCapture={guardCancelTap} onClickCapture={guardCancelTap}>
           <IonButton fill="clear" aria-label="视图与筛选" data-testid="notebook-filters" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={optionsOutline} slot="icon-only" /></IonButton>
           <IonButton fill="clear" type="button" aria-label="设置" data-testid="settings-link" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} slot="icon-only" /></IonButton>
         </div>

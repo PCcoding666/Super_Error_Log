@@ -3,7 +3,8 @@
  * 全部走自包含的 materialGateway（临时端口）。用路由合成的 30 题响应（尊重 q / chapter / tag、finding=0
  * 不轮询）驱动真实的 Ionic 客户端：列表 / 网格各下滚 930px，验证首次点即获焦、框和取消在可视区、
  * 清空继续编辑、取消与浏览器后退还原原筛选与位置（同批内容误差 ≤ 2px）、重复点不叠历史、旧防抖事件被丢弃、
- * 三档宽度无横溢、中文输入与组合、结果进详情后返回仍留在搜索。另覆盖直链 ?q 与 #291 托盘互斥。
+ * 三档宽度无横溢、中文输入与组合、结果进详情后返回仍留在搜索。另覆盖取消与设置同点连点不误入设置、
+ * 直链 ?q 与 #291 托盘互斥。
  */
 import { expect, test, type Page } from '@playwright/test';
 import sharp from 'sharp';
@@ -244,6 +245,63 @@ test('长列表 30 题下滚 930px：列表与网格首次点即获焦、取消 
     }
     await cancelButton(page).tap();
     await expect(page.getByTestId('item-card')).toHaveCount(30);
+  } finally { await gateway.close(); }
+});
+
+test('列表中部搜索后在同一处快速连点两次取消：不误入设置，错题本与原位置保留，单点设置仍可进入', async ({ page }) => {
+  const gateway = await materialGateway();
+  try {
+    await page.route('**/s/api/notebook*', route => route.fulfill({ json: syntheticNotebook(new URL(route.request().url())) }));
+    await login(page, gateway);
+    const cards = page.getByTestId('item-card');
+    await expect(cards).toHaveCount(30);
+    const origin = page.url();
+    await scrollTo(page, SCROLL);
+    expect((await scrollerState(page))!.scrollTop).toBe(SCROLL);
+
+    await page.getByTestId('corner-search').tap();
+    await expectSearchInViewport(page);
+    await searchInput(page).fill('函数题');
+    await expect(page).toHaveURL(/q=/);
+    await expect(cards).toHaveCount(30);
+
+    // 等布局落定再取坐标：取消按钮的中心，正是取消后重新露出的设置按钮所在处。
+    let center = { x: 0, y: 0 };
+    await expect.poll(async () => {
+      const box = await cancelButton(page).boundingBox();
+      if (!box) return false;
+      center = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+      return page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('ion-searchbar'), center);
+    }).toBe(true);
+
+    // 快速连点两次取消：第二次的落点会被刚露出的设置按钮接住。
+    await page.touchscreen.tap(center.x, center.y);
+    await page.waitForTimeout(90);
+    await page.touchscreen.tap(center.x, center.y);
+    // iOS 丢掉 click 时，设置按钮在松手 400ms 后仍会兜底导航。
+    await page.waitForTimeout(450);
+
+    // 仍回到进入搜索前的同一条记录：不进入设置，也没有被第二次取消再退一层。
+    await expect.poll(() => page.url()).toBe(origin);
+    await expect(page.locator('ion-searchbar')).toBeHidden();
+    await expect(page.locator('.capsule')).toBeVisible();
+    await expect(cards).toHaveCount(30);
+    await expect(page.locator('ion-popover:visible, ion-action-sheet:visible, ion-modal:visible')).toHaveCount(0);
+    await expect(page.getByLabel('12 位邀请码')).toHaveCount(0);
+    await expect.poll(async () => Math.abs((await scrollerState(page))!.scrollTop - SCROLL)).toBeLessThanOrEqual(2);
+
+    // 复现前提仍在：取消中心确实落在现在可见的设置按钮上。
+    const gear = await page.getByTestId('settings-link').boundingBox();
+    expect(gear).not.toBeNull();
+    expect(center.x).toBeGreaterThanOrEqual(gear!.x);
+    expect(center.x).toBeLessThanOrEqual(gear!.x + gear!.width);
+    expect(center.y).toBeGreaterThanOrEqual(gear!.y);
+    expect(center.y).toBeLessThanOrEqual(gear!.y + gear!.height);
+
+    // 学生明确点设置时仍然进入设置。
+    await page.getByTestId('settings-link').tap();
+    await expect(page).toHaveURL(/\/s\/me$/);
+    await expect(page.getByTestId('settings-install')).toBeVisible();
   } finally { await gateway.close(); }
 });
 
