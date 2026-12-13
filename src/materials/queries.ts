@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUBJECTS, type Subject } from '../domain/types.js';
+import { contextQuestions, questionInPairedSet } from './answerSheet.js';
 import type { Extraction, Fragment, QuestionBundle } from './contracts.js';
 import type { MaterialStore } from './store.js';
 
@@ -101,14 +102,47 @@ export function effectiveQuestionStem(store:MaterialStore,questionId:string):Fra
  return q.stem.map(f=>f.check==='low'&&effectiveFragmentCheck(store,q.id,f.fragmentId)==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f));
 }
 
+/**
+ * Stem fragments with parent context stems prepended for paired sets (paper + answer sheet).
+ * Keeps fragment order and deduplicates by fragmentId.
+ */
+export function assembledEffectiveStem(store:MaterialStore,question:QuestionBundle,allQuestions?:readonly QuestionBundle[]):Fragment[] {
+ const own=effectiveQuestionStem(store,question.id);
+ if(!questionInPairedSet(store,question))return own;
+ const parents=contextQuestions(question,allQuestions??store.listQuestions());
+ if(!parents.length)return own;
+ const seen=new Set<string>();
+ const combined:Fragment[]=[];
+ for(const fragment of [...parents.flatMap(parent=>effectiveQuestionStem(store,parent.id)),...own]){
+  if(seen.has(fragment.fragmentId))continue;
+  seen.add(fragment.fragmentId);
+  combined.push(fragment);
+ }
+ return combined;
+}
+
+function pairedRawStem(store:MaterialStore,question:QuestionBundle):Fragment[] {
+ if(!questionInPairedSet(store,question))return question.stem;
+ const parents=contextQuestions(question,store.listQuestions());
+ if(!parents.length)return question.stem;
+ const seen=new Set<string>();
+ const combined:Fragment[]=[];
+ for(const fragment of [...parents.flatMap(parent=>parent.stem),...question.stem]){
+  if(seen.has(fragment.fragmentId))continue;
+  seen.add(fragment.fragmentId);
+  combined.push(fragment);
+ }
+ return combined;
+}
+
 type FragmentDependency = { id:string; revision:number; sourceHash:string; box:Fragment['box']; linkRevision:number; questionId:string; attemptId:string|null };
 export type MaterialDependencies = { version:1; kind:'answer'|'grade'; questionId:string; attemptId:string|null; answerIds:string[]; fragments:FragmentDependency[]; answers:{id:string;revision:number;basisKey:string;stale:boolean}[] };
 export type MaterialBasis = { basisKey:string; dependencies:MaterialDependencies };
 function basis(store:MaterialStore, questionId:string, attemptId:string|null, answerIds:string[], kind:'answer'|'grade'):MaterialBasis {
   const q=readQuestion(store,questionId); if (!q) throw new Error('question not found');
   if (kind==='grade'&&!q.attempts.some(a=>a.id===attemptId)) throw new Error('attempt not found');
-  const selected=[...q.stem,...(kind==='grade'?q.attempts.find(a=>a.id===attemptId)!.fragments:[])];
-  const fragments=selected.map(f=>{ const link=currentLink(store,f.fragmentId)!; return {id:f.fragmentId,revision:f.revision,sourceHash:f.sourceHash,box:f.box,linkRevision:link.revision,questionId:q.id,attemptId:link.attempt_id}; }).sort((a,b)=>a.id.localeCompare(b.id));
+  const selected=[...pairedRawStem(store,q),...(kind==='grade'?q.attempts.find(a=>a.id===attemptId)!.fragments:[])];
+  const fragments=selected.map(f=>{ const link=currentLink(store,f.fragmentId)!; return {id:f.fragmentId,revision:f.revision,sourceHash:f.sourceHash,box:f.box,linkRevision:link.revision,questionId:link.question_id??q.id,attemptId:link.attempt_id}; }).sort((a,b)=>a.id.localeCompare(b.id));
   const ids=[...new Set(answerIds)].sort();
   const answers=ids.map(id=>{const answer=q.answers.find(a=>a.id===id); if (!answer) throw new Error('answer not found'); return {id,revision:answer.revision,basisKey:answer.basisKey,stale:answer.stale};});
   const dependencies:MaterialDependencies={version:1,kind,questionId:q.id,attemptId,answerIds:ids,fragments,answers};
@@ -128,6 +162,19 @@ export function dependenciesCurrent(store:MaterialStore,basisKey:string,dependen
 export function invalidateLinkDependencies(store:MaterialStore,questionIds:string[],fragment:Fragment,attemptIds:string[]):void {
   const questions=new Set(questionIds);
   const stem=fragment.role==='question'||fragment.role==='diagram';
+  // A shared parent stem in a paired set feeds its dependent child subparts: propagate stem changes to them.
+  if (stem && questions.size) {
+    const all = store.listQuestions();
+    const touched = all.filter(q => questions.has(q.id) && questionInPairedSet(store, q));
+    if (touched.length) {
+      const pairedKeys = new Set(touched.map(q => `${q.documentId ?? ''}\0${q.number ?? ''}`));
+      for (const candidate of all) {
+        if (candidate.documentId && candidate.number !== null && pairedKeys.has(`${candidate.documentId}\0${candidate.number}`)) {
+          questions.add(candidate.id);
+        }
+      }
+    }
+  }
   for (const table of ['material_answer','material_grade','material_job'] as const) {
     const rows=store.db.prepare(`SELECT rowid AS row_id,* FROM ${table} WHERE owner_id=? ${table==='material_job'?"AND kind!='extract' AND state IN ('queued','running','interrupted','failed')":'AND stale=0'}`).all(store.studentId) as {row_id:number;question_id?:string;attempt_id?:string;kind?:string;basis_key:string;dependencies_json:string}[];
     for (const row of rows) {
@@ -137,7 +184,9 @@ export function invalidateLinkDependencies(store:MaterialStore,questionIds:strin
       if (table==='material_answer'&&parsed?.version===2&&parsed.kind==='imported') continue;
       const d=parsed as Partial<MaterialDependencies>;
       const attemptQuestion=row.attempt_id?(store.db.prepare('SELECT question_id FROM material_attempt WHERE owner_id=? AND id=?').get(store.studentId,row.attempt_id) as {question_id:string}|undefined)?.question_id:undefined;
-      const relevant=d?.version===1?questions.has(d.questionId!):row.question_id?questions.has(row.question_id):attemptIds.includes(row.attempt_id!)||stem&&questions.has(attemptQuestion!);
+      const relevant=d?.version===1
+        ?(questions.has(d.questionId!) || (Array.isArray(d.fragments) && d.fragments.some(item => item.id === fragment.fragmentId || questions.has(item.questionId))))
+        :row.question_id?questions.has(row.question_id):attemptIds.includes(row.attempt_id!)||stem&&questions.has(attemptQuestion!);
       if (!relevant) continue;
       const isAnswer=table==='material_answer'||row.kind==='answer';
       // Legacy/unbound dependency rows get a conservative role-specific fallback.

@@ -38,7 +38,9 @@ import { explainerAudio, explainerState, requestExplainer } from '../v2/explaine
 import { canDiscardV2Item, discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
-import { intakeGradesPending, intakeVerdict } from '../materials/grading.js';
+import { assembledQuestionTexts } from '../materials/answerSheet.js';
+import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
+import { assembledEffectiveStem } from '../materials/queries.js';
 import { excludeQuestions, includeQuestions, inclusionIntents, markedRight, materialIntakeSummary, notYetIncluded, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../materials/learning.js';
 import { ASSET_PAGE_SIZE, createdAtRangeSql, DayFilterError, instantInRange, parseAssetDayFilter, type AssetDayFilter } from '../materials/dayFilter.js';
 import { unsupportedSubject, UNSUPPORTED_SUBJECT_MESSAGE } from '../materials/subjects.js';
@@ -60,12 +62,13 @@ DebugTraceBadge,DiscardResponse,IntakeCandidate,IntakePhoto,IntakeQuestion,Intak
 NotebookGroup,NotebookItem,NotebookResponse,SettingsResponse,UploadModeResponse,
 } from './apiTypes.js';
 
-function questionOnPhoto(question: QuestionBundle, photoId: string): boolean {
+function questionOnPhoto(question: QuestionBundle, photoId: string, store?: NonNullable<WebContext['materials']>): boolean {
   const stem = question.stem.find(fragment => fragment.role === 'question');
   if (stem) return stem.assetId === photoId;
-  return question.stem.some(fragment => fragment.assetId === photoId)
+  if (question.stem.some(fragment => fragment.assetId === photoId)
     || question.teacherMarks.some(fragment => fragment.assetId === photoId)
-    || question.attempts.some(attempt => attempt.fragments.some(fragment => fragment.assetId === photoId));
+    || question.attempts.some(attempt => attempt.fragments.some(fragment => fragment.assetId === photoId))) return true;
+  return !!store && assembledEffectiveStem(store, question).some(fragment => fragment.role === 'question' && fragment.assetId === photoId);
 }
 
 const require = createRequire(import.meta.url);
@@ -569,14 +572,33 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const all = sortQuestions(store, store.listQuestions()).filter(q => !unplacedMaterial(q));
     const intents = inclusionIntents(store);
     const pending = new Map(notYetIncluded(store, all, intents).map(group => [group.assetId, group.questions]));
-    const assetOf = (q: QuestionBundle): string | null => q.stem.find(f => f.role === 'question')?.assetId ?? q.stem[0]?.assetId ?? null;
+    const assetOf = (q: QuestionBundle): string | null =>
+      q.stem.find(f => f.role === 'question')?.assetId
+      ?? assembledEffectiveStem(store, q, all).find(f => f.role === 'question')?.assetId
+      ?? q.stem[0]?.assetId
+      ?? q.teacherMarks[0]?.assetId
+      ?? q.attempts.flatMap(a => a.fragments)[0]?.assetId
+      ?? null;
+    const listedIds = filter
+      ? new Set((store.db.prepare(`SELECT id FROM material_asset WHERE owner_id=?${range.sql}`).all(store.studentId, ...range.params) as { id: string }[]).map(row => row.id))
+      : null;
+    const visibleQuestions = new Set(all.filter(question => {
+      const asset = assetOf(question);
+      return !!asset && (!listedIds || listedIds.has(asset));
+    }).map(question => question.id));
+    const pendingIntake = pendingIntakeQuestionIds(store, visibleQuestions);
     const included = new Map<string, QuestionBundle[]>();
     for (const q of all) {
       const asset = assetOf(q);
       if (!asset || !q.itemId || intents.get(q.id) === false) continue;
       included.set(asset, [...(included.get(asset) ?? []), q]);
     }
-    const cropOf = (q: QuestionBundle, size: 'thumb' | 'list'): string | null => { const f = q.stem.find(fragment => fragment.role === 'question') ?? q.stem[0]; return f ? fragmentCropUrl(f, size) : null; };
+    const cropOf = (q: QuestionBundle, size: 'thumb' | 'list'): string | null => {
+      const f = q.stem.find(fragment => fragment.role === 'question')
+        ?? assembledEffectiveStem(store, q, all).find(fragment => fragment.role === 'question')
+        ?? q.stem[0];
+      return f ? fragmentCropUrl(f, size) : null;
+    };
     const span = filter ? total : assets.length;
     const offset = filter ? page * ASSET_PAGE_SIZE : 0;
     const photos: IntakePhoto[] = assets.map((asset, index) => {
@@ -588,46 +610,50 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const processing = job?.state === 'queued' || job?.state === 'running';
       const failed = job?.state === 'failed' || job?.state === 'interrupted';
       const questions: IntakeQuestion[] = (included.get(asset.id) ?? []).map(q => ({ id: q.itemId!, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), chapter: (() => { try { return categoryForItem(q.itemId!).chapter || '未分类'; } catch { return q.subject ?? '未分类'; } })(), thumb: cropOf(q, 'thumb') ?? `/s/img/item/${q.itemId}?s=thumb` }));
-      const candidates: IntakeCandidate[] = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q)).map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...candidateDiagram(q.stem), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store) }));
+      const pendingQuestions = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q));
+      const candidates: IntakeCandidate[] = pendingQuestions.map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...candidateDiagram(q.stem), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store) }));
       if (preview) candidates.push(...previewCandidates(preview, all, intents, store));
       const state = processing ? (preview ? (preview.phase === 'located' ? 'located' : 'enriching') : 'finding') : failed ? 'failed' : other ? 'unsupported' : candidates.length ? 'needsPick' : 'done';
       const correct = all.filter(q => assetOf(q) === asset.id && markedRight(q)).length;
+      const photoGrading = state === 'needsPick' && pendingQuestions.some(q => pendingIntake.grading.has(q.id));
+      const photoAnswering = state === 'needsPick' && pendingQuestions.some(q => pendingIntake.answering.has(q.id));
       // #216: recognised-wrong rows wait for an explicit pick; the photo line must not pretend they are filed.
       const focusCount = candidates.filter(candidate => candidate.verdict === 'wrong' || candidate.verdict === 'partial').length;
+      const allUnanswered = candidates.length > 0 && candidates.every(candidate => candidate.unanswered === true);
       const statusText = state === 'located' ? '已找到题目 · 可以先勾选' : state === 'enriching' ? '正在识别和校验 · 可以先勾选' : state === 'finding' ? 'AI 正在找题' : state === 'failed' ? '没整理成功' : state === 'unsupported' ? `${other}：${UNSUPPORTED_SUBJECT_MESSAGE}`
-        : state === 'needsPick' ? (focusCount ? '勾选后点「加入」才会进错题本' : correct ? `${correct} 道打了 √ · 想加入的题勾上` : '没有批改痕迹 · 勾出做错的题') : questions.length ? `找到 ${questions.length} 道${correct ? ` · ${correct} 道打了 √` : ''}` : correct ? `${correct} 道都打了 √，没有错题` : '没有新增错题';
+        : state === 'needsPick' ? (
+          photoGrading ? (focusCount ? 'AI 正在批改其余题目 · 已识别错题可先核对' : '未见批改痕迹 · AI 正在批改')
+            : focusCount ? '勾选后点「加入」才会进错题本'
+              : photoAnswering && !correct ? '未作答题目 · 正在生成参考答案'
+                : correct ? `${correct} 道打了 √ · 想加入的题勾上`
+                  : allUnanswered ? '未作答 · 已备好参考答案，需要时可勾选加入'
+                    : '没有批改痕迹 · 勾出做错的题'
+        ) : questions.length ? `找到 ${questions.length} 道${correct ? ` · ${correct} 道打了 √` : ''}` : correct ? `${correct} 道都打了 √，没有错题` : '没有新增错题';
       const assetTrace = latestTraceForEntity(traceDir(), 'asset', asset.id, ['material_extract']);
       return {
         id: asset.id, number: span - offset - index, takenAt: asset.created_at.includes('T') ? asset.created_at : asset.created_at.replace(' ', 'T') + 'Z',
-        thumb: assetImageUrl(asset.id, asset.content_hash, 'thumb'), full: assetImageUrl(asset.id, null, null), state, statusText, questions, candidates, ...(preview ? { progress: photoProgress(preview) } : {}),
+        thumb: assetImageUrl(asset.id, asset.content_hash, 'thumb'), full: assetImageUrl(asset.id, null, null), state, statusText, ...(photoGrading || photoAnswering ? { grading: true } : {}), questions, candidates, ...(preview ? { progress: photoProgress(preview) } : {}),
         failure: failed ? { title: '没整理成功', detail: retryable ? '原图已保留，可以重新整理。' : '看不清或格式不对，请重拍这张。', retryable } : null,
         ...(assetTrace ? { trace: assetTrace } : {}),
       };
     });
-    const listedIds = filter
-      ? new Set((store.db.prepare(`SELECT id FROM material_asset WHERE owner_id=?${range.sql}`).all(store.studentId, ...range.params) as { id: string }[]).map(row => row.id))
-      : null;
-    const visibleQuestions = new Set(all.filter(question => {
-      const asset = assetOf(question);
-      return !!asset && (!listedIds || listedIds.has(asset));
-    }).map(question => question.id));
     const busy = (listedIds
       ? jobs.some(job => !!job.asset_id && listedIds.has(job.asset_id) && (job.state === 'queued' || job.state === 'running'))
       : jobs.some(job => job.state === 'queued' || job.state === 'running'))
-      || intakeGradesPending(store, visibleQuestions);
+      || pendingIntake.grading.size > 0 || pendingIntake.answering.size > 0;
     const listed = new Set(assets.map(asset => asset.id));
     const listedQuestions = all.filter(question => [...question.stem, ...question.teacherMarks, ...question.attempts.flatMap(attempt => attempt.fragments)].some(fragment => listed.has(fragment.assetId)));
     const filedQuestions = photos.flatMap(photo => photo.questions);
     const filedByQuestion = new Map<string, string>();
     for (const question of listedQuestions) if (question.itemId) filedByQuestion.set(question.id, question.itemId);
-    const groups = buildIntakeGroups(store, listedQuestions, filedQuestions, filedByQuestion);
+    const groups = buildIntakeGroups(store, listedQuestions, filedQuestions, filedByQuestion, pendingIntake);
     for (const group of groups) {
       for (const candidate of group.candidates) {
         // #216: right rows are offered too — the student decides what is filed, on the card and the photo list alike.
         const photo = photos.find(item => item.id === candidate.photoId);
         if (!photo) continue;
         const existing = photo.candidates.find(item => item.id === candidate.id);
-        if (existing) { existing.verdict = candidate.verdict; existing.preselected = candidate.preselected; existing.photoId = candidate.photoId; }
+        if (existing) { existing.verdict = candidate.verdict; existing.preselected = candidate.preselected; existing.unanswered = candidate.unanswered; existing.photoId = candidate.photoId; }
         else photo.candidates.push(candidate);
       }
     }
@@ -687,7 +713,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const owned = regular.filter(p => {
         const question = questions.get(p.questionId);
         // A blank whose stem is not in the upload stays on the list; it is not filed as an invented question.
-        return !!question && questionOnPhoto(question, photoId) && !question.missing.includes('stem');
+        return !!question && questionOnPhoto(question, photoId, store) && (!question.missing.includes('stem') || assembledQuestionTexts(store, question).length > 0);
       });
       const saved = includeQuestions(store, owned);
       const early = selectPreviewCandidates(store, photoId, previewPicks);

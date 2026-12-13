@@ -3,14 +3,14 @@ import fs from 'node:fs';
 import { newId } from '../../src/db/connection.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
 import { registerMaterialAnswers } from '../../src/materials/answers.js';
-import { registerMaterialGrading } from '../../src/materials/grading.js';
+import { gradeQuestion, registerMaterialGrading } from '../../src/materials/grading.js';
 import { MaterialProviderError } from '../../src/materials/provider.js';
 import type { CloudAssemblyOverrides } from '../../src/mobile/cloudAssembly.js';
 import type { Extraction, Fragment } from '../../src/materials/contracts.js';
 import type { ExtractedMaterial } from '../../src/materials/provider.js';
 import { unsupportedSubject } from '../../src/materials/subjects.js';
 export type FixturePage = { parts: Array<Partial<Fragment>>; code?: string; date?: string; delayMs?: number; failOnce?: boolean; failAlways?: boolean; subject?: string };
-export type FixtureControl = { progressStage?: 'located'|'read'|'done'; pages?: FixturePage[]; delayMs?: number; failOnce?: ('answer'|'grade')[] };
+export type FixtureControl = { progressStage?: 'located'|'read'|'done'; pages?: FixturePage[]; delayMs?: number; failOnce?: ('answer'|'grade')[]; autoGrade?: boolean };
 export const configureMaterials: NonNullable<CloudAssemblyOverrides['configureMaterials']> = (jobs, uploads) => {
   const control = (): FixtureControl => JSON.parse(fs.readFileSync(process.env.SEL_E2E_MATERIAL_CONTROL!, 'utf8'));
   const register = jobs.register.bind(jobs);
@@ -22,7 +22,28 @@ export const configureMaterials: NonNullable<CloudAssemblyOverrides['configureMa
     await handler(id,signal);
   });
   registerMaterialAnswers(jobs.store,jobs,uploads,{mode:'mock'});
-  registerMaterialGrading(jobs.store,jobs,uploads,{mode:'mock'});
+  const syntheticGrader = {
+    answer: async (input: { fragments: Fragment[] }) => ({
+      text: 'Synthetic AI reference answer: 2',
+      fragmentIds: input.fragments.map(fragment => fragment.fragmentId),
+      run: { stage: 'material_answer' as const, model: 'synthetic-mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 4096, thinking: false as const, promptVersion: 'material-answer-v1' },
+    }),
+    grade: async (input: { work: Fragment[] }) => {
+      const joined = input.work.map(fragment => fragment.text).join('\n');
+      const result = joined.includes('WRONG') ? 'incorrect' as const : joined.includes('PARTIAL') ? 'partial' as const : joined.includes('RIGHT') ? 'correct' as const : 'uncertain' as const;
+      return {
+        result,
+        findings: [{ fragmentIds: input.work.filter(fragment => fragment.role === 'student_work').map(fragment => fragment.fragmentId), text: '合成自动批改依据。' }],
+        score: null,
+        run: { stage: 'material_grade' as const, model: 'synthetic-mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 4096, thinking: false as const, promptVersion: 'material-grade-v1' },
+      };
+    },
+  };
+  if (control().autoGrade) {
+    jobs.register('grade', (id, signal) => gradeQuestion(jobs.store, syntheticGrader, id, signal));
+  } else {
+    registerMaterialGrading(jobs.store,jobs,uploads,{mode:'mock'});
+  }
   jobs.register('extract',async(id,signal)=>{
     const row=jobs.store.db.prepare('SELECT asset_id FROM material_job WHERE id=? AND owner_id=?').get(id,jobs.store.studentId) as {asset_id:string};
     const assets=jobs.store.db.prepare('SELECT id FROM material_asset WHERE owner_id=? ORDER BY rowid').all(jobs.store.studentId) as {id:string}[];
@@ -54,6 +75,6 @@ export const configureMaterials: NonNullable<CloudAssemblyOverrides['configureMa
         await waitWhile('read');
       }
       return result;
-    }},id,signal);
+    }},id,signal,undefined,control().autoGrade ? jobs : undefined);
   });
 };

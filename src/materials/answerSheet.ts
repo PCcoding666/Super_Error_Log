@@ -73,6 +73,19 @@ export function pageKindOf(store: MaterialStore, assetId: string): CapturePageKi
   } catch { return null; }
 }
 
+/** Explicit page kind tag when present; otherwise inferred from extracted fragment roles. */
+export function effectivePageKindOf(store: MaterialStore, assetId: string): CapturePageKind | null {
+  const explicit = pageKindOf(store, assetId);
+  if (explicit) return explicit;
+  const fragments = store.db.prepare(`SELECT content_json FROM material_fragment f WHERE f.owner_id=? AND f.asset_id=?
+    AND NOT EXISTS (SELECT 1 FROM material_fragment n WHERE n.owner_id=f.owner_id AND n.id=f.id AND n.revision>f.revision)`).all(store.studentId, assetId) as { content_json: string }[];
+  if (!fragments.length) return null;
+  const roles = fragments.map(item => (JSON.parse(item.content_json) as Fragment).role);
+  if (pageLooksLikeSheet(roles)) return 'answer_sheet';
+  if (pageLooksLikePaper(roles)) return 'paper';
+  return null;
+}
+
 function capturePages(store: MaterialStore, captureId: string): PairingPage[] {
   const rows = store.db.prepare(`SELECT a.id, a.hints_json FROM material_asset a
     WHERE a.owner_id=? AND a.capture_id=?`).all(store.studentId, captureId) as { id: string; hints_json: string }[];
@@ -155,8 +168,39 @@ export function contextQuestions(question: QuestionBundle, siblings: readonly Qu
 export function decisiveMarks(store: MaterialStore, question: QuestionBundle): Fragment[] {
   const marks = question.teacherMarks;
   if (!questionInPairedSet(store, question)) return marks;
-  const sheet = marks.filter(mark => pageKindOf(store, mark.assetId) === 'answer_sheet');
+  const sheet = marks.filter(mark => effectivePageKindOf(store, mark.assetId) === 'answer_sheet');
   return sheet.length ? sheet : marks;
+}
+
+/**
+ * Attempt used for intake auto-grading. Determine the authoritative attempt from ALL available
+ * attempts BEFORE checking readability: in a paired set where the paper has scratch work and the
+ * answer sheet has a formal attempt, answer-sheet precedence applies even when the sheet attempt
+ * is unreadable (so scratch work can never substitute for an unreadable formal answer).
+ */
+export function decisiveIntakeAttempt(
+  store: MaterialStore | undefined,
+  question: QuestionBundle,
+  readableWork: (fragment: Fragment) => boolean,
+): QuestionBundle['attempts'][number] | null {
+  const withWork = question.attempts.filter(attempt =>
+    attempt.fragments.some(fragment => fragment.role === 'student_work'),
+  );
+  if (!withWork.length) return null;
+  let chosen: QuestionBundle['attempts'][number] | null = null;
+  if (store && questionInPairedSet(store, question)) {
+    const sheetAttempts = withWork.filter(attempt =>
+      attempt.fragments.some(fragment => fragment.role === 'student_work' && effectivePageKindOf(store, fragment.assetId) === 'answer_sheet'),
+    );
+    if (sheetAttempts.length > 0) chosen = sheetAttempts.length === 1 ? sheetAttempts[0]! : null;
+    else chosen = withWork.length === 1 ? withWork[0]! : null;
+  } else {
+    chosen = withWork.length === 1 ? withWork[0]! : null;
+  }
+  if (!chosen) return null;
+  const studentWork = chosen.fragments.filter(fragment => fragment.role === 'student_work');
+  if (!studentWork.length || studentWork.some(fragment => !readableWork(fragment))) return null;
+  return chosen;
 }
 
 export function assembledQuestionTexts(store: MaterialStore, question: QuestionBundle): string[] {

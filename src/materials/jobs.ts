@@ -27,11 +27,14 @@ function failure(error: unknown): Failure {
 function paused(): MobileRequestError { return new MobileRequestError(503, 'service_paused', '处理服务已暂停，请稍后重试。', SERVICE_PAUSED_RETRY_SECONDS); }
 
 /** All external calls must use request(), once per validated request/chunk, to persist budgets and reusable results. */
+const INTAKE_BACKGROUND_CONCURRENCY = 2;
+
 export class MaterialJobs {
   readonly dataDir: string;
   retryDelaysMs = [2_000, 8_000];
   private readonly handlers = new Map<MaterialJobKind, (jobId: string, signal: AbortSignal) => Promise<void>>();
   private readonly occupancy = new Set<string>();
+  private readonly intakeOccupancy = new Set<string>();
   private readonly active = new Map<string, Promise<void>>();
   private readonly signals = new Map<string, AbortSignal>();
   private readonly requests = new Map<string, Promise<unknown>>();
@@ -49,8 +52,14 @@ export class MaterialJobs {
   }
 
   register(kind: MaterialJobKind, run: (jobId: string, signal: AbortSignal) => Promise<void>): void { this.handlers.set(kind, run); }
+  hasHandler(kind: MaterialJobKind): boolean { return this.handlers.has(kind); }
   /** 还有排队或正在跑的材料任务（后台解答等它们做完再开始）。 */
-  busy(): boolean { return this.occupancy.size > 0 || this.active.size > 0; }
+  busy(): boolean {
+    if (this.occupancy.size > 0 || this.active.size > 0) return true;
+    return !!this.store.db.prepare(`SELECT 1 FROM material_job
+      WHERE owner_id=? AND kind IN ('grade','answer') AND state IN ('queued','interrupted')
+        AND json_extract(input_json,'$.intakeDeferred') = 1 LIMIT 1`).get(this.store.studentId);
+  }
   get(jobId: string): JobTicket | null { const row = this.row(jobId); return row ? ticket(row) : null; }
   execution(jobId: string): MaterialExecution {
     const row = this.require(jobId);
@@ -96,6 +105,42 @@ export class MaterialJobs {
     if (rid) this.jobRids.set(id, rid);
     this.occupancy.add(id);
     if (supplied) options.reservation!.handoff = true;
+    this.schedule(id);
+    return ticket(this.require(id));
+  }
+
+  /**
+   * Enqueue an intake background job (grade or reference answer) without dropping questions on 429
+   * or starving photo uploads. At most INTAKE_BACKGROUND_CONCURRENCY intake jobs hold admission
+   * slots at once; any additional jobs stay persisted as `intakeDeferred` and drain via pumpWaiting().
+   */
+  enqueueIntake(kind: 'grade' | 'answer', targetId: string, requestId: string, basisKey: string, options: { input: Record<string, unknown>; dependencies: unknown }): JobTicket | null {
+    validateRequestId(requestId);
+    if (!this.handlers.has(kind)) return null;
+    const prior = this.store.db.prepare('SELECT * FROM material_job WHERE owner_id=? AND request_id=? AND kind=? AND question_id=?')
+      .get(this.store.studentId, requestId, kind, targetId) as JobRow | undefined;
+    if (prior) {
+      if (prior.basis_key !== basisKey) throw new MobileRequestError(409, 'idempotency_conflict', '请求键已用于不同内容。');
+      return ticket(prior);
+    }
+    if (this.stopped || !this.scheduler.acceptingJobs()) throw paused();
+    const startNow = this.intakeOccupancy.size < INTAKE_BACKGROUND_CONCURRENCY && (!this.admission || this.admission.tryAcquireJobCapacity().accepted);
+    const id = newId('mjob');
+    const storedInput = startNow ? options.input : { ...options.input, deferred: true, intakeDeferred: true };
+    try {
+      this.store.transaction(() => {
+        this.store.db.prepare(`INSERT INTO material_job(id,owner_id,request_id,kind,question_id,asset_id,basis_key,input_json,dependencies_json) VALUES (?,?,?,?,?,?,?,?,?)`)
+          .run(id, this.store.studentId, requestId, kind, targetId, null, basisKey, JSON.stringify(storedInput), JSON.stringify(options.dependencies));
+      });
+    } catch (error) {
+      if (startNow && this.admission) this.admission.releaseJobCapacity();
+      throw error;
+    }
+    const rid = currentRequestRid();
+    if (rid) this.jobRids.set(id, rid);
+    if (!startNow) return ticket(this.require(id));
+    this.occupancy.add(id);
+    this.intakeOccupancy.add(id);
     this.schedule(id);
     return ticket(this.require(id));
   }
@@ -193,14 +238,18 @@ export class MaterialJobs {
     for (const id of this.occupancy) if (!this.active.has(id)&&!pending(this.require(id).state)) this.release(id);
     const rows = this.store.db.prepare("SELECT * FROM material_job WHERE owner_id=? AND state IN ('queued','running','interrupted')").all(this.store.studentId) as JobRow[];
     for (const row of rows) {
-      if (this.held(row)) continue;
+      if (this.held(row) || this.intakeDeferred(row)) continue;
       if (this.follower(row) || this.isolatedPending(row)) {
         const saved = row.asset_id ? this.store.db.prepare('SELECT extraction_json FROM material_asset WHERE owner_id=? AND id=?').get(this.store.studentId, row.asset_id) as { extraction_json: string | null } | undefined : undefined;
         if (saved?.extraction_json) this.transition(row.id, 'succeeded', null);
         else if (!this.follower(row) || this.leadTerminal(row)) this.markPendingIsolated(row.id);
         continue;
       }
-      if (!this.occupancy.has(row.id)) { this.admission?.noteExistingOccupancy(); this.occupancy.add(row.id); }
+      if (!this.occupancy.has(row.id)) {
+        this.admission?.noteExistingOccupancy();
+        this.occupancy.add(row.id);
+        if ((row.kind === 'grade' || row.kind === 'answer') && this.inputOf(row).source === 'intake') this.intakeOccupancy.add(row.id);
+      }
       if (this.deferred(row)) this.clearDeferred(row.id);
       this.schedule(row.id);
     }
@@ -531,12 +580,43 @@ export class MaterialJobs {
       return;
     }
   }
+  private intakeDeferred(row: { input_json: string }): boolean {
+    return this.inputOf(row).intakeDeferred === true;
+  }
+  private pumpIntakeBackground(): void {
+    if (this.stopped || !this.scheduler.acceptingJobs()) return;
+    if (this.intakeOccupancy.size >= INTAKE_BACKGROUND_CONCURRENCY) return;
+    const rows = this.store.db.prepare(`SELECT id, kind, input_json FROM material_job
+      WHERE owner_id=? AND kind IN ('grade','answer') AND state IN ('queued','interrupted')
+        AND json_extract(input_json,'$.intakeDeferred') = 1
+      ORDER BY rowid ASC`).all(this.store.studentId) as { id: string; kind: MaterialJobKind; input_json: string }[];
+    for (const row of rows) {
+      if (this.intakeOccupancy.size >= INTAKE_BACKGROUND_CONCURRENCY) break;
+      if (!this.handlers.has(row.kind)) continue;
+      if (this.occupancy.has(row.id)) continue;
+      if (this.admission && !this.admission.tryAcquireJobCapacity().accepted) break;
+      const input = this.inputOf(row);
+      delete input.deferred;
+      delete input.intakeDeferred;
+      this.writeInput(row.id, input);
+      this.occupancy.add(row.id);
+      this.intakeOccupancy.add(row.id);
+      if (this.schedule(row.id) !== 'queued') {
+        const revert = this.inputOf(this.require(row.id));
+        revert.deferred = true;
+        revert.intakeDeferred = true;
+        this.writeInput(row.id, revert);
+        this.release(row.id);
+      }
+    }
+  }
   private pumpWaiting(): void {
     const rows = this.store.db.prepare(`SELECT DISTINCT a.capture_id AS captureId FROM material_job j
       JOIN material_asset a ON a.owner_id=j.owner_id AND a.id=j.asset_id
       WHERE j.owner_id=? AND j.kind='extract' AND j.state IN ('queued','interrupted')
         AND (json_extract(j.input_json,'$.isolatedFallback') = 'pending' OR json_extract(j.input_json,'$.isolateLead') = 1 OR json_extract(j.input_json,'$.setRole') = 'follow')`).all(this.store.studentId) as { captureId: string }[];
     for (const row of rows) this.pumpCapture(row.captureId);
+    this.pumpIntakeBackground();
   }
   private row(id: string): JobRow | undefined { return this.store.db.prepare('SELECT * FROM material_job WHERE owner_id=? AND id=?').get(this.store.studentId, id) as JobRow | undefined; }
   private require(id: string): JobRow { const row = this.row(id); if (!row) throw new MobileRequestError(404, 'not_found', '材料任务不存在。'); return row; }
@@ -547,7 +627,10 @@ export class MaterialJobs {
   private transition(id: string, state: JobTicket['state'], error: Failure | null): void {
     this.store.db.prepare('UPDATE material_job SET state=?,error=?,updated_at=CURRENT_TIMESTAMP WHERE owner_id=? AND id=?').run(state, error ? JSON.stringify(error) : null, this.store.studentId, id);
   }
-  private release(id: string): void { if (this.occupancy.delete(id)) this.admission?.releaseJobCapacity(); }
+  private release(id: string): void {
+    this.intakeOccupancy.delete(id);
+    if (this.occupancy.delete(id)) this.admission?.releaseJobCapacity();
+  }
   private delay(ms: number, signal: AbortSignal): Promise<void> {
     return new Promise((resolve, reject) => {
       const finish = () => { signal.removeEventListener('abort', abort); resolve(); };

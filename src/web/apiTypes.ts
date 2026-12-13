@@ -196,6 +196,8 @@ export interface IntakeCandidate {
   verdict?: IntakeVerdict;
   /** Wrong and partial rows start checked until the student toggles them. */
   preselected?: boolean;
+  /** True when the question has no decisive teacher mark and no student work. */
+  unanswered?: boolean;
   /** Photo that owns the row when it is shown on a question card. */
   photoId?: string;
   /** #288: stable source association (source photo + primary stem fragment) that survives the
@@ -218,6 +220,8 @@ export interface IntakeGroup {
   status: string;
   thumbs: IntakeGroupThumb[];
   photoIds: string[];
+  /** True while intake AI grading or reference-answer generation is still running for this question group. */
+  grading?: boolean;
   questions: IntakeQuestion[];
   candidates: IntakeCandidate[];
 }
@@ -245,6 +249,7 @@ export interface IntakeCandidateDetail {
   status?: IntakeCandidate['status'];
   verdict: IntakeVerdict;
   preselected?: boolean;
+  unanswered?: boolean;
   /** 题目区域裁图；没有时为 null。框保持定位结果，不并入旁边的图。 */
   crop: string | null;
   /** 已关联的题目图形，各自仍是自己的裁图。没有关联图形时为空。 */
@@ -277,6 +282,8 @@ export interface IntakePhoto {
   full: string;
   state: IntakePhotoState;
   statusText: string;
+  /** True while intake AI grading or reference-answer generation is still running for this photo. */
+  grading?: boolean;
   progress?: { stage: 'located' | 'enriching' | 'done'; total: number; verified: number; firstBatchCount: number; tLocateDoneMs: number; tFirstSelectableMs: number | null; tFullExtractMs: number | null };
   /** 已经在错题本里的题。 */
   questions: IntakeQuestion[];

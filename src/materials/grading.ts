@@ -1,3 +1,4 @@
+import { contextQuestions, decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet } from './answerSheet.js';
 import { decisiveTeacherMark, inclusionIntent, questionIntakeVerdict, syncMaterialLearning } from './learning.js';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
@@ -7,7 +8,7 @@ import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { answerEligibility, answersConflict, generateAnswerForBasis, selectedAnswerIds } from './answers.js';
-import { answerBasis, dependenciesCurrent, effectiveFragmentCheck, effectiveQuestionStem, gradeBasis, readQuestion, type MaterialBasis } from './queries.js';
+import { answerBasis, assembledEffectiveStem, dependenciesCurrent, effectiveFragmentCheck, gradeBasis, readQuestion, type MaterialBasis } from './queries.js';
 import { blocksProvisionalGrade, createMaterialActionProvider, validateMaterialGrade, type MaterialGradingProvider, type MaterialProviderOptions } from './provider.js';
 import { unsupportedSubject } from './subjects.js';
 import { runWithTrace } from '../observability/aiTrace.js';
@@ -27,8 +28,9 @@ function candidate(store:MaterialStore,id:string,chosen?:string):{reason:string}
  if(answersConflict(answers))return {reason:'参考答案冲突'};
  const scopes=new Set([...q.stem.filter(f=>f.role==='question'),...work].map(f=>f.subpart));
  if(answers.length&&![...scopes].every(scope=>answers.some(a=>a.subpart===null||a.subpart===scope)))return {reason:'所选答案未覆盖整题及本次作答的小问'};
- if(q.stem.filter(f=>f.role==='diagram').length+work.length>16||q.stem.length+work.length>32||[...q.stem,...work].reduce((n,f)=>n+f.text.length,0)+answers.reduce((n,a)=>n+a.text.length,0)>40000)return {reason:'题目和作答超过单次处理上限，请拆分材料'};
- const basis=gradeBasis(store,id,a.id,ids);return {basis,input:{questionId:id,attemptId:a.id,stem:effectiveQuestionStem(store,id),work,answers,original:basis,answerBasis:answerBasis(store,id)}};
+ const stem=assembledEffectiveStem(store,q);
+ if(stem.filter(f=>f.role==='diagram').length+work.length>16||stem.length+work.length>32||[...stem,...work].reduce((n,f)=>n+f.text.length,0)+answers.reduce((n,a)=>n+a.text.length,0)>40000)return {reason:'题目和作答超过单次处理上限，请拆分材料'};
+ const basis=gradeBasis(store,id,a.id,ids);return {basis,input:{questionId:id,attemptId:a.id,stem,work,answers,original:basis,answerBasis:answerBasis(store,id)}};
 }
 export function requestGrades(store:MaterialStore,jobs:MaterialJobs,input:BatchRequest & {attemptByQuestion?:Record<string,string>}):BatchAction {
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId))invalid('请求键必须是 UUID。');
@@ -100,13 +102,35 @@ function readableForIntake(fragment: Fragment, requireText: boolean): boolean {
   return !requireText || !!fragment.text.trim();
 }
 
-/** Provisional wrong/right/partial needs readable stem and work. Anything else stays confirm. */
-export function intakeProvisionalReady(question: QuestionBundle): boolean {
-  if (question.missing.includes('stem') || question.missing.includes('diagram') || question.unresolved.length) return false;
-  const stems = question.stem.filter(fragment => fragment.role === 'question');
+function stemForIntake(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): Fragment[] {
+  return store ? assembledEffectiveStem(store, question, allQuestions) : question.stem;
+}
+
+export function questionHasStudentWork(question: QuestionBundle): boolean {
+  return question.attempts.some(attempt =>
+    attempt.fragments.some(fragment => fragment.role === 'student_work' || fragment.role === 'correction'),
+  );
+}
+
+function hasReadableIntakeStem(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
+  if (question.missing.includes('diagram') || question.unresolved.length) return false;
+  if (store && questionInPairedSet(store, question)) {
+    const parents = contextQuestions(question, allQuestions ?? store.listQuestions());
+    if (parents.some(parent => parent.missing.includes('diagram') || parent.unresolved.length > 0)) return false;
+  }
+  const combined = stemForIntake(question, store, allQuestions);
+  const stems = combined.filter(fragment => fragment.role === 'question');
   if (!stems.length || stems.some(fragment => !readableForIntake(fragment, true))) return false;
-  if (question.stem.some(fragment => fragment.role === 'diagram' && !readableForIntake(fragment, false))) return false;
-  const work = question.attempts.flatMap(attempt => attempt.fragments).filter(fragment => fragment.role === 'student_work');
+  if (combined.some(fragment => fragment.role === 'diagram' && !readableForIntake(fragment, false))) return false;
+  return true;
+}
+
+/** Provisional wrong/right/partial needs readable stem and work. Anything else stays confirm. */
+export function intakeProvisionalReady(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
+  if (!hasReadableIntakeStem(question, store, allQuestions)) return false;
+  const attempt = decisiveIntakeAttempt(store, question, fragment => readableForIntake(fragment, true));
+  if (!attempt) return false;
+  const work = attempt.fragments.filter(fragment => fragment.role === 'student_work');
   return work.length > 0 && work.every(fragment => readableForIntake(fragment, true));
 }
 
@@ -116,10 +140,24 @@ function applicableGrade(question: QuestionBundle): Grade | undefined {
   return decided.every(grade => grade.result === decided[0]!.result) ? decided[0] : undefined;
 }
 
+/** True when a readable question has no decisive teacher mark, no decided grade, and no student work. */
+export function isIntakeUnanswered(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
+  if (questionHasStudentWork(question)) return false;
+  const combined = stemForIntake(question, store, allQuestions);
+  if (!combined.some(fragment => fragment.role === 'question' && fragment.text.trim().length > 0)) return false;
+  if (store) {
+    if (questionInPairedSet(store, question) && isContextQuestion(question, allQuestions ?? store.listQuestions())) return false;
+    if (questionIntakeVerdict(store, question).verdict !== 'confirm') return false;
+  } else if (decisiveTeacherMark(question) !== null) {
+    return false;
+  }
+  return !applicableGrade(question);
+}
+
 /** Server-owned page verdict. Teacher marks win. A missing or unfinished grade stays confirm.
  * Pass the store so a paired answer sheet (including a partial deduction) wins over an intake grade.
  * Without a store, only the marks already on the question are considered. */
-export function intakeVerdict(question?: QuestionBundle, store?: MaterialStore): { verdict: IntakeVerdict; preselected: boolean } {
+export function intakeVerdict(question?: QuestionBundle, store?: MaterialStore): { verdict: IntakeVerdict; preselected: boolean; unanswered?: boolean } {
   const confirm = { verdict: 'confirm' as const, preselected: false };
   if (!question) return confirm;
   if (store) {
@@ -130,11 +168,13 @@ export function intakeVerdict(question?: QuestionBundle, store?: MaterialStore):
     if (mark === 'wrong') return { verdict: 'wrong', preselected: true };
     if (mark === 'right') return { verdict: 'right', preselected: false };
   }
-  if (!intakeProvisionalReady(question)) return confirm;
-  const grade = applicableGrade(question);
-  if (grade?.result === 'incorrect') return { verdict: 'wrong', preselected: true };
-  if (grade?.result === 'partial') return { verdict: 'partial', preselected: true };
-  if (grade?.result === 'correct') return { verdict: 'right', preselected: false };
+  if (intakeProvisionalReady(question, store)) {
+    const grade = applicableGrade(question);
+    if (grade?.result === 'incorrect') return { verdict: 'wrong', preselected: true };
+    if (grade?.result === 'partial') return { verdict: 'partial', preselected: true };
+    if (grade?.result === 'correct') return { verdict: 'right', preselected: false };
+  }
+  if (isIntakeUnanswered(question, store)) return { verdict: 'confirm', preselected: false, unanswered: true };
   return confirm;
 }
 
@@ -144,8 +184,8 @@ function questionOnAsset(question: QuestionBundle, assetId: string): boolean {
     || question.attempts.some(attempt => attempt.fragments.some(fragment => fragment.assetId === assetId));
 }
 
-function intakeGradeRequestId(questionId: string, basisKey: string): string {
-  const digest = createHash('sha256').update(`sel-intake-grade:${questionId}:${basisKey}`).digest();
+function deterministicRequestId(prefix: string, questionId: string, basisKey: string): string {
+  const digest = createHash('sha256').update(`${prefix}:${questionId}:${basisKey}`).digest();
   const bytes = Buffer.from(digest.subarray(0, 16));
   bytes[6] = (bytes[6]! & 0x0f) | 0x50;
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
@@ -153,16 +193,16 @@ function intakeGradeRequestId(questionId: string, basisKey: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-function intakeGradeInput(store: MaterialStore, question: QuestionBundle): { input: FrozenGrade; basis: MaterialBasis } | null {
-  if (!intakeProvisionalReady(question)) return null;
-  const attempts = question.attempts.filter(attempt => attempt.fragments.some(fragment => fragment.role === 'student_work' && readableForIntake(fragment, true)));
-  if (attempts.length !== 1) return null;
-  const attempt = attempts[0]!;
+function intakeGradeInput(store: MaterialStore, question: QuestionBundle, allQuestions?: readonly QuestionBundle[]): { input: FrozenGrade; basis: MaterialBasis } | null {
+  if (!intakeProvisionalReady(question, store, allQuestions)) return null;
+  const attempt = decisiveIntakeAttempt(store, question, fragment => readableForIntake(fragment, true));
+  if (!attempt) return null;
   const studentWork = attempt.fragments.filter(fragment => fragment.role === 'student_work');
   if (studentWork.some(fragment => !readableForIntake(fragment, true))) return null;
   const work = [...studentWork, ...attempt.fragments.filter(fragment => fragment.role === 'correction' && readableForIntake(fragment, true))];
-  if (question.stem.filter(fragment => fragment.role === 'diagram').length + work.length > 16 || question.stem.length + work.length > 32) return null;
-  if ([...question.stem, ...work].reduce((total, fragment) => total + fragment.text.length, 0) > 40000) return null;
+  const stem = assembledEffectiveStem(store, question, allQuestions);
+  if (stem.filter(fragment => fragment.role === 'diagram').length + work.length > 16 || stem.length + work.length > 32) return null;
+  if ([...stem, ...work].reduce((total, fragment) => total + fragment.text.length, 0) > 40000) return null;
   const ids = selectedAnswerIds(store, question.id);
   const answers = ids.map(id => question.answers.find(answer => answer.id === id)!);
   const selection = store.db.prepare('SELECT 1 FROM material_answer_selection WHERE owner_id=? AND question_id=?').get(store.studentId, question.id);
@@ -174,7 +214,7 @@ function intakeGradeInput(store: MaterialStore, question: QuestionBundle): { inp
   return {
     basis,
     input: {
-      questionId: question.id, attemptId: attempt.id, stem: effectiveQuestionStem(store, question.id), work, answers,
+      questionId: question.id, attemptId: attempt.id, stem, work, answers,
       original: basis, answerBasis: answerBasis(store, question.id), source: 'intake',
     },
   };
@@ -194,33 +234,88 @@ function intakeGradeAlreadyCovered(store: MaterialStore, questionId: string, bas
   });
 }
 
-function enqueueIntakeGrade(store: MaterialStore, jobs: MaterialJobs, question: QuestionBundle): void {
-  if (question.itemId || unsupportedSubject(question.subject) || inclusionIntent(store, question.id) === false || questionIntakeVerdict(store, question).verdict !== 'confirm') return;
-  const ready = intakeGradeInput(store, question);
-  if (!ready || intakeGradeAlreadyCovered(store, question.id, ready.basis.basisKey)) return;
-  jobs.enqueue('grade', question.id, intakeGradeRequestId(question.id, ready.basis.basisKey), ready.basis.basisKey, {
-    input: ready.input, dependencies: ready.basis.dependencies,
+function intakeAnswerAlreadyCovered(store: MaterialStore, question: QuestionBundle, basisKey: string): boolean {
+  if (question.answers.some(answer => !answer.stale && answer.text.trim().length > 0)) return true;
+  const rows = store.db.prepare(`SELECT basis_key, input_json FROM material_job WHERE owner_id=? AND kind='answer' AND question_id=? AND state IN ('queued','running','interrupted','succeeded','failed')`).all(store.studentId, question.id) as { basis_key: string; input_json: string }[];
+  return rows.some(row => {
+    try {
+      const input = JSON.parse(row.input_json) as { source?: string };
+      return input.source === 'intake' && row.basis_key === basisKey;
+    } catch { return false; }
   });
 }
 
-/** After extract, grade readable work that has no decisive teacher mark. 429/503 skips that item. */
+function enqueueIntakeJob(
+  jobs: MaterialJobs,
+  kind: 'grade' | 'answer',
+  questionId: string,
+  requestId: string,
+  basisKey: string,
+  options: { input: Record<string, unknown>; dependencies: unknown },
+): void {
+  if (typeof jobs.enqueueIntake === 'function') jobs.enqueueIntake(kind, questionId, requestId, basisKey, options);
+  else jobs.enqueue(kind, questionId, requestId, basisKey, options);
+}
+
+function enqueueIntakeGrade(store: MaterialStore, jobs: MaterialJobs, question: QuestionBundle, allQuestions: readonly QuestionBundle[]): void {
+  if (question.itemId || unsupportedSubject(question.subject) || inclusionIntent(store, question.id) === false || questionIntakeVerdict(store, question).verdict !== 'confirm') return;
+  const ready = intakeGradeInput(store, question, allQuestions);
+  if (!ready || intakeGradeAlreadyCovered(store, question.id, ready.basis.basisKey)) return;
+  enqueueIntakeJob(jobs, 'grade', question.id, deterministicRequestId('sel-intake-grade', question.id, ready.basis.basisKey), ready.basis.basisKey, {
+    input: ready.input as unknown as Record<string, unknown>, dependencies: ready.basis.dependencies,
+  });
+}
+
+function enqueueIntakeAnswer(store: MaterialStore, jobs: MaterialJobs, question: QuestionBundle, allQuestions: readonly QuestionBundle[]): void {
+  if (question.itemId || unsupportedSubject(question.subject) || inclusionIntent(store, question.id) === false) return;
+  if (!isIntakeUnanswered(question, store, allQuestions)) return;
+  if (answerEligibility(store, question.id) !== null) return;
+  const stem = assembledEffectiveStem(store, question, allQuestions);
+  const basis = answerBasis(store, question.id);
+  if (intakeAnswerAlreadyCovered(store, question, basis.basisKey)) return;
+  enqueueIntakeJob(jobs, 'answer', question.id, deterministicRequestId('sel-intake-answer', question.id, basis.basisKey), basis.basisKey, {
+    input: { questionId: question.id, stem, source: 'intake' }, dependencies: basis.dependencies,
+  });
+}
+
+/** After extract, grade readable work that has no decisive teacher mark, and generate reference answers for unanswered questions. 429/503 skips that item. */
 export function requestIntakeGrades(store: MaterialStore, jobs: MaterialJobs, assetId: string): void {
-  for (const question of store.listQuestions()) {
-    if (!questionOnAsset(question, assetId)) continue;
-    try { enqueueIntakeGrade(store, jobs, question); }
+  const allQuestions = store.listQuestions();
+  const pairedDocId = pairingForAsset(store, assetId) === 'paired'
+    ? ((store.db.prepare('SELECT document_id FROM material_asset WHERE owner_id=? AND id=?').get(store.studentId, assetId) as { document_id: string | null } | undefined)?.document_id ?? null)
+    : null;
+  for (const question of allQuestions) {
+    if (!questionOnAsset(question, assetId) && !(pairedDocId && question.documentId === pairedDocId)) continue;
+    try { enqueueIntakeGrade(store, jobs, question, allQuestions); }
     catch (error) {
-      if (error instanceof MobileRequestError && [429, 503, 409].includes(error.status)) continue;
-      throw error;
+      if (!(error instanceof MobileRequestError && [429, 503, 409].includes(error.status))) throw error;
+    }
+    try { enqueueIntakeAnswer(store, jobs, question, allQuestions); }
+    catch (error) {
+      if (!(error instanceof MobileRequestError && [429, 503, 409].includes(error.status))) throw error;
     }
   }
 }
 
-/** True while an intake grade for one of these questions is still queued or running. */
+/** Pending intake background work split by kind, for photo/group status and polling. */
+export function pendingIntakeQuestionIds(store: MaterialStore, questionIds: ReadonlySet<string>): { grading: Set<string>; answering: Set<string> } {
+  const grading = new Set<string>();
+  const answering = new Set<string>();
+  if (!questionIds.size) return { grading, answering };
+  const rows = store.db.prepare("SELECT kind, question_id, input_json FROM material_job WHERE owner_id=? AND kind IN ('grade','answer') AND state IN ('queued','running')").all(store.studentId) as { kind: string; question_id: string | null; input_json: string }[];
+  for (const row of rows) {
+    if (!row.question_id || !questionIds.has(row.question_id)) continue;
+    try {
+      if (JSON.parse(row.input_json).source !== 'intake') continue;
+      if (row.kind === 'grade') grading.add(row.question_id);
+      else if (row.kind === 'answer') answering.add(row.question_id);
+    } catch { /* ignore malformed input */ }
+  }
+  return { grading, answering };
+}
+
+/** True while an intake grade or intake reference-answer job for one of these questions is still queued or running. */
 export function intakeGradesPending(store: MaterialStore, questionIds: ReadonlySet<string>): boolean {
-  if (!questionIds.size) return false;
-  const rows = store.db.prepare("SELECT question_id, input_json FROM material_job WHERE owner_id=? AND kind='grade' AND state IN ('queued','running')").all(store.studentId) as { question_id: string | null; input_json: string }[];
-  return rows.some(row => {
-    if (!row.question_id || !questionIds.has(row.question_id)) return false;
-    try { return JSON.parse(row.input_json).source === 'intake'; } catch { return false; }
-  });
+  const pending = pendingIntakeQuestionIds(store, questionIds);
+  return pending.grading.size > 0 || pending.answering.size > 0;
 }

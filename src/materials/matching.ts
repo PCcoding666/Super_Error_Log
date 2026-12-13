@@ -1,4 +1,4 @@
-import { normalizeSubpart, pairingForAsset } from './answerSheet.js';
+import { effectivePageKindOf, normalizeSubpart, pairingForAsset } from './answerSheet.js';
 import { syncMaterialLearning } from './learning.js';
 import { newId } from '../db/connection.js';
 import type { CaptureHints, DocumentClues, Extraction, Fragment, QuestionBundle } from './contracts.js';
@@ -52,16 +52,21 @@ function allFragments(store:MaterialStore,q:QuestionBundle):Fragment[] {
     WHERE l.owner_id=? AND l.question_id=? AND NOT EXISTS (SELECT 1 FROM material_link_event n WHERE n.owner_id=l.owner_id AND n.fragment_id=l.fragment_id AND n.revision>l.revision)`).all(store.studentId,q.id) as {content_json:string}[];
   return rows.map(r=>JSON.parse(r.content_json) as Fragment);
 }
-function compatible(store:MaterialStore,q:QuestionBundle,fragments:Fragment[],explicitAttempt?:string):boolean {
+function compatible(store:MaterialStore,q:QuestionBundle,fragments:Fragment[],explicitAttempt?:string,paired=false):boolean {
   const existing=allFragments(store,q).filter(f=>!fragments.some(n=>n.fragmentId===f.fragmentId));
   // Stem scope is authoritative. Before a stem arrives, use the substantive
   // provisional material; an unrelated unscoped annotation cannot widen it.
   const stems=existing.filter(f=>f.role==='question');
   const work=existing.filter(f=>f.role==='student_work'||f.role==='correction');
   const scopeEvidence=stems.length?stems:work.length?work:existing.filter(f=>f.role==='diagram'||f.role==='reference_answer'||f.role==='teacher_mark');
+  const sameSide=(aAsset:string,bAsset:string):boolean=>{
+    if (!paired) return true;
+    const aKind=effectivePageKindOf(store,aAsset), bKind=effectivePageKindOf(store,bAsset);
+    return !((aKind==='answer_sheet'&&bKind==='paper')||(aKind==='paper'&&bKind==='answer_sheet'));
+  };
   for (const f of fragments) {
     if (existing.some(e=>e.role==='question'&&f.role==='question'&&normalizeSubpart(e.subpart)===normalizeSubpart(f.subpart)&&e.text.trim()!==f.text.trim())) return false;
-    if ((f.role==='student_work'||f.role==='correction')&&!explicitAttempt&&existing.some(e=>e.role==='student_work'&&e.assetId!==f.assetId)) return false;
+    if ((f.role==='student_work'||f.role==='correction')&&!explicitAttempt&&existing.some(e=>e.role==='student_work'&&e.assetId!==f.assetId&&sameSide(e.assetId,f.assetId))) return false;
     // Null never covers a named scope (or vice versa). An explicit selected
     // attempt can carry a user-authorized continuation across subparts.
     const scopedMaterial=f.role!=='teacher_mark'&&f.role!=='unknown'||f.subpart!==null;
@@ -190,13 +195,13 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
           return normalizeSubpart(stem?.subpart ?? null) === wanted;
         });
         // Content filtering must never turn two competing same-number candidates into a fake unique match.
-        if (candidates.length===1&&compatible(store,candidates[0]!,group,selectedAttempt)) questionId=candidates[0]!.id;
+        if (candidates.length===1&&compatible(store,candidates[0]!,group,selectedAttempt,paired)) questionId=candidates[0]!.id;
         else if (candidates.length) reason='association';
       }
       if (questionId && selectedAttempt) {
         const attempt=readQuestion(store,questionId)!.attempts.find(a=>a.id===selectedAttempt); if (!attempt) throw new Error('attempt not found');
       }
-      if (questionId && !compatible(store,readQuestion(store,questionId)!,group,selectedAttempt)) { questionId=undefined; selectedAttempt=undefined; reason='association'; }
+      if (questionId && !compatible(store,readQuestion(store,questionId)!,group,selectedAttempt,paired)) { questionId=undefined; selectedAttempt=undefined; reason='association'; }
       if (!questionId) questionId=store.createQuestion({documentId,number:first.number,subject:extraction.document.subject,unresolved:reason?[reason]:documentId?[]:['document']}).id;
       if (reason || !documentId && !hints.questionId) { pending.add(questionId); setUnresolved(store,questionId,[...(readQuestion(store,questionId)!.unresolved),reason??'document']); }
       if(group.some(f=>f.role==='question'))completions.push(prepareFirstStemCompletion(store,readQuestion(store,questionId)!));
