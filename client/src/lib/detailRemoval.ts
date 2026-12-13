@@ -36,6 +36,7 @@ export function detailOrigin(): string | null {
 
 /** 仅在确认移出目标题后登记一次撤销操作，返回操作编号。 */
 export function stageRemoval(itemId: string, returnTo: string): number {
+  supersedeRestore(itemId);
   const op = ++sequence;
   pending = { op, itemId, returnTo };
   for (const listener of listeners) listener();
@@ -56,13 +57,19 @@ export function takeRemoval(pathname: string): RemovalHandoff | null {
 export function clearRemoval(): void {
   pending = null;
   origin = null;
+  restoring.clear();
 }
 
-const restoring = new Set<string>();
+const restoring = new Map<string, symbol>();
+
+/** 只在服务器确认了同题的新移出后调用。上一轮的回执可能还在路上，不能挡住新的撤销。 */
+export function supersedeRestore(itemId: string): void {
+  restoring.delete(itemId);
+}
 
 /**
  * 复用首页的恢复与失败重试：逐题 restore，失败的题再给一次「撤销」入口。
- * 同步防重——恢复进行中时重复点击直接忽略，避免连点引发竞态；结束后才允许重试。
+ * 同一次移出只接受一次在途恢复。按批次核对归属，晚到的旧请求不能解锁新操作或提示重试。
  */
 export async function restoreRemoved(
   ids: readonly string[],
@@ -73,15 +80,22 @@ export async function restoreRemoved(
   // Skip duplicate requests for the same target, but do not block a different undo.
   const targets = [...new Set(ids)].filter(id => !restoring.has(id));
   if (!targets.length) return;
-  for (const id of targets) restoring.add(id);
+  const batch = Symbol();
+  for (const id of targets) restoring.set(id, batch);
+  const errors = new Set<string>();
   const failed: string[] = [];
   try {
     for (const id of targets) {
-      try { await restore(id); } catch { failed.push(id); }
+      if (restoring.get(id) !== batch) continue;
+      try { await restore(id); } catch { errors.add(id); }
     }
   } finally {
     // The retry button must already work while the list refresh is pending.
-    for (const id of targets) restoring.delete(id);
+    for (const id of targets) {
+      if (restoring.get(id) !== batch) continue;
+      restoring.delete(id);
+      if (errors.has(id)) failed.push(id);
+    }
   }
   if (failed.length) notify(`${failed.length} 道题没能恢复，可以再试一次。`, failed);
   await reload();

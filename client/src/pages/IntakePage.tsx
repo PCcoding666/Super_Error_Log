@@ -22,6 +22,9 @@ import { TraceBadge } from '../components/TraceBadge';
 import { api, RequestError } from '../lib/api';
 import { useRemovalTarget } from '../lib/useRemovalTarget';
 import { restoreRemoved } from '../lib/detailRemoval';
+import { stageIntakeRemoval } from '../lib/intakeRemoval';
+import { useIntakeRemovalUndo } from '../lib/useIntakeRemovalUndo';
+import { IntakeRemovalUndo } from '../components/IntakeRemovalUndo';
 import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
@@ -148,6 +151,8 @@ export function IntakePage(): ReactNode {
   const showUndo = (message: string, undo?: string[]): void => setUndoToast({ id: ++undoSequence.current, message, undo });
   const undo = (ids: string[]): Promise<void> => restoreRemoved(ids, api.restore, showUndo, reload);
   useRemovalTarget('/new', showUndo, reload);
+  // #304：本页移出已入本题后的就地撤销；与 #290 的底部提示互不替换，首页承接同一份剩余时间。
+  const intakeUndo = useIntakeRemovalUndo('/new', notify, reload);
   const [detailRequest, setDetailRequest] = useState<DetailRequest | null>(null);
   const [detailBody, setDetailBody] = useState<IntakeCandidateDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
@@ -379,6 +384,8 @@ export function IntakePage(): ReactNode {
         const result = await api.discard([id]);
         if (result.failed[0]) notify(result.failed[0].message);
         removed = result.removed.includes(id);
+        // #304：只有服务器确认移出了这道题才登记撤销，成功时刻起 6 秒，每题独立到期。
+        if (removed) stageIntakeRemoval(id, Date.now());
       } catch (caught) {
         notify(caught instanceof Error ? caught.message : '没有移除');
       } finally {
@@ -457,10 +464,10 @@ export function IntakePage(): ReactNode {
     const several = count > 1;
     void presentActionSheet({
       header: pending.kind === 'question' ? '把这道题移出错题本？' : several ? `去掉这 ${count} 道还没加入的题？` : '去掉这道还没加入的题？',
-      subHeader: pending.kind === 'question' ? '原图保留，移出后可以在错题本撤销。' : '只从录入列表移除，不会加入错题本。',
+      subHeader: pending.kind === 'question' ? '原图保留，移出后可立即撤销。' : '只从录入列表移除，不会加入错题本。',
       buttons: [
         {
-          text: '删除',
+          text: pending.kind === 'question' ? '移出错题本' : '删除',
           role: 'destructive',
           handler: () => {
             onConfirmed?.();
@@ -702,10 +709,10 @@ export function IntakePage(): ReactNode {
           <IonItem button detail={false} className="intake-row" data-testid="intake-question" onClick={() => navigate(`/q/${question.id}`)}>
             <img slot="start" className="row-thumb" src={question.thumb} alt="" loading="lazy" />
             <IonLabel><h3>{question.label ? <span className="intake-number" data-testid="intake-number">{question.label}</span> : null}{question.excerpt || '题目文字暂不可用'}</h3><p>{question.chapter} <span className="intake-tag intake-tag-filed" data-testid="intake-filed-tag">已加入</span></p></IonLabel>
-            <button slot="end" type="button" className="intake-delete-button" data-testid="question-delete" aria-label={`删除${question.excerpt || '这道题'}`}
-              onClick={event => { event.preventDefault(); event.stopPropagation(); confirmDelete({ kind: 'question', id: question.id }); }}>删除</button>
+            <button slot="end" type="button" className="intake-delete-button" data-testid="question-delete" aria-label={`移出错题本：${question.excerpt || '这道题'}`}
+              onClick={event => { event.preventDefault(); event.stopPropagation(); confirmDelete({ kind: 'question', id: question.id }); }}>移出</button>
           </IonItem>
-          <IonItemOptions side="end"><IonItemOption color="danger" data-testid="question-swipe-delete" onClick={() => beginQuestionDelete(question.id)}>删除</IonItemOption></IonItemOptions>
+          <IonItemOptions side="end"><IonItemOption color="danger" data-testid="question-swipe-delete" aria-label="移出错题本" onClick={() => beginQuestionDelete(question.id)}>移出</IonItemOption></IonItemOptions>
         </IonItemSliding>)}
         {photo.candidates.length ? <>
           <div className="intake-candidates">
@@ -877,6 +884,7 @@ export function IntakePage(): ReactNode {
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}
         {finishing ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-finish-progress"><IonSpinner name="lines-small" /> 正在加入…</p> : null}
+        {intakeUndo.count > 0 ? <IntakeRemovalUndo count={intakeUndo.count} onUndo={intakeUndo.undo} /> : null}
         <p className={selectedLine.visible ? 'intake-selected' : 'intake-selected intake-selected-quiet'} role="status" data-testid="intake-selected">{selectedText}</p>
         <div className="intake-bar">
           <CaptureDock placement="inline" />
