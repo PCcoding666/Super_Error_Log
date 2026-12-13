@@ -427,3 +427,55 @@ test('取消搜索后原列表加载失败，隐藏过期结果，重试成功�
     await expect.poll(async () => Math.abs((await scrollerState(page))!.scrollTop - SCROLL)).toBeLessThanOrEqual(2);
   } finally { await gateway.close(); }
 });
+
+test('新词命中多题时从第一道读起，新结果未到时不抢位置，退出回到原处', async ({ page }) => {
+  const gateway = await materialGateway();
+  let release = (): void => {};
+  try {
+    let waiting = false;
+    await page.route('**/s/api/notebook*', async route => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('q') === '二次') {
+        waiting = true;
+        await new Promise<void>(resolve => { release = resolve; });
+      }
+      await route.fulfill({ json: syntheticNotebook(url) });
+    });
+    await login(page, gateway);
+    const cards = page.getByTestId('item-card');
+    await expect(cards).toHaveCount(30);
+    for (const view of ['list', 'grid']) {
+      if (view === 'grid') {
+        await page.getByTestId('notebook-filters').tap();
+        await page.locator('ion-popover.filter-popover').getByText('网格', { exact: true }).tap();
+        await expect(page.locator('ion-popover.filter-popover')).toBeHidden();
+        await expect(page.locator('.notebook-grid [data-testid="item-card"]')).toHaveCount(30);
+      }
+      await scrollTo(page, SCROLL);
+      await page.getByTestId('corner-search').tap();
+      await expectSearchInViewport(page);
+      waiting = false;
+      await searchInput(page).fill('二次');
+      await expect.poll(() => waiting).toBe(true);
+      // Chromium 插入筛选标签时会调整滚动锚点；等待期间旧列表不应先跳到第一题。
+      await expect(cards.first()).not.toBeInViewport();
+      release();
+      // 命中全部 30 道，页面高度没变，不能指望浏览器自动把第一题送回视口。
+      await expect.poll(async () => (await scrollerState(page))!.scrollTop).toBe(0);
+      await expect(cards.first()).toBeInViewport({ ratio: 0.9 });
+      await expect(searchInput(page)).toBeFocused();
+      await scrollTo(page, SCROLL);
+      await searchInput(page).fill('函数题 1');
+      await expect(cards).toHaveCount(10);
+      await expect(cards.first()).toContainText('函数题 10');
+      await expect(cards.first()).toBeInViewport({ ratio: 0.9 });
+      await expect(searchInput(page)).toBeFocused();
+      await cancelButton(page).tap();
+      await expect(cards).toHaveCount(30);
+      await expect.poll(async () => Math.abs((await scrollerState(page))!.scrollTop - SCROLL)).toBeLessThanOrEqual(2);
+    }
+  } finally {
+    release();
+    await gateway.close();
+  }
+});

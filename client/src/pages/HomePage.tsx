@@ -3,7 +3,7 @@ import {
   IonLabel, IonList, IonPage, IonPopover, IonSearchbar, IonSkeletonText, IonTitle, IonToast, IonToolbar, useIonViewWillEnter,
 } from '@ionic/react';
 import { cameraOutline, checkmark, checkmarkCircleOutline, chevronDown, closeCircle, gridOutline, listOutline, optionsOutline, searchOutline, settingsOutline, trashOutline } from 'ionicons/icons';
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import type { NotebookItem, NotebookResponse } from '../../../src/web/apiTypes';
 import { CaptureDock, CaptureEntry } from '../components/CaptureDock';
@@ -60,6 +60,7 @@ export function HomePage(): ReactNode {
   // 进入搜索时记下实际滚动容器的位置与视图；退出后还原。筛选条件由上一条站内历史承载，无需另存。
   const restoreRef = useRef<{ top: number; view: string } | null>(null);
   const composing = useRef(false);
+  const revealResults = useRef('');
   // 筛选用的 action sheet 走命令式 present（见 lib/sheets.ts），上一张收起的回调不会把刚打开的这张关掉。
   const [confirming, setConfirming] = useState(false);
   const toastSequence = useRef(0);
@@ -147,6 +148,7 @@ export function HomePage(): ReactNode {
   }, [menuEvent, openSettings]);
 
   const patch = useCallback((changes: Record<string, string>) => {
+    if (changes.q !== undefined) revealResults.current = changes.q;
     const next = new URLSearchParams(params);
     for (const [key, value] of Object.entries(changes)) { if (value) next.set(key, value); else next.delete(key); }
     next.delete('paired'); next.delete('login');
@@ -212,6 +214,13 @@ export function HomePage(): ReactNode {
     searchActive.current = searchMarked;
     setSearchOpen(searchMarked);
   }, [searchMarked]);
+  // 只在这次输入的结果真正到达时回到第一题。慢请求期间、原词轮询和查看详情回来不抢位置。
+  useLayoutEffect(() => {
+    if (!searchOpen || !query.q) { revealResults.current = ''; return; }
+    if (revealResults.current !== query.q || loaded?.queryKey !== queryKey || !scrollerEl.current) return;
+    revealResults.current = '';
+    scrollerEl.current.scrollTop = 0;
+  }, [loaded?.queryKey, queryKey, query.q, searchOpen]);
   // 退出搜索后，等原条件（无 q）的响应渲染、容器可滚到目标位置后再还原；内容变短则夹到末端。
   useEffect(() => {
     const pending = restoreRef.current;
