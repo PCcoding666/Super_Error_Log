@@ -248,6 +248,8 @@ test('详情页：照片、题干、你写的、批改痕迹、章节与知识�
   await expect(page.getByTestId('solution-answer')).toContainText('【mock】');
   await expect(page.getByTestId('solution-sheet')).toContainText('AI 解答，仅供参考');
   // 交互图在沙箱页里，脚本真的跑起来了（自带 CSP 放行内联脚本，登录 cookie 也带上了）。
+  // #331 「看图理解」卡片按小问出，标题带小问标识（mock 整题一张图）。
+  await expect(page.getByTestId('solution-sheet')).toContainText('看图理解 · 整题');
   await expect(page.frameLocator('[data-testid="solution-figure"]').locator('#t')).toContainText('mock 交互图已运行');
   await expect(steps.locator('strong')).toHaveText('思路');
   await expect(steps.locator('ol > li')).toHaveCount(3);
@@ -360,6 +362,7 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   await page.getByTestId('item-answer').click();
   const sheet = page.getByTestId('solution-sheet').filter({ visible: true });
   await expect(sheet).toHaveClass(/show-modal/);
+  await expect(sheet).toContainText('看图理解 · 整题'); // #331 卡片标题带小问标识
   const figure = sheet.frameLocator('[data-testid="solution-figure"]');
   await expect(figure.locator('#s line')).not.toHaveCount(0);
   await expect(figure.locator('#cap')).toHaveText('【mock】红线是 BD');

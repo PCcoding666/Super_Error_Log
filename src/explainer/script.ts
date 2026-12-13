@@ -45,9 +45,12 @@ export type ExplainerScene =
   | { type: 'question'; from: string; stem: string; options?: Array<{ label: string; text: string }>; mark?: string }
   | { type: 'steps'; from: string; title?: string; rows: Array<{ tex?: string; text?: string; at: At }>; result?: { text: string; at: At } }
   | { type: 'options'; from: string; items: Array<{ label: string; text: string; ok: boolean; reason: string; at: At }> }
-  | { type: 'diagram'; from: string; title?: string; diagram: DiagramSpec; rows?: Array<{ tex?: string; text?: string; at: At }>; result?: { text: string; at: At } }
+  | { type: 'diagram'; from: string; part?: string; title?: string; diagram: DiagramSpec; rows?: Array<{ tex?: string; text?: string; at: At }>; result?: { text: string; at: At } }
   | { type: 'summary'; from: string; title?: string; patterns: SummaryPattern[]; knowledge: SummaryKnowledge[] };
-export interface ExplainerScript { version: 1; title: string; answer: string; lines: ExplainerLine[]; scenes: ExplainerScene[] }
+/** 模型显式声明的小问划分（#331）：diagram 为 true 的小问必须有 part 指向它的 diagram 场景。 */
+export interface ExplainerPart { label: string; diagram: boolean }
+/** parts 可选：旧脚本（#331 之前生成 / 回放）没有小问声明，照常播放与校验。 */
+export interface ExplainerScript { version: 1; title: string; answer: string; parts?: ExplainerPart[]; lines: ExplainerLine[]; scenes: ExplainerScene[] }
 
 const DIAGRAM_COLORS = new Set<DiagramColor>(['ink', 'orange', 'blue', 'green', 'red']);
 const DIAGRAM_STYLES = new Set(['solid', 'dashed', 'arrow']);
@@ -275,7 +278,9 @@ export function normalizeExplainerScript(raw: unknown): unknown {
     if (Array.isArray(scene.patterns)) scene.patterns = scene.patterns.map(p => (isObj(p) ? { ...p, at: fixAt(p.at, span) } : p));
     if (Array.isArray(scene.knowledge)) scene.knowledge = scene.knowledge.map(k => (isObj(k) ? { ...k, at: fixAt(k.at, span) } : k));
   });
-  return { ...raw, lines, scenes };
+  // #331：场景里的 part:null 已被 dropNulls 去掉；parts 声明同样容忍 null。旧脚本没有 parts 就不加这个键。
+  const parts = Array.isArray(raw.parts) ? dropNulls(raw.parts) : undefined;
+  return { ...raw, ...(parts !== undefined ? { parts } : {}), lines, scenes };
 }
 
 /** 和解题无关、维护者明确不要的话（停下来想、复习提醒、小挑战）：出现在 say 里就打回让模型重写。 */
@@ -284,7 +289,8 @@ const OFF_TOPIC = ['先别往下看', '想三秒', '想 3 秒', '自己想', '�
 /**
  * 校验模型脚本。收集全部错误，每条点名出错的 id/字段。
  * 规则：句子 6–40 句、say 合计 100–750 字（提示词要求更窄，这里留余量）；第一个场景是 question，之后至少一个 steps 或 options；
- * 场景只能是 question / steps / options；每个 at 落在本场景范围内；不许出现 OFF_TOPIC 里的话。模型多写的 keyPoint 直接丢掉。
+ * 场景只能是 question / steps / options / diagram / summary；每个 at 落在本场景范围内；不许出现 OFF_TOPIC 里的话。模型多写的 keyPoint 直接丢掉。
+ * #331：parts 声明小问划分（旧脚本可缺省）；diagram:true 的小问必须有 part 指向它的 diagram 场景，diagram 场景的 part 必须是声明过的 label。
  */
 export function validateExplainerScript(raw: unknown): { ok: true; script: ExplainerScript } | { ok: false; errors: string[] } {
   const errors: string[] = [];
@@ -298,6 +304,24 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
 
   const linesRaw = raw.lines as unknown[];
   const scenesRaw = raw.scenes as unknown[];
+
+  // ---- parts：按小问声明（#331）。旧脚本没有这个字段，照常通过；写了就要形状合法，覆盖校验在场景之后。 ----
+  let parts: ExplainerPart[] | undefined;
+  if (raw.parts !== undefined) {
+    if (!Array.isArray(raw.parts) || raw.parts.length < 1 || raw.parts.length > 10) errors.push('parts 必须为 1–10 项的小问声明数组');
+    else {
+      const parsed: ExplainerPart[] = [];
+      const partLabels = new Set<string>();
+      (raw.parts as unknown[]).forEach((rawPart, i) => {
+        const pl = `parts[${i}]`;
+        if (!isObj(rawPart) || !isStr(rawPart.label) || !rawPart.label.trim() || typeof rawPart.diagram !== 'boolean') { errors.push(`${pl} 须有非空 label 与布尔值 diagram`); return; }
+        if (partLabels.has(rawPart.label)) errors.push(`${pl} 的 label「${rawPart.label}」重复`);
+        partLabels.add(rawPart.label);
+        parsed.push({ label: rawPart.label, diagram: rawPart.diagram });
+      });
+      parts = parsed;
+    }
+  }
 
   // ---- lines ----
   if (linesRaw.length < 6 || linesRaw.length > 40) errors.push(`lines 句数必须为 6–40，当前 ${linesRaw.length}`);
@@ -337,6 +361,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     const from = rawScene.from;
     if (!isStr(from) || !lineIndex.has(from)) { errors.push(`${label} 的 from「${String(from)}」不是有效的句子 id`); fromIdx.push(-1); }
     else fromIdx.push(lineIndex.get(from)!);
+    if (parts && type !== 'diagram' && rawScene.part !== undefined) errors.push(`${label} 非 diagram 场景的 part 必须为 null（只有 diagram 场景按小问配图）`);
     // 逐类型校验字段，并收集 at / tex。
     if (type === 'question') {
       if (!isStr(rawScene.stem)) errors.push(`${label} question 的 stem 必须是字符串`);
@@ -492,7 +517,7 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
           showAxes: Boolean(d.showAxes),
           curves, segments, points, labels,
         };
-        scenes.push({ type: 'diagram', from: isStr(from) ? from : '', ...(isStr(rawScene.title) ? { title: rawScene.title } : {}), diagram, ...(rows.length ? { rows } : {}), ...(result ? { result } : {}) });
+        scenes.push({ type: 'diagram', from: isStr(from) ? from : '', ...(isStr(rawScene.part) ? { part: rawScene.part } : {}), ...(isStr(rawScene.title) ? { title: rawScene.title } : {}), diagram, ...(rows.length ? { rows } : {}), ...(result ? { result } : {}) });
       }
     } else if (type === 'summary') {
       if (rawScene.title !== undefined && !isStr(rawScene.title)) errors.push(`${label} summary 的 title 必须是字符串`);
@@ -570,8 +595,23 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     }
   });
 
+  // ---- 按小问的 diagram 覆盖（#331）：声明要图的小问必须真有图，图必须挂在声明过的小问上。 ----
+  if (parts) {
+    const declared = new Set(parts.map(part => part.label));
+    scenes.forEach((scene, i) => {
+      if (scene.type !== 'diagram') return;
+      const label = `第 ${i + 1} 个场景`;
+      if (!scene.part || !declared.has(scene.part)) errors.push(`${label} diagram 的 part「${String(scene.part)}」必须是 parts 里声明的小问 label`);
+    });
+    for (const part of parts) {
+      if (part.diagram && !scenes.some(scene => scene.type === 'diagram' && scene.part === part.label)) {
+        errors.push(`小问「${part.label}」声明需要图示（diagram: true），但没有 part 为「${part.label}」的 diagram 场景`);
+      }
+    }
+  }
+
   if (errors.length) return { ok: false, errors };
-  return { ok: true, script: { version: 1, title: raw.title as string, answer: raw.answer as string, lines, scenes } };
+  return { ok: true, script: { version: 1, title: raw.title as string, answer: raw.answer as string, ...(parts ? { parts } : {}), lines, scenes } };
 }
 
 /** 上标数字：x² 和 LaTeX 的 x^2 要算同一个写法（NFKC 会把 ² 变成 2，先换成 ^2）。 */

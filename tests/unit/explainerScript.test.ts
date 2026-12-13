@@ -458,6 +458,86 @@ describe('diagram 示意图场景校验 (#261)', () => {
   });
 });
 
+describe('按小问的 diagram 覆盖（#331）', () => {
+  /** base() 的第二景换成带 part 的抛物线 diagram（at 都在 s1–s4，落在该场景跨度内）。 */
+  function withDiagram(part?: string): ExplainerScript {
+    const s = base();
+    s.parts = [{ label: '(1)', diagram: true }];
+    s.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      ...(part !== undefined ? { part } : {}),
+      title: '画出抛物线示意图',
+      diagram: {
+        xRange: [-7, 3], yRange: [-10, 6], showAxes: true,
+        curves: [{ kind: 'quadratic', a: 1, b: 4, c: -5, color: 'blue', at: { line: 's1' } }],
+        segments: [], points: [{ x: -5, y: 0, label: 'A', at: { line: 's2' } }], labels: [],
+      },
+    };
+    return s;
+  }
+
+  it('parts 声明的小问有 part 指向它的 diagram 场景：通过，parts 与 part 原样保留', () => {
+    const result = validateExplainerScript(normalizeExplainerScript(withDiagram('(1)')));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.script.parts).toEqual([{ label: '(1)', diagram: true }]);
+    expect(result.script.scenes[1]).toMatchObject({ type: 'diagram', part: '(1)' });
+  });
+
+  it('diagram:true 的小问没有覆盖它的 diagram 场景：判失败并点名小问', () => {
+    const s = base();
+    s.parts = [{ label: '(1)', diagram: true }, { label: '(2)', diagram: true }];
+    const errors = expectInvalid(s, '小问「(1)」');
+    expect(errors.join(' | ')).toContain('小问「(2)」');
+  });
+
+  it('diagram 场景的 part 必须是声明过的 label；缺 part 也判失败', () => {
+    expectInvalid(withDiagram('(9)'), 'parts 里声明的小问 label');
+    expectInvalid(withDiagram(undefined), 'parts 里声明的小问 label');
+  });
+
+  it('非 diagram 场景写了 part：判失败（只有 diagram 场景按小问配图）', () => {
+    const s = withDiagram('(1)');
+    (s.scenes[0] as { part?: string }).part = '(1)';
+    expectInvalid(s, '非 diagram 场景的 part 必须为 null');
+  });
+
+  it('diagram:false 的小问不要求图；parts 形状不对、label 重复判失败', () => {
+    const s = base();
+    s.parts = [{ label: '(1)', diagram: false }];
+    expect(validateExplainerScript(s).ok).toBe(true);
+    const badShape = base();
+    (badShape as { parts: unknown }).parts = [{ label: '(1)' }];
+    expectInvalid(badShape, 'parts[0]');
+    const dup = base();
+    dup.parts = [{ label: '(1)', diagram: false }, { label: '(1)', diagram: true }];
+    expectInvalid(dup, '重复');
+    const empty = base();
+    (empty as { parts: unknown }).parts = [];
+    expectInvalid(empty, 'parts');
+  });
+
+  it('旧脚本没有 parts：diagram 场景不带 part 也照常通过（兼容 #331 之前的存储与回放）', () => {
+    const s = base();
+    s.scenes[1] = {
+      type: 'diagram', from: 's1', title: '画图',
+      diagram: { xRange: [-5, 5], yRange: [-5, 5], showAxes: true, curves: [{ kind: 'quadratic', a: 1, b: 0, c: 0, at: { line: 's1' } }], segments: [], points: [], labels: [] },
+    };
+    const result = validateExplainerScript(normalizeExplainerScript(s));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) expect(result.script.parts).toBeUndefined();
+  });
+
+  it('normalizeExplainerScript：part:null 当没写，parts 里的 null 字段去掉', () => {
+    const s = withDiagram('(1)');
+    (s.scenes[0] as { part?: string | null }).part = null;
+    const normalized = normalizeExplainerScript(s) as ExplainerScript;
+    expect(normalized.scenes[0]).not.toHaveProperty('part');
+    expect(validateExplainerScript(normalized).ok).toBe(true);
+  });
+});
+
 describe('summary 套路与知识点总结场景校验 (#261)', () => {
   it('合法 summary 场景通过校验，缺失 patterns/knowledge 或 at 越界判失败', () => {
     const s = base();

@@ -12,7 +12,10 @@ function collectObjectNodes(node: JsonSchemaNode, out: JsonSchemaNode[] = []): J
   return out;
 }
 
-const valid = { answer: '$x = 10$', solution: '1. 列式 $(1+x)^2 = 121$\n2. 解得 $x = 10$', uncertain: null, figure: null };
+const valid = { answer: '$x = 10$', solution: '1. 列式 $(1+x)^2 = 121$\n2. 解得 $x = 10$', uncertain: null, figures: [] };
+/** #331 之前的旧模型输出 / 旧存储：单个 figure。 */
+const legacyValid = { answer: '$x = 10$', solution: '1. 列式 $(1+x)^2 = 121$\n2. 解得 $x = 10$', uncertain: null, figure: null };
+const partOf = (figure: Record<string, unknown>, part = '(1)') => ({ part, ...figure });
 
 describe('详情页 AI 解答的契约', () => {
   it('合法输出原样通过', () => {
@@ -31,25 +34,34 @@ describe('详情页 AI 解答的契约', () => {
     expect(value).not.toHaveProperty('mistake');
     expect(value).not.toHaveProperty('cause');
     expect(value.answer).toBe(valid.answer);
-    expect(validateInsight({ answer: 'a', solution: 'b' })).toEqual({ answer: 'a', solution: 'b', uncertain: null, figure: null });
+    expect(validateInsight({ answer: 'a', solution: 'b' })).toEqual({ answer: 'a', solution: 'b', uncertain: null, figures: [] });
+  });
+
+  it('旧单图输出归一为 [{part:整题}]：旧回放轨迹、旧存储照常可用（#331）', () => {
+    const html = '<svg viewBox="0 0 10 10"></svg>';
+    expect(validateInsight({ ...legacyValid, figure: { kind: 'html', html } }).figures).toEqual([{ part: '整题', kind: 'html', html, caption: null }]);
+    expect(validateInsight(legacyValid).figures).toEqual([]);
+    expect(validateInsight({ ...legacyValid, figure: { kind: 'html', html: '就是一段话' } }).figures).toEqual([]);
+    expect(validateInsight({ ...legacyValid, figure: 42 }).answer).toBe('$x = 10$');
+    // 新旧同时给时以新数组为准。
+    expect(validateInsight({ ...legacyValid, figure: { kind: 'html', html }, figures: [{ part: '(1)', kind: 'none', caption: '纯计算' }] }).figures).toEqual([{ part: '(1)', kind: 'none', caption: '纯计算' }]);
   });
 
   it('交互图：HTML 要像 HTML、不超长，脚本里的制表符原样保留；结构不对就不要它，不作废解答', () => {
     const html = '<svg viewBox="0 0 10 10"></svg><script>\tlet t = 1;</script>';
-    expect(validateInsight({ ...valid, figure: { kind: 'html', html } }).figure).toEqual({ kind: 'html', html });
-    expect(validateInsight({ ...valid, figure: { kind: 'html', html: '就是一段话' } }).figure).toBeNull();
-    expect(validateInsight({ ...valid, figure: { kind: 'html', html: `<svg>${'x'.repeat(30001)}</svg>` } }).figure).toBeNull();
-    expect(validateInsight({ ...valid, figure: html }).figure).toBeNull();
-    expect(validateInsight({ ...valid, figure: 42 }).answer).toBe('$x = 10$');
+    expect(validateInsight({ ...valid, figures: [partOf({ kind: 'html', html })] }).figures).toEqual([{ part: '(1)', kind: 'html', html, caption: null }]);
+    expect(validateInsight({ ...valid, figures: [partOf({ kind: 'html', html: '就是一段话' })] }).figures).toEqual([]);
+    expect(validateInsight({ ...valid, figures: [partOf({ kind: 'html', html: `<svg>${'x'.repeat(30001)}</svg>` })] }).figures).toEqual([]);
+    expect(validateInsight({ ...valid, figures: [partOf({ kind: 'html', html }, '(1)'), partOf({ kind: 'html', html: '坏图' }, '(2)')] }).figures).toEqual([{ part: '(1)', kind: 'html', html, caption: null }]);
   });
 
   it('立体图：只收坐标、棱、强调线和面；引用了不存在的点、点太多、坐标不是数就不要', () => {
     const solid = { kind: 'solid', points: { A: [0, 0, 0], B: [2, 0, 0], C: [2, 2, 0], A1: [0, 0, 2] }, edges: [['A', 'B'], ['B', 'C'], ['A', 'A1']], highlights: [{ from: 'A1', to: 'C', label: 'A₁C' }, { from: 'A', to: 'Z' }], faces: [['A', 'B', 'C'], ['A', 'B']], caption: '红线是 A₁C' };
-    expect(validateInsight({ ...valid, figure: solid }).figure).toEqual({ ...solid, highlights: [{ from: 'A1', to: 'C', label: 'A₁C' }], faces: [['A', 'B', 'C']] });
-    expect(validateInsight({ ...valid, figure: { ...solid, edges: [['A', 'Z']] } }).figure).toBeNull();
-    expect(validateInsight({ ...valid, figure: { ...solid, points: { ...solid.points, B: [1, 'x', 0] } } }).figure).toBeNull();
-    expect(validateInsight({ ...valid, figure: { ...solid, points: { '<b>': [0, 0, 0], B: [1, 0, 0] }, edges: [['<b>', 'B']] } }).figure).toBeNull();
-    expect(validateInsight({ ...valid, figure: { ...solid, edges: [] } }).figure).toBeNull();
+    expect(validateInsight({ ...valid, figures: [partOf(solid)] }).figures).toEqual([{ part: '(1)', ...solid, highlights: [{ from: 'A1', to: 'C', label: 'A₁C' }], faces: [['A', 'B', 'C']] }]);
+    expect(validateInsight({ ...valid, figures: [partOf({ ...solid, edges: [['A', 'Z']] })] }).figures).toEqual([]);
+    expect(validateInsight({ ...valid, figures: [partOf({ ...solid, points: { ...solid.points, B: [1, 'x', 0] } })] }).figures).toEqual([]);
+    expect(validateInsight({ ...valid, figures: [partOf({ ...solid, points: { '<b>': [0, 0, 0], B: [1, 0, 0] }, edges: [['<b>', 'B']] })] }).figures).toEqual([]);
+    expect(validateInsight({ ...valid, figures: [partOf({ ...solid, edges: [] })] }).figures).toEqual([]);
   });
 
   it('立体图：兼容 strict json_schema 的 [{name,x,y,z}] 顶点数组，重复点名或非法坐标丢弃', () => {
@@ -62,28 +74,46 @@ describe('详情页 AI 解答的契约', () => {
       faces: [['A', 'B', 'A1']],
       caption: '斜边 A₁B',
     };
-    expect(validateInsight({ ...valid, figure: solidArray }).figure).toEqual({
+    expect(validateInsight({ ...valid, figures: [partOf(solidArray)] }).figures).toEqual([{
+      part: '(1)',
       kind: 'solid',
       points: { A: [0, 0, 0], B: [2, 0, 0], A1: [0, 0, 2] },
       edges: [['A', 'B'], ['A', 'A1']],
       highlights: [{ from: 'A1', to: 'B', label: 'A₁B' }],
       faces: [['A', 'B', 'A1']],
       caption: '斜边 A₁B',
-    });
+    }]);
     const dupPoints = { ...solidArray, points: [{ name: 'A', x: 0, y: 0, z: 0 }, { name: 'A', x: 1, y: 0, z: 0 }, { name: 'B', x: 2, y: 0, z: 0 }] };
-    expect(validateInsight({ ...valid, figure: dupPoints }).figure).toBeNull();
+    expect(validateInsight({ ...valid, figures: [partOf(dupPoints)] }).figures).toEqual([]);
+  });
+
+  it('按小问数组（#331）：none 必须给理由；未知 kind、缺 part、重复 part 都判失败', () => {
+    expect(validateInsight({ ...valid, figures: [{ part: '(2)', kind: 'none', caption: '纯代数计算，看图无益' }] }).figures).toEqual([{ part: '(2)', kind: 'none', caption: '纯代数计算，看图无益' }]);
+    expect(() => validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'video', html: '<svg/>' }] })).toThrow(/kind/);
+    expect(() => validateInsight({ ...valid, figures: [{ kind: 'none', caption: '纯计算' }] })).toThrow(/part/);
+    expect(() => validateInsight({ ...valid, figures: [{ part: '  ', kind: 'none', caption: '纯计算' }] })).toThrow(/part/);
+    expect(() => validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'none', caption: ' ' }] })).toThrow(/caption/);
+    expect(() => validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'none', caption: '纯计算' }, { part: '(1)', kind: 'none', caption: '重复' }] })).toThrow(/重复/);
+    expect(() => validateInsight({ ...valid, figures: '不是数组' })).toThrow();
+    // html 的 caption 可选：给了就带上（ trim、限长），没给为 null。
+    expect(validateInsight({ ...valid, figures: [{ part: '(1)', kind: 'html', html: '<svg/>', caption: ' 拖动滑块 ' }] }).figures).toEqual([{ part: '(1)', kind: 'html', html: '<svg/>', caption: '拖动滑块' }]);
   });
 
   it('explain strict json_schema：顶层强制为对象、所有对象节点闭合、拒绝数组与回显输入 (#235)', () => {
     const root = EXPLAIN_JSON_SCHEMA as JsonSchemaNode;
     expect(root.type).toBe('object');
-    expect(root.required).toEqual(['solution', 'answer', 'uncertain', 'figure']);
+    expect(root.required).toEqual(['solution', 'answer', 'uncertain', 'figures']);
     const nodes = collectObjectNodes(root);
     expect(nodes.length).toBeGreaterThanOrEqual(4);
     for (const node of nodes) {
       expect(node.additionalProperties).toBe(false);
       expect([...(node.required ?? [])].sort()).toEqual(Object.keys(node.properties ?? {}).sort());
     }
+    // #331：figures 是按小问的数组，每项带 part，kind 允许 none。
+    const figures = root.properties!.figures!;
+    expect(figures.type).toBe('array');
+    expect(figures.items!.properties!.part).toEqual({ type: 'string' });
+    expect(figures.items!.properties!.kind).toEqual({ type: 'string', enum: ['solid', 'html', 'none'] });
     // 线上故障形态：外包数组、回显输入数组，必须被校验器拒绝。
     expect(() => validateInsight([valid])).toThrow();
     expect(() => validateInsight([{ questionNumber: '1', questionText: 'echoed' }])).toThrow();
@@ -146,11 +176,11 @@ describe('详情页的笔迹分组', () => {
 });
 
 describe('解答状态给学生看的样子', () => {
-  const insight = { answer: 'x = 10', solution: '…', uncertain: '参考答案写的是 11，和推导不一致。', figure: null };
+  const insight = { answer: 'x = 10', solution: '…', uncertain: '参考答案写的是 11，和推导不一致。', figures: [] };
 
   it('就绪时附上认字、没看到图和模型自己的提醒', () => {
     const ready = toItemInsight({ state: 'ready', insight, requiresDiagram: true, images: 0 }, true);
-    expect(ready).toMatchObject({ state: 'ready', answer: 'x = 10', figureUrl: null });
+    expect(ready).toMatchObject({ state: 'ready', answer: 'x = 10', figureUrl: null, figures: [] });
     // 详情接口不给 AI 推测的错因（#213）。
     expect(ready).not.toHaveProperty('mistake');
     expect(ready).not.toHaveProperty('cause');
@@ -160,7 +190,24 @@ describe('解答状态给学生看的样子', () => {
       '参考答案写的是 11，和推导不一致。',
     ]);
     expect(toItemInsight({ state: 'ready', insight: { ...insight, uncertain: null }, requiresDiagram: true, images: 1 }, false)).toMatchObject({ warnings: [] });
-    expect(toItemInsight({ state: 'ready', insight: { ...insight, figure: { kind: 'html', html: '<svg/>' } }, requiresDiagram: false, images: 1 }, false, figure => `/fig?${figure.kind}`)).toMatchObject({ figureUrl: '/fig?html' });
+    expect(toItemInsight({ state: 'ready', insight: { ...insight, figures: [{ part: '整题', kind: 'html', html: '<svg/>', caption: null }] }, requiresDiagram: false, images: 1 }, false, (figure, index) => `/fig/${index}?${figure.kind}`)).toMatchObject({ figureUrl: '/fig/0?html', figures: [{ part: '整题', caption: null, url: '/fig/0?html' }] });
+  });
+
+  it('按小问下发（#331）：每小问各自的 part 与地址，kind none 只有理由没有地址', () => {
+    const figures = [
+      { part: '(1)', kind: 'html' as const, html: '<svg id="a"/>', caption: null },
+      { part: '(2)', kind: 'solid' as const, points: { A: [0, 0, 0], B: [1, 0, 0], C: [0, 1, 0] } as Record<string, [number, number, number]>, edges: [['A', 'B'], ['B', 'C'], ['C', 'A']] as Array<[string, string]>, highlights: [], faces: [], caption: '三角形' },
+      { part: '(3)', kind: 'none' as const, caption: '纯计算，看图无益' },
+    ];
+    const view = toItemInsight({ state: 'ready', insight: { ...insight, figures }, requiresDiagram: false, images: 1 }, false, (figure, index) => `/fig/${index}?v=${figure.kind}`);
+    if (view.state !== 'ready') throw new Error('expected ready');
+    expect(view.figures).toEqual([
+      { part: '(1)', caption: null, url: '/fig/0?v=html' },
+      { part: '(2)', caption: '三角形', url: '/fig/1?v=solid' },
+      { part: '(3)', caption: '纯计算，看图无益', url: null },
+    ]);
+    // 兼容字段指向第一张可渲染的图。
+    expect(view.figureUrl).toBe('/fig/0?v=html');
   });
 
   it('失败区分能不能重试；没法生成的给出原因；排队中原样给出', () => {

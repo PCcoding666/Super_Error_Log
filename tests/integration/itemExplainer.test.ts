@@ -23,7 +23,7 @@ import {
 import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
-const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figure: null };
+const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figures: [] };
 const QUESTION = '有 n 家公司，每两家公司握一次手，一共握了 78 次手，求 n。';
 
 function evidence(questionText = QUESTION): Evidence {
@@ -244,7 +244,7 @@ describe('讲解视频：脚本校验失败重试（需求 6）', () => {
     const item = seed();
     await readyInsight(item);
     const bad = cloneScript(VALID_SCRIPT);
-    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来
+    (bad.scenes.find(scene => scene.type === 'steps') as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来（#331 后 mock 场景顺序含 diagram，按类型找）
     explainerStub.queue = [bad, VALID_SCRIPT];
     requestExplainer(item);
     await drainExplainerQueue();
@@ -258,7 +258,7 @@ describe('讲解视频：脚本校验失败重试（需求 6）', () => {
     const item = seed();
     await readyInsight(item);
     const bad = cloneScript(VALID_SCRIPT);
-    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来
+    (bad.scenes.find(scene => scene.type === 'steps') as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来（#331 后 mock 场景顺序含 diagram，按类型找）
     explainerStub.fallback = bad;
     requestExplainer(item);
     await drainExplainerQueue();
@@ -289,7 +289,7 @@ describe('讲解视频：答案一致性（需求 7）', () => {
 
   it('格式差异默认放行并直接透传 AI 解答答案到画面答案条 (#240)', async () => {
     const item = seed();
-    insightStub.insight = { answer: '$1.26 \\times 10^5\\ \\text{J}$', solution: '1. 代入公式 $Q = cm\\Delta t$\n\n**答案：$1.26 \\times 10^5\\ \\text{J}$**', uncertain: null, figure: null };
+    insightStub.insight = { answer: '$1.26 \\times 10^5\\ \\text{J}$', solution: '1. 代入公式 $Q = cm\\Delta t$\n\n**答案：$1.26 \\times 10^5\\ \\text{J}$**', uncertain: null, figures: [] };
     await readyInsight(item);
     const differentFormat = cloneScript(VALID_SCRIPT);
     differentFormat.answer = '126000 焦耳';
@@ -304,7 +304,7 @@ describe('讲解视频：答案一致性（需求 7）', () => {
 
   it('选择题明确字母矛盾（解答 A、脚本 B）仍拦截 answer_mismatch (#240)', async () => {
     const item = seed();
-    insightStub.insight = { answer: 'A（$1.26 \\times 10^5\\ \\text{J}$）', solution: '1. 计算得 $1.26 \\times 10^5\\ \\text{J}$\n\n**答案：A**', uncertain: null, figure: null };
+    insightStub.insight = { answer: 'A（$1.26 \\times 10^5\\ \\text{J}$）', solution: '1. 计算得 $1.26 \\times 10^5\\ \\text{J}$\n\n**答案：A**', uncertain: null, figures: [] };
     await readyInsight(item);
     const conflictingChoice = cloneScript(VALID_SCRIPT);
     conflictingChoice.answer = 'B';
@@ -501,5 +501,25 @@ describe('讲解视频：HTTP 接口', () => {
     expect(audioRes.status).toBe(200);
     expect(audioRes.headers.get('content-type')).toContain('audio/wav');
     expect(Buffer.from(await audioRes.arrayBuffer())).toEqual(Buffer.from(`audio-${first.say}`));
+  });
+});
+
+describe('按小问序号取图（#331）', () => {
+  it('figure/<i> 回该小问的沙箱页；kind none、越界、非整数序号都 404', async () => {
+    const item = seed();
+    insightStub.insight = { ...INSIGHT, figures: [
+      { part: '(1)', kind: 'html', html: '<svg id="g"></svg>', caption: null },
+      { part: '(2)', kind: 'none', caption: '纯计算，看图无益' },
+    ] };
+    await readyInsight(item);
+    const ok = await fetch(`${base}/s/api/items/${item}/figure/0?v=abc`);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toContain('text/html');
+    expect(ok.headers.get('content-security-policy')).toContain('sandbox');
+    expect(await ok.text()).toContain('<svg id="g"></svg>');
+    expect((await fetch(`${base}/s/api/items/${item}/figure/1`)).status).toBe(404); // kind none 没有图
+    expect((await fetch(`${base}/s/api/items/${item}/figure/2`)).status).toBe(404); // 越界
+    expect((await fetch(`${base}/s/api/items/${item}/figure/x`)).status).toBe(404); // 非整数
+    expect((await fetch(`${base}/s/api/items/${item}/figure/-1`)).status).toBe(404);
   });
 });
