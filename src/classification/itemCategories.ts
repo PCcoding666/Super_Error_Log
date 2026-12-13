@@ -88,9 +88,10 @@ export function editItemCategory(db: DatabaseSync, studentId: string, itemId: st
       // 行保留，限流/配额账本不被抹掉（insight 6/小时按 created_at 计数、自动尝试按 null-content 行计数；
       // explainer 5/天按 ready/superseded + ready_day 计数）。insightState/explainerState 按当前 hash 取行
       // → 墓碑后 state none，后台按新学段重生成（#330 审查 round 2）。
-      // 证据、备注、答案照片、尝试计数、ai_trace 与配音不动；新讲解 ready 时既有 superseded 逻辑接管旧行。
+      // 证据、备注、答案照片、尝试计数与 ai_trace 不动；墓碑行的配音没有地方再播放，显式清掉 blob（账本行保留，round 3）。
       db.prepare("UPDATE item_insight SET basis_hash = basis_hash || ':stage' WHERE item_id=?").run(itemId);
       db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage' WHERE item_id=?").run(itemId);
+      db.prepare('DELETE FROM item_explainer_audio WHERE explainer_id IN (SELECT id FROM item_explainer WHERE item_id=?)').run(itemId);
     }
     db.exec('RELEASE edit_item_category');
   } catch (error) {

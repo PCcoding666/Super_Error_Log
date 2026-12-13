@@ -428,6 +428,10 @@ describe('学段变更与解答缓存（#330 审查）', () => {
     const hashes = getDb().prepare('SELECT basis_hash FROM item_insight WHERE item_id=?').all(item) as Array<{ basis_hash: string }>;
     expect(hashes.every(r => r.basis_hash.endsWith(':stage'))).toBe(true);
     expect((getDb().prepare('SELECT COUNT(*) AS n FROM item_insight WHERE item_id=? AND error IS NOT NULL').get(item) as { n: number }).n).toBe(2);
+    // GET 状态与 POST 重试一致（round 3）：限流期间不再返回 none。
+    const getState = insightState(item);
+    expect(getState.state).toBe('failed');
+    expect(getState.state === 'failed' && getState.rateLimited).toBe(true);
     const calls = stub.explains.length;
     const state = requestInsight(item);
     expect(state.state).toBe('failed');
@@ -450,7 +454,7 @@ describe('学段变更与解答缓存（#330 审查）', () => {
     expect((getDb().prepare('SELECT COUNT(*) AS n FROM item_insight WHERE item_id=? AND error IS NOT NULL').get(item) as { n: number }).n).toBe(1);
   });
 
-  it('生成期间改分类：初中那次不持久化，同一轮按高中重生成（blocked: insight.stage_changed）', async () => {
+  it('生成期间改分类：初中那次以墓碑持久化进账本但不服务，同一轮按高中重生成（blocked: insight.stage_changed）', async () => {
     const item = seed(evidence([WORK]));
     let changed = false;
     const original = stub.explainItem.bind(stub);
@@ -460,12 +464,39 @@ describe('学段变更与解答缓存（#330 审查）', () => {
     };
     await drainInsightQueue();
     expect(stub.explains.map(r => r.stage)).toEqual(['初中', '高中']);
-    const rows = getDb().prepare('SELECT content_json FROM item_insight WHERE item_id=?').all(item) as Array<{ content_json: string | null }>;
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.content_json).not.toBeNull();
+    // 丢弃的成功调用也写行（墓碑 hash，进 6/小时账本）；服务的是新学段那行。
+    const rows = getDb().prepare('SELECT basis_hash, content_json FROM item_insight WHERE item_id=?').all(item) as Array<{ basis_hash: string; content_json: string | null }>;
+    expect(rows).toHaveLength(2);
+    const tomb = rows.filter(r => r.basis_hash.endsWith(':stage'));
+    expect(tomb).toHaveLength(1);
+    expect(tomb[0]!.content_json).not.toBeNull();
     expect(insightState(item).state).toBe('ready');
     const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', outcome: 'blocked' }).find(t => t.entityId === item);
     expect(blocked?.ruleCode).toBe('insight.stage_changed');
+  });
+
+  it('丢弃的成功调用计入 6/小时账本：凑满 6 行后限流生效（墓碑不服务）', async () => {
+    const item = seed(evidence([WORK]));
+    let changed = false;
+    const original = stub.explainItem.bind(stub);
+    stub.explainItem = async request => {
+      if (!changed) { changed = true; changeGrade(item, '高中'); }
+      return original(request);
+    };
+    await drainInsightQueue();
+    // 1 行丢弃墓碑（含内容）+ 1 行新学段成功。
+    expect(rowCount('item_insight', item)).toBe(2);
+    expect(insightState(item).state).toBe('ready');
+    // 再补 4 行凑满 6：丢弃那次必须计数，否则只有 5 行、限流不生效。
+    for (let i = 0; i < 4; i += 1) {
+      getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
+        .run(`ins_discard_${i}`, item, `discardhash${i}`, JSON.stringify(INSIGHT), null, now());
+    }
+    expect(rowCount('item_insight', item)).toBe(6);
+    expect(changeGrade(item, '初中')).toBeNull(); // 当前成功行也墓碑化 → 无可用内容且限流
+    const state = insightState(item);
+    expect(state.state).toBe('failed');
+    expect(state.state === 'failed' && state.rateLimited).toBe(true);
   });
 
   it('生成期间题目被删：不记失败、trace 跳过（不是 model_failed）', async () => {

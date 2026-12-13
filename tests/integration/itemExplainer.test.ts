@@ -537,7 +537,7 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
   const hashesOf = (table: string, item: string): string[] =>
     (getDb().prepare(`SELECT basis_hash FROM ${table} WHERE item_id=?`).all(item) as Array<{ basis_hash: string }>).map(r => r.basis_hash);
 
-  it('分类改学段：解答与讲解缓存墓碑化（行/配音保留），重新生成带新学段，旧讲解转 superseded 计配额', async () => {
+  it('分类改学段：解答与讲解缓存墓碑化（账本行保留、孤儿配音清掉），重新生成带新学段，旧讲解转 superseded 计配额', async () => {
     const item = seed();
     await readyInsight(item);
     requestExplainer(item);
@@ -547,12 +547,12 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     const before = readyState.state === 'ready' ? readyState.remainingToday : -1;
     expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
     expect(changeGrade(item, '高中')).toBeNull();
-    // 行保留但 hash 墓碑化（账本 intact）；配音不动。
+    // 行保留但 hash 墓碑化（账本 intact）；墓碑行的配音没有地方再播放，blob 显式清掉（round 3）。
     expect(countRows('item_insight', item)).toBe(1);
     expect(countRows('item_explainer', item)).toBe(1);
     expect(hashesOf('item_insight', item).every(h => h.endsWith(':stage'))).toBe(true);
     expect(hashesOf('item_explainer', item).every(h => h.endsWith(':stage'))).toBe(true);
-    expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
+    expect(countRows('item_explainer_audio')).toBe(0);
     await drainInsightQueue();
     expect(insightStub.explains.at(-1)!.stage).toBe('高中');
     requestExplainer(item);
@@ -560,6 +560,7 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
     const after = explainerState(item);
     expect(after.state).toBe('ready');
+    expect(countRows('item_explainer_audio')).toBeGreaterThan(0); // 新讲解的配音
     // 旧 ready 行转 superseded（花费已发生，仍计配额）：remainingToday 比再就绪前少 1。
     expect((getDb().prepare("SELECT COUNT(*) AS n FROM item_explainer WHERE item_id=? AND status='superseded'").get(item) as { n: number }).n).toBe(1);
     expect(after.state === 'ready' ? after.remainingToday : -1).toBe(before - 1);
@@ -596,6 +597,8 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     // 生成中的行被墓碑化保留（不是 0 行），尝试退回，配音没落库。
     expect(countRows('item_explainer', item)).toBe(1);
     expect(hashesOf('item_explainer', item).every(h => h.endsWith(':stage'))).toBe(true);
+    // 墓碑行转 superseded，不留永不回收的 generating 残留（round 3）。
+    expect((getDb().prepare("SELECT status FROM item_explainer WHERE item_id=?").get(item) as { status: string }).status).toBe('superseded');
     expect(countRows('item_explainer_attempt', item)).toBe(0);
     expect(countRows('item_explainer_audio')).toBe(0);
     const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
@@ -641,6 +644,26 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
     expect(countRows('item_explainer', item)).toBe(0); // 过期行删掉（从未 ready，无配额价值）
     const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
     expect(blocked?.ruleCode).toBe('explainer.stage_changed');
+  });
+
+  it('生成期间只改学科（学段没变）：既有 expired 语义，不退尝试、不记 stage_changed', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      const category = categoryForItem(item);
+      editItemCategory(getDb(), ensureStudentProfile().id, item, { grade: category.grade, subject: '物理', chapter: category.chapter });
+      // 改题干让 basis 失效（只改学科本身不动 basis）：过期判定不能把学科编辑误判成学段变化。
+      getDb().prepare('UPDATE evidence_record SET content_json=?, updated_at=? WHERE item_id=?')
+        .run(JSON.stringify(evidence('改题：一共握了 105 次手，求 n。')), now(), item);
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(countRows('item_explainer_attempt', item)).toBe(1); // 不退尝试
+    expect(countRows('item_explainer', item)).toBe(0); // 过期行删掉
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item && t.ruleCode === 'explainer.stage_changed');
+    expect(blocked).toBeUndefined(); // 不记 stage_changed
   });
 
   it('生成期间题目被删：不记 model_failed、trace 跳过', async () => {

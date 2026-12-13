@@ -12,7 +12,7 @@ import { AiError } from '../ai/errors.js';
 import type { ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
-import { stageForItem, type Stage } from '../classification/itemCategories.js';
+import { categoryForItem, stageForItem, type Stage } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, learningCard } from '../learning/sources.js';
 import { PreemptedError } from '../studentHost/parentPermit.js';
@@ -334,6 +334,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         return;
       }
       const categoryUpdatedAt0 = categoryUpdatedAt(itemId);
+      const subjectStart = categoryForItem(itemId).subject;
       attemptId = recordAttempt(itemId);
       let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true, stage });
       let validated = validateExplainerScript(normalizeExplainerScript(result.value));
@@ -391,9 +392,10 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       if (stageNow !== stage) {
         setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
         if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
-        // 这条按旧学段生成：墓碑化（保留行与账本），再按既有语义重新发起。insight 未就绪（缓存随学段变更一起墓碑化）时
-        // requestExplainer 按既有语义返回提示，等解答按新学段重生成后再请求；insight 仍就绪时同一轮队列就会按新学段重做。
-        db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+        // 这条按旧学段生成：墓碑化并转 superseded（花费已发生，不留 generating 残留；ready_day 为空不计当日配额），
+        // 再按既有语义重新发起。insight 未就绪（缓存随学段变更一起墓碑化）时 requestExplainer 按既有语义返回提示，
+        // 等解答按新学段重生成后再请求；insight 仍就绪时同一轮队列就会按新学段重做。
+        db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage', status = 'superseded', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
         requestExplainer(itemId);
         return;
       }
@@ -402,9 +404,12 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       const current = basisOf(itemId);
       const fresh = db.prepare('SELECT basis_hash FROM item_explainer WHERE id = ?').get(row.id) as { basis_hash: string } | undefined;
       if (!current || !fresh || fresh.basis_hash !== row.basis_hash || current.hash !== fresh.basis_hash) {
-        // 改走又改回（#330 审查 round 2）：学段回到原值但分类被动过、basis 已失效 → 退这次尝试并记 blocked；
-        // 分类没动过（改题文字等）保持既有语义：跳 trace、不退尝试。
-        if (categoryUpdatedAt(itemId) !== categoryUpdatedAt0) {
+        // 过期原因判定（#330 审查 round 3）：学段变化已在上面的守卫处理（退尝试+blocked）；这里学段必然没变——
+        // 只改学科（updated_at 也会变）不算学段变化，保持既有 expired 语义：不退尝试、不记 stage_changed；
+        // 学科没变但分类被动过 → 学段改走又改回，退尝试并记 blocked；分类完全没动（改题文字等）保持既有语义。
+        if (categoryForItem(itemId).subject !== subjectStart) {
+          skipCurrentTrace();
+        } else if (categoryUpdatedAt(itemId) !== categoryUpdatedAt0) {
           setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: '分类在生成期间被改过（学段改走又改回），basis 已失效' });
           if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
         } else {

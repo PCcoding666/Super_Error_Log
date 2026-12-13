@@ -138,6 +138,8 @@ function stateFor(itemId: string, basis: Basis): InsightState {
   if (priority.some(entry => entry.itemId === itemId && (entry.manual || record.failures < AUTO_ATTEMPTS))) return { state: 'queued' };
   if (requested.has(itemId) && record.failures < AUTO_ATTEMPTS) return { state: 'queued' };
   const limited = rateLimited(itemId);
+  // 限流期间 GET 状态与 POST 重试一致（#330 审查 round 3）：返回 failed/rateLimited，不再说「none（会生成）」。
+  if (limited) return { state: 'failed', rateLimited: true };
   if (record.failures >= AUTO_ATTEMPTS || (record.failures > 0 && limited)) return { state: 'failed', rateLimited: limited };
   return { state: record.failures > 0 ? 'queued' : 'none' };
 }
@@ -239,6 +241,9 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
       if (stageNow === null) { skipCurrentTrace(); return; } // 题目已删除：不记失败
       if (stageNow !== stage && content) {
         setTraceOutcome({ outcome: 'blocked', ruleCode: 'insight.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
+        // 丢弃的成功调用也进 6/小时账本（#330 审查 round 3）：以墓碑 hash 持久化——created_at 计数，
+        // 但永不匹配当前 hash、不会 served；失败路径保持原样（失败行按本次 basis hash 记账）。
+        recordInsight(itemId, `${basis.hash}:stage`, content, null);
         prioritizeInsight(itemId);
         return;
       }
