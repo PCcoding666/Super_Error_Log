@@ -70,8 +70,31 @@
 .active-filter-chip:active .active-filter-pill { opacity: 0.72; }
 .active-filter-chip:focus-visible { outline: 2px solid var(--ion-color-primary); outline-offset: 2px; border-radius: 999px; }
 @media (prefers-color-scheme: dark) { .active-filter-pill { background: rgba(10, 132, 255, 0.22); color: #7ac0ff; } }
-.home-search { --background: #e3e3e8; padding: 8px 12px 0; }
-@media (prefers-color-scheme: dark) { .home-search { --background: #1c1c1e; } }
+/* #300: 搜索条替换吸顶 .home-top 内的胶囊，等高 44px、沿用安全区，框和取消都落在可见视口。
+   显式允许触控（home-top 整体 pointer-events:none）。预挂载时 display:none —— 隐藏且不可聚焦，
+   点击手势里先同步去掉该类再聚焦原生输入。胶囊让位时同样 display:none，工具区高度不变、列表不增删占位。 */
+/* 滚动中的题干不能干扰“取消”，也不能穿透间隙点到下方题目。负外边距保持列表原位。 */
+.home-top.is-searching {
+  pointer-events: auto;
+  background: var(--ion-background-color);
+  padding-bottom: 8px;
+  margin-bottom: -8px;
+}
+.home-top .home-search .searchbar-cancel-button { min-width: 44px; min-height: 44px; }
+.home-top .home-search {
+  pointer-events: auto;
+  touch-action: manipulation;
+  width: 100%;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  --background: #e3e3e8;
+  --border-radius: 999px;
+}
+.home-top .home-search .searchbar-input-container { min-height: 44px; }
+.home-top .home-search.search-premount { display: none; }
+.home-top .capsule-hidden { display: none; }
+@media (prefers-color-scheme: dark) { .home-top .home-search { --background: #1c1c1e; } }
 ion-list.intake-hint.list-inset { margin-top: 12px; border-radius: 16px; overflow: hidden; }
 .group-label { margin: 24px calc(32px + var(--ion-safe-area-left, 0px)) 6px; font-size: 14px; font-weight: 600; color: var(--sel-muted); padding: 0; min-height: 0; }
 /* 设置页的分组标题和下面卡片里的文字左对齐：inset 列表外边距 16px + 行内边距 16px；
