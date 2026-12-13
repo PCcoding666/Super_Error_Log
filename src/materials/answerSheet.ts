@@ -1,4 +1,5 @@
 import type { CaptureHints, CapturePageKind, Fragment, QuestionBundle } from './contracts.js';
+import { effectiveQuestionStem } from './queries.js';
 import type { MaterialStore } from './store.js';
 
 /** A page the student tagged, or a page whose extracted roles make the kind obvious. */
@@ -71,6 +72,19 @@ export function pageKindOf(store: MaterialStore, assetId: string): CapturePageKi
     const hints = JSON.parse(row.hints_json) as CaptureHints;
     return hints.pageKind ?? null;
   } catch { return null; }
+}
+
+/** Explicit page kind tag when present; otherwise inferred from extracted fragment roles. */
+export function effectivePageKindOf(store: MaterialStore, assetId: string): CapturePageKind | null {
+  const explicit = pageKindOf(store, assetId);
+  if (explicit) return explicit;
+  const fragments = store.db.prepare(`SELECT content_json FROM material_fragment f WHERE f.owner_id=? AND f.asset_id=?
+    AND NOT EXISTS (SELECT 1 FROM material_fragment n WHERE n.owner_id=f.owner_id AND n.id=f.id AND n.revision>f.revision)`).all(store.studentId, assetId) as { content_json: string }[];
+  if (!fragments.length) return null;
+  const roles = fragments.map(item => (JSON.parse(item.content_json) as Fragment).role);
+  if (pageLooksLikeSheet(roles)) return 'answer_sheet';
+  if (pageLooksLikePaper(roles)) return 'paper';
+  return null;
 }
 
 function capturePages(store: MaterialStore, captureId: string): PairingPage[] {
@@ -155,8 +169,49 @@ export function contextQuestions(question: QuestionBundle, siblings: readonly Qu
 export function decisiveMarks(store: MaterialStore, question: QuestionBundle): Fragment[] {
   const marks = question.teacherMarks;
   if (!questionInPairedSet(store, question)) return marks;
-  const sheet = marks.filter(mark => pageKindOf(store, mark.assetId) === 'answer_sheet');
+  const sheet = marks.filter(mark => effectivePageKindOf(store, mark.assetId) === 'answer_sheet');
   return sheet.length ? sheet : marks;
+}
+
+/**
+ * Stem fragments with parent context stems prepended for paired sets (paper + answer sheet).
+ * Keeps fragment order and deduplicates by fragmentId.
+ */
+export function assembledEffectiveStem(store: MaterialStore, question: QuestionBundle, allQuestions?: readonly QuestionBundle[]): Fragment[] {
+  const own = effectiveQuestionStem(store, question.id);
+  if (!questionInPairedSet(store, question)) return own;
+  const parents = contextQuestions(question, allQuestions ?? store.listQuestions());
+  if (!parents.length) return own;
+  const seen = new Set<string>();
+  const combined: Fragment[] = [];
+  for (const fragment of [...parents.flatMap(parent => effectiveQuestionStem(store, parent.id)), ...own]) {
+    if (seen.has(fragment.fragmentId)) continue;
+    seen.add(fragment.fragmentId);
+    combined.push(fragment);
+  }
+  return combined;
+}
+
+/**
+ * Attempt used for intake auto-grading. In a paired set where the paper has scratch work
+ * and the answer sheet has the formal work, the unique answer-sheet attempt wins.
+ */
+export function decisiveIntakeAttempt(
+  store: MaterialStore | undefined,
+  question: QuestionBundle,
+  readableWork: (fragment: Fragment) => boolean,
+): QuestionBundle['attempts'][number] | null {
+  const attempts = question.attempts.filter(attempt =>
+    attempt.fragments.some(fragment => fragment.role === 'student_work' && readableWork(fragment)),
+  );
+  if (attempts.length === 1) return attempts[0]!;
+  if (attempts.length > 1 && store && questionInPairedSet(store, question)) {
+    const sheetAttempts = attempts.filter(attempt =>
+      attempt.fragments.some(fragment => fragment.role === 'student_work' && effectivePageKindOf(store, fragment.assetId) === 'answer_sheet'),
+    );
+    if (sheetAttempts.length === 1) return sheetAttempts[0]!;
+  }
+  return null;
 }
 
 export function assembledQuestionTexts(store: MaterialStore, question: QuestionBundle): string[] {

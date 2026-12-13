@@ -1,7 +1,7 @@
-import { contextQuestions, isContextQuestion, pageKindOf, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
-import type { CaptureHints, QuestionBundle } from '../materials/contracts.js';
+import { assembledEffectiveStem, contextQuestions, effectivePageKindOf, isContextQuestion, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
+import type { CaptureHints, Fragment, QuestionBundle } from '../materials/contracts.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
-import { intakeVerdict } from '../materials/grading.js';
+import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
 import { inclusionIntents } from '../materials/learning.js';
 import type { MaterialStore } from '../materials/store.js';
 import { stemFirstSentence } from './views/materials.js';
@@ -32,7 +32,7 @@ function faces(store: MaterialStore): Map<string, AssetFace> {
         if (typeof page === 'number' && Number.isSafeInteger(page) && page > 0) printed = page;
       } catch { printed = null; }
     }
-    map.set(row.id, { id: row.id, captureId: row.capture_id, sourceHash: row.content_hash, pageKind: hints.pageKind ?? pageKindOf(store, row.id), pageIndex: hints.pageIndex ?? null, printedPage: printed });
+    map.set(row.id, { id: row.id, captureId: row.capture_id, sourceHash: row.content_hash, pageKind: hints.pageKind ?? effectivePageKindOf(store, row.id), pageIndex: hints.pageIndex ?? null, printedPage: printed });
   }
   return map;
 }
@@ -54,8 +54,12 @@ function photoOf(question: QuestionBundle): string | null {
     ?? null;
 }
 
-function cropOf(question: QuestionBundle): string | null {
-  const fragment = question.stem.find(item => item.role === 'question') ?? question.stem[0] ?? question.teacherMarks[0] ?? question.attempts.flatMap(attempt => attempt.fragments)[0];
+function cropOf(question: QuestionBundle, fallbackStem: readonly Fragment[] = []): string | null {
+  const fragment = question.stem.find(item => item.role === 'question')
+    ?? fallbackStem.find(item => item.role === 'question')
+    ?? question.stem[0]
+    ?? question.teacherMarks[0]
+    ?? question.attempts.flatMap(attempt => attempt.fragments)[0];
   return fragment ? fragmentCropUrl(fragment, 'list') : null;
 }
 
@@ -73,10 +77,17 @@ function statusLine(used: AssetFace[]): string {
  * One card per printed question number for a paper + answer-sheet set.
  * Same-page worksheets are not grouped; their photo cards stay as they are.
  */
-export function buildIntakeGroups(store: MaterialStore, questions: readonly QuestionBundle[], filed: IntakeQuestion[], filedByQuestion: Map<string, string>): IntakeGroup[] {
+export function buildIntakeGroups(
+  store: MaterialStore,
+  questions: readonly QuestionBundle[],
+  filed: IntakeQuestion[],
+  filedByQuestion: Map<string, string>,
+  pendingIntake?: { grading: ReadonlySet<string>; answering: ReadonlySet<string> },
+): IntakeGroup[] {
   const known = faces(store);
   const intents = inclusionIntents(store);
   const paired = questions.filter(question => questionInPairedSet(store, question));
+  const pending = pendingIntake ?? pendingIntakeQuestionIds(store, new Set(paired.map(question => question.id)));
   const byKey = new Map<string, QuestionBundle[]>();
   for (const question of paired) {
     const key = `${question.documentId ?? ''}\0${question.number ?? ''}`;
@@ -114,30 +125,36 @@ export function buildIntakeGroups(store: MaterialStore, questions: readonly Ques
       const photoId = photoOf(question);
       if (!photoId) continue;
       const subpart = questionSubpart(question);
-      const unmatched = !question.stem.some(fragment => fragment.role === 'question' && fragment.text.trim());
-      const excerpt = unmatched
+      const assembled = assembledEffectiveStem(store, question, paired);
+      const ownStem = question.stem.some(fragment => fragment.role === 'question' && fragment.text.trim());
+      const hasStem = ownStem || assembled.some(fragment => fragment.role === 'question' && fragment.text.trim());
+      const excerpt = !hasStem
         ? '题干不在上传的页面里'
-        : stemFirstSentence(question, 60);
+        : ownStem ? stemFirstSentence(question, 60) : stemFirstSentence({ ...question, stem: assembled }, 60);
       candidates.push({
         id: `${question.id}:${question.revision}`,
         label: subpart ? subpart : (questionLabel(number)),
         excerpt,
-        crop: cropOf(question),
-        ...candidateDiagram(question.stem),
+        crop: cropOf(question, assembled),
+        ...candidateDiagram(question.stem.length ? question.stem : assembled),
         photoId,
         verdict: row.verdict.verdict,
         preselected: row.verdict.preselected,
+        ...(row.verdict.unanswered ? { unanswered: true } : {}),
         sourceKey: questionSourceKey(question),
       });
     }
     if (!candidates.length && !questionsInGroup.length) continue;
     const photoIds = [...new Set(used.map(face => face.id))];
+    const groupGrading = rows.some(question => !question.itemId && intents.get(question.id) !== false
+      && (pending.grading.has(question.id) || pending.answering.has(question.id)));
     groups.push({
       id: key,
       title: questionLabel(number),
       status: statusLine(used),
       thumbs: used.map(face => ({ src: assetImageUrl(face.id, face.sourceHash, 'thumb'), pageKind: face.pageKind === 'answer_sheet' ? 'answer_sheet' : 'paper' })),
       photoIds,
+      ...(groupGrading ? { grading: true } : {}),
       questions: questionsInGroup,
       candidates,
     });

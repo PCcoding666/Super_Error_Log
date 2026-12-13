@@ -108,7 +108,7 @@ function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
     <section className="sheet-card">
       {props.detail.work.length ? <div data-testid="candidate-work"><h3>你写的</h3>{props.detail.work.map((line, index) => <p key={`${line.label ?? ''}-${index}`}>{line.label ? `${line.label}：` : ''}{line.text}</p>)}</div> : null}
       {props.detail.marks.length ? <div data-testid="candidate-mark"><h3>批改痕迹</h3>{props.detail.marks.map((line, index) => <p key={index}>{line.text}</p>)}</div> : null}
-      {!props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">还没有作答或批改记录。</p> : null}
+      {!props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">{props.detail.unanswered ? '未作答。' : '还没有作答或批改记录。'}</p> : null}
     </section>
     <section className="sheet-card">
       <h3>已有的答案和判断</h3>

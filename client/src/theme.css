@@ -308,7 +308,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-group-divider { height: 1px; margin: 4px 0; background: var(--sel-line); }
 .intake-tag { display: inline-block; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
 .intake-tag-wrong { color: #bf2329; background: rgba(215, 40, 47, .08); }
-.intake-tag-right, .intake-tag-filed { background: rgba(120, 120, 128, .08); color: var(--sel-muted); }
+.intake-tag-right, .intake-tag-filed, .intake-tag-unanswered { background: rgba(120, 120, 128, .08); color: var(--sel-muted); }
 @media (prefers-color-scheme: dark) { .intake-tag-wrong { color: #ff8585; background: rgba(255, 107, 107, .12); } }
 .intake-selected { margin: 0; text-align: center; font-size: 14px; line-height: 1.4; color: var(--sel-muted); }
 /* #128: the count is in the main button; a redundant 已选 line stays in the DOM (role=status,

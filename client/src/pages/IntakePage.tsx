@@ -649,6 +649,7 @@ export function IntakePage(): ReactNode {
           <span className="intake-number" data-testid="intake-number">{candidate.label}</span>
           {row.focus ? <span className="intake-tag intake-tag-wrong" data-testid="intake-tag-wrong">错题</span> : null}
           {row.verdict === 'right' ? <span className="intake-tag intake-tag-right" data-testid="intake-tag-right">判为对</span> : null}
+          {!row.focus && row.verdict !== 'right' && candidate.unanswered ? <span className="intake-tag intake-tag-unanswered" data-testid="intake-tag-unanswered">未作答</span> : null}
           <button type="button" className="intake-detail-button" data-testid="candidate-detail" aria-label={`查看${candidate.label}的详情`} disabled={finishing || !photoId} onClick={() => openDetail(photoId, candidate, addableRow, photo?.full ?? null)}>查看详情</button>
         </div>
         {excerpt ? <p className="intake-candidate-excerpt" data-testid="intake-excerpt">{excerpt}</p> : null}
@@ -703,7 +704,7 @@ export function IntakePage(): ReactNode {
             aria-label={pickState === 'all' ? `取消全选第 ${shownNumber} 张` : `全选第 ${shownNumber} 张`}
             onClick={() => togglePage(photo)}
           >{pickState === 'all' ? '取消全选' : '全选本页'}</button> : null}
-          {['finding', 'located', 'enriching'].includes(photo.state) ? <IonSpinner slot="end" name="lines-small" /> : null}
+          {['finding', 'located', 'enriching'].includes(photo.state) || photo.grading === true ? <IonSpinner slot="end" name="lines-small" /> : null}
         </IonItem>
         {photo.questions.map(question => <IonItemSliding key={question.id}>
           <IonItem button detail={false} className="intake-row" data-testid="intake-question" onClick={() => navigate(`/q/${question.id}`)}>
@@ -781,7 +782,7 @@ export function IntakePage(): ReactNode {
       <IonList inset lines="full">
         <IonItem lines="full" className="intake-head" detail={false}>
           <div slot="start" className="intake-thumbs">{group.thumbs.map(thumb => <img key={thumb.src} src={thumb.src} alt="" />)}</div>
-          <IonLabel><h2>{group.title}</h2><p data-testid="intake-group-status">{group.status}</p></IonLabel>
+          <IonLabel><h2>{group.title}</h2><p data-testid="intake-group-status">{group.grading ? `${group.status} · AI 正在批改` : group.status}</p></IonLabel>
           {displayed.length ? <button
             slot="end"
             type="button"
@@ -792,6 +793,7 @@ export function IntakePage(): ReactNode {
             aria-label={pickState === 'all' ? `取消全选${group.title}` : `全选${group.title}`}
             onClick={toggleGroup}
           >{pickState === 'all' ? '取消全选' : '全选本题'}</button> : null}
+          {group.grading === true ? <IonSpinner slot="end" name="lines-small" /> : null}
         </IonItem>
         {failedPhotos.map(photo => <IonItem key={photo.id} lines="none" className="intake-failure" data-testid="intake-group-failure">
           <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure?.detail}</p><TraceBadge trace={photo.trace} /></IonLabel>

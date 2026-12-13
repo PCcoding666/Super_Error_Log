@@ -16,6 +16,7 @@ import { MaterialStore } from '../../src/materials/store.js';
 import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
+import { generateAnswer } from '../../src/materials/answers.js';
 import { intakeVerdict, requestGrades, requestIntakeGrades, gradeQuestion } from '../../src/materials/grading.js';
 import { createMaterialActionProvider, validateMaterialGrade } from '../../src/materials/provider.js';
 import { flushIntakeSelections, readIntakeProgress } from '../../src/materials/intakeProgress.js';
@@ -107,8 +108,8 @@ async function settled(jobs: MaterialJobs, id: string) {
   throw new Error('not settled');
 }
 
-type Candidate = { id: string; label: string; excerpt: string; verdict: string; preselected?: boolean; submitted?: boolean };
-type Intake = { busy: boolean; photos: { id: string; state: string; candidates: Candidate[]; questions: { id: string; excerpt: string }[] }[] };
+type Candidate = { id: string; label: string; excerpt: string; verdict: string; preselected?: boolean; unanswered?: boolean; submitted?: boolean };
+type Intake = { busy: boolean; photos: { id: string; state: string; statusText: string; grading?: boolean; candidates: Candidate[]; questions: { id: string; excerpt: string }[] }[] };
 
 it('keeps a provisional result only when the stem and work are readable', () => {
   const stem = piece('asset', 'hash', 'question', 'Synthetic stem', '1');
@@ -472,7 +473,7 @@ it('does not let an intake grade override a teacher mark or file a verified stem
   expect(store.getQuestion(ticked.id)!.itemId).toBeTruthy();
 });
 
-it('leaves confirm when grading is rate-limited and still finishes extract', async () => {
+it('defers intake grading at capacity 1 and leaves confirm when enqueue rejects with 429 or 503', async () => {
   const { db, store } = setup();
   const limited = await runtime(store, 1);
   const bytes = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#fff' } }).png().toBuffer();
@@ -485,24 +486,125 @@ it('leaves confirm when grading is rate-limited and still finishes extract', asy
     assetId: saved.assetId, revision, document: { title: null, subject: '数学', date: null, printedCode: null, page: 1 },
     fragments: [question, work], warnings: [], runs: [],
   };
-  limited.jobs.register('grade', () => { throw new Error('grade must not start'); });
+  limited.jobs.register('grade', (id, signal) => gradeQuestion(store, gradingProvider(), id, signal));
   limited.jobs.register('extract', (id, signal) => extractMaterial(store, { extract: async () => extraction }, id, signal, undefined, limited.jobs));
   await limited.jobs.resume();
   await expect.poll(() => JSON.stringify(db.prepare('SELECT state, error FROM material_job WHERE id=?').get(saved.job.id)), { timeout: 5_000 }).toBe(JSON.stringify({ state: 'succeeded', error: null }));
-  expect(db.prepare("SELECT count(*) n FROM material_job WHERE kind='grade'").get()).toEqual({ n: 0 });
-  expect(db.prepare('SELECT count(*) n FROM material_grade').get()).toEqual({ n: 0 });
-  expect(store.listQuestions()).toHaveLength(1);
-  expect(store.listQuestions()[0]!.itemId).toBeNull();
-  expect(intakeVerdict(store.listQuestions()[0])).toEqual({ verdict: 'confirm', preselected: false });
+  // Deferred grade drains once extract frees the single slot.
+  await expect.poll(() => db.prepare("SELECT count(*) n FROM material_job WHERE kind='grade' AND state='succeeded'").get(), { timeout: 5_000 }).toEqual({ n: 1 });
+  expect(intakeVerdict(store.listQuestions()[0], store)).toEqual({ verdict: 'wrong', preselected: true });
 
+  const rateLimited = { enqueue() { throw new MobileRequestError(429, 'capacity_full', '处理队列已满，请稍后重试。'); } } as unknown as MaterialJobs;
   const paused = { enqueue() { throw new MobileRequestError(503, 'service_paused', '处理服务已暂停，请稍后重试。'); } } as unknown as MaterialJobs;
-  const again = piece(saved.assetId, source.sourceHash, 'question', 'STEM-PAUSED', '2', { revision });
-  const againWork = piece(saved.assetId, source.sourceHash, 'student_work', 'WRONG', '2', { revision });
+  const second = piece(saved.assetId, source.sourceHash, 'question', 'STEM-429', '2', { revision });
+  const secondWork = piece(saved.assetId, source.sourceHash, 'student_work', 'WRONG', '2', { revision });
   db.prepare("UPDATE material_job SET state='running' WHERE owner_id=? AND id=?").run(store.studentId, saved.job.id);
-  await extractMaterial(store, { extract: async () => ({ ...extraction, fragments: [...extraction.fragments, again, againWork] }) }, saved.job.id, new AbortController().signal, undefined, paused);
+  await extractMaterial(store, { extract: async () => ({ ...extraction, fragments: [...extraction.fragments, second, secondWork] }) }, saved.job.id, new AbortController().signal, undefined, rateLimited);
+  expect(intakeVerdict(store.listQuestions().find(item => item.number === '2'), store)).toEqual({ verdict: 'confirm', preselected: false });
+
+  const third = piece(saved.assetId, source.sourceHash, 'question', 'STEM-PAUSED', '3', { revision });
+  const thirdWork = piece(saved.assetId, source.sourceHash, 'student_work', 'WRONG', '3', { revision });
+  db.prepare("UPDATE material_job SET state='running' WHERE owner_id=? AND id=?").run(store.studentId, saved.job.id);
+  await extractMaterial(store, { extract: async () => ({ ...extraction, fragments: [...extraction.fragments, second, secondWork, third, thirdWork] }) }, saved.job.id, new AbortController().signal, undefined, paused);
   expect(store.listQuestions().some(item => item.stem.some(fragment => fragment.text === 'STEM-PAUSED'))).toBe(true);
-  expect(db.prepare("SELECT count(*) n FROM material_job WHERE kind='grade'").get()).toEqual({ n: 0 });
-  expect(intakeVerdict(store.listQuestions().find(item => item.number === '2'))).toEqual({ verdict: 'confirm', preselected: false });
+  expect(intakeVerdict(store.listQuestions().find(item => item.number === '3'), store)).toEqual({ verdict: 'confirm', preselected: false });
+});
+
+it('drains all unmarked grades beyond jobCapacity and generates reference answers for unanswered questions without grading them', async () => {
+  const { db, store } = setup();
+  const rt = await runtime(store, 2);
+  let releaseJobs!: () => void;
+  const gate = new Promise<void>(resolve => { releaseJobs = resolve; });
+  const provider = gradingProvider();
+  rt.jobs.register('grade', (id, signal) => gradeQuestion(store, {
+    answer: provider.answer,
+    grade: async input => { await gate; return provider.grade(input); },
+  }, id, signal));
+  rt.jobs.register('answer', (id, signal) => generateAnswer(store, {
+    answer: async input => { await gate; return provider.answer(input); },
+  }, id, signal));
+  const base = await studentApi(store, rt);
+  const intake = async (): Promise<Intake> => {
+    const response = await fetch(`${base}/s/api/intake`, { headers: { accept: 'application/json' } });
+    expect(response.status).toBe(200);
+    return response.json() as Promise<Intake>;
+  };
+  const bytes = await sharp({ create: { width: 80, height: 80, channels: 3, background: '#fff' } }).png().toBuffer();
+  const saved = await rt.uploads.save({ captureId: store.createCapture(randomUUID()).id, uploadId: randomUUID(), filename: 'unmarked-6.png', bytes, hints: {} });
+  const source = rt.uploads.source(saved.assetId);
+  const revision = (db.prepare('SELECT revision FROM material_asset WHERE id=?').get(saved.assetId) as { revision: number }).revision;
+  const fragments: Fragment[] = [
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-1-WRONG', '1', { revision }),
+    piece(saved.assetId, source.sourceHash, 'student_work', 'WRONG 1', '1', { revision }),
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-2-RIGHT', '2', { revision }),
+    piece(saved.assetId, source.sourceHash, 'student_work', 'RIGHT 2', '2', { revision }),
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-3-PARTIAL', '3', { revision }),
+    piece(saved.assetId, source.sourceHash, 'student_work', 'PARTIAL 3', '3', { revision }),
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-4-WRONG', '4', { revision }),
+    piece(saved.assetId, source.sourceHash, 'student_work', 'WRONG 4', '4', { revision }),
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-5-BLANK', '5', { revision }),
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-6-BLANK', '6', { revision }),
+  ];
+  const extraction: Extraction = {
+    assetId: saved.assetId, revision, document: { title: 'Unmarked 6', subject: '数学', date: null, printedCode: null, page: 1 },
+    fragments, warnings: [], runs: [],
+  };
+  const extractions = new Map<string, Extraction>([[saved.assetId, extraction]]);
+  rt.jobs.register('extract', (id, signal) => extractMaterial(store, {
+    extract: async input => {
+      const configured = extractions.get(input.assetId);
+      if (configured) return configured;
+      const src = rt.uploads.source(input.assetId);
+      return {
+        assetId: input.assetId, revision: input.revision, document: { title: 'Blank only', subject: '数学', date: null, printedCode: null, page: 1 },
+        fragments: [piece(input.assetId, src.sourceHash, 'question', 'STEM-ONLY-BLANK', '1', { revision: input.revision })],
+        warnings: [], runs: [],
+      };
+    },
+  }, id, signal, undefined, rt.jobs));
+  await rt.jobs.resume();
+  await expect.poll(() => JSON.stringify(db.prepare('SELECT state, error FROM material_job WHERE id=?').get(saved.job.id)), { timeout: 5_000 }).toBe(JSON.stringify({ state: 'succeeded', error: null }));
+  // All 4 answered questions have grade jobs and both blanks have answer jobs, despite capacity = 2.
+  expect(db.prepare("SELECT count(*) n FROM material_job WHERE kind='grade'").get()).toEqual({ n: 4 });
+  expect(db.prepare("SELECT count(*) n FROM material_job WHERE kind='answer'").get()).toEqual({ n: 2 });
+  const mid = await intake();
+  const midPhoto = mid.photos.find(photo => photo.id === saved.assetId)!;
+  expect(mid.busy).toBe(true);
+  expect(midPhoto.grading).toBe(true);
+  expect(midPhoto.statusText).toBe('未见批改痕迹 · AI 正在批改');
+
+  releaseJobs();
+  await expect.poll(() => db.prepare("SELECT count(*) n FROM material_job WHERE kind IN ('grade','answer') AND state='succeeded'").get(), { timeout: 5_000 }).toEqual({ n: 6 });
+
+  const after = await intake();
+  expect(after.busy).toBe(false);
+  const photo = after.photos.find(item => item.id === saved.assetId)!;
+  expect(photo.grading).toBeUndefined();
+  expect(photo.statusText).toBe('勾选后点「加入」才会进错题本');
+  const byExcerpt = new Map(photo.candidates.map(candidate => [candidate.excerpt, candidate]));
+  expect(byExcerpt.get('STEM-1-WRONG')).toMatchObject({ verdict: 'wrong', preselected: true });
+  expect(byExcerpt.get('STEM-2-RIGHT')).toMatchObject({ verdict: 'right', preselected: false });
+  expect(byExcerpt.get('STEM-3-PARTIAL')).toMatchObject({ verdict: 'partial', preselected: true });
+  expect(byExcerpt.get('STEM-4-WRONG')).toMatchObject({ verdict: 'wrong', preselected: true });
+  expect(byExcerpt.get('STEM-5-BLANK')).toMatchObject({ verdict: 'confirm', preselected: false, unanswered: true });
+  expect(byExcerpt.get('STEM-6-BLANK')).toMatchObject({ verdict: 'confirm', preselected: false, unanswered: true });
+  expect(byExcerpt.get('STEM-1-WRONG')?.unanswered).toBeUndefined();
+
+  // Unanswered candidate detail includes the auto-generated AI reference answer and no grade.
+  const blank = byExcerpt.get('STEM-5-BLANK')!;
+  const detailResponse = await fetch(`${base}/s/api/intake/candidates/${blank.id.split(':')[0]}?revision=${blank.id.split(':')[1]}`, { headers: { accept: 'application/json' } });
+  expect(detailResponse.status).toBe(200);
+  const detail = await detailResponse.json() as { unanswered?: boolean; answers: { source: string; text: string }[]; grades: unknown[] };
+  expect(detail.unanswered).toBe(true);
+  expect(detail.grades).toEqual([]);
+  expect(detail.answers).toEqual([expect.objectContaining({ source: 'ai', text: 'Synthetic reference: 2' })]);
+
+  // A page containing only unanswered questions reports answer generation cleanly.
+  const blankOnly = await rt.uploads.save({ captureId: store.createCapture(randomUUID()).id, uploadId: randomUUID(), filename: 'blank-only.png', bytes, hints: { captureMode: 'single' } });
+  await expect.poll(() => db.prepare("SELECT count(*) n FROM material_job WHERE kind='answer' AND state='succeeded'").get(), { timeout: 5_000 }).toEqual({ n: 3 });
+  const blankView = (await intake()).photos.find(item => item.id === blankOnly.assetId)!;
+  expect(blankView.statusText).toBe('未作答 · 已备好参考答案，需要时可勾选加入');
+  expect(blankView.candidates[0]).toMatchObject({ verdict: 'confirm', preselected: false, unanswered: true });
 });
 
 it('keeps workspace grading strict; a workspace grade suggests wrong but only an explicit pick files', async () => {

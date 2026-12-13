@@ -1,4 +1,4 @@
-import { assembledQuestionTexts, decisiveMarks, pageKindOf, questionInPairedSet } from './answerSheet.js';
+import { assembledEffectiveStem, assembledQuestionTexts, decisiveMarks, pageKindOf, questionInPairedSet } from './answerSheet.js';
 import { expectedIntakeStem, readIntakeProgress } from './intakeProgressState.js';
 import { SUBJECTS, type Subject } from '../domain/types.js';
 import { newId, now } from '../db/connection.js';
@@ -45,8 +45,8 @@ export function materialPracticeEligible(store:MaterialStore, questionId:string)
 }
 /** What intake should do with this question. A blank with no stem in the upload stays confirm. */
 export function questionIntakeVerdict(store: MaterialStore, q: import('./contracts.js').QuestionBundle): { verdict: 'wrong' | 'partial' | 'right' | 'confirm'; preselected: boolean } {
-  const stem = q.stem.filter(f => f.role === 'question' && f.text.trim());
-  if (!stem.length || q.missing.includes('stem')) return { verdict: 'confirm', preselected: false };
+  const stem = assembledEffectiveStem(store, q).filter(f => f.role === 'question' && f.text.trim());
+  if (!stem.length) return { verdict: 'confirm', preselected: false };
   const full = fullMarksOf(stem.map(f => f.text).join('\n'));
   const outcomes = decisiveMarks(store, q)
     .filter(f => f.check === 'passed' && !f.uncertainties.length)
@@ -210,7 +210,8 @@ function fastChapterOf(subject:string|null,raw:string):string|null {
 export function syncMaterialLearning(store:MaterialStore):void {
  store.transaction(()=>{
   const dismissed=dismissedPreviewFragments(store);
-  for(const q of store.listQuestions()) {
+  const all=store.listQuestions();
+  for(const q of all) {
    // Every migrated item retains its original learning authority, including pre-mobile records.
    if(q.itemId&&(store.db.prepare('SELECT 1 FROM mobile_item_link WHERE item_id=?').get(q.itemId)||store.db.prepare("SELECT 1 FROM material_legacy_map WHERE owner_id=? AND source_kind='error_item' AND source_key=?").get(store.studentId,q.itemId))) continue;
    const intent=inclusionIntent(store,q.id);
@@ -222,14 +223,15 @@ export function syncMaterialLearning(store:MaterialStore):void {
    // #216: no automatic filing. Without an explicit intent only an already-filed item (pre-#216
    // automatic filing or a migrated record) keeps its learning projection; new material waits for a pick.
    const included=intent??!!q.itemId;
-   if(q.missing.includes('stem')) {
+   const effectiveStem = assembledEffectiveStem(store, q, all).filter(f => f.role === 'question');
+   if(!effectiveStem.length) {
     // Retain the learning identity/history, but remove classification whose only
     // supporting stem was moved or undone. Legacy authority was excluded above.
     if(q.itemId) store.db.prepare('UPDATE error_item SET subject=? WHERE id=?').run(q.subject,q.itemId);
     continue;
    }
    if(!included&&!q.itemId) continue;
-   const stem=q.stem.filter(f=>f.role==='question');let itemId=q.itemId;
+   const stem=effectiveStem;let itemId=q.itemId;
    // Fast intake carries knowledge points on the stem fragment (#209). They only fill empty tags, on INSERT and on
    // every later sync alike, so a second sync does not wipe what the first one wrote.
    const carrier=stem.find(f=>f.chapter!=null||(f.knowledgePoints&&f.knowledgePoints.length));
@@ -275,8 +277,10 @@ export function setQuestionIncluded(store:MaterialStore,questionId:string,includ
 export function notYetIncluded(store:MaterialStore,questions=store.listQuestions(),intents=inclusionIntents(store)):{assetId:string;questions:import('./contracts.js').QuestionBundle[]}[] {
  const groups=new Map<string,import('./contracts.js').QuestionBundle[]>();
  for(const q of sortQuestions(store,questions)){
-  if(q.itemId||q.missing.includes('stem')||unsupportedSubject(q.subject)||intents.has(q.id))continue;
-  const assetId=q.stem.find(f=>f.role==='question')!.assetId;
+  if(q.itemId||unsupportedSubject(q.subject)||intents.has(q.id))continue;
+  const stem=assembledEffectiveStem(store,q,questions).filter(f=>f.role==='question');
+  if(!stem.length)continue;
+  const assetId=stem[0]!.assetId;
   groups.set(assetId,[...(groups.get(assetId)??[]),q]);
  }
  return [...groups].map(([assetId,questions])=>({assetId,questions}));
