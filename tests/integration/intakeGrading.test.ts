@@ -544,6 +544,7 @@ it('drains all unmarked grades beyond jobCapacity and generates reference answer
     piece(saved.assetId, source.sourceHash, 'student_work', 'WRONG 4', '4', { revision }),
     piece(saved.assetId, source.sourceHash, 'question', 'STEM-5-BLANK', '5', { revision }),
     piece(saved.assetId, source.sourceHash, 'question', 'STEM-6-BLANK', '6', { revision }),
+    piece(saved.assetId, source.sourceHash, 'question', 'STEM-7-LOW-BLANK', '7', { revision, check: 'low', uncertainties: ['text_mismatch'] }),
   ];
   const extraction: Extraction = {
     assetId: saved.assetId, revision, document: { title: 'Unmarked 6', subject: '数学', date: null, printedCode: null, page: 1 },
@@ -588,6 +589,9 @@ it('drains all unmarked grades beyond jobCapacity and generates reference answer
   expect(byExcerpt.get('STEM-4-WRONG')).toMatchObject({ verdict: 'wrong', preselected: true });
   expect(byExcerpt.get('STEM-5-BLANK')).toMatchObject({ verdict: 'confirm', preselected: false, unanswered: true });
   expect(byExcerpt.get('STEM-6-BLANK')).toMatchObject({ verdict: 'confirm', preselected: false, unanswered: true });
+  // Low-check unanswered stem stays labeled unanswered, but strict answerEligibility blocks generating a reference answer.
+  expect(byExcerpt.get('STEM-7-LOW-BLANK')).toMatchObject({ verdict: 'confirm', preselected: false, unanswered: true });
+  expect(store.listQuestions().find(item => item.number === '7')?.answers).toEqual([]);
   expect(byExcerpt.get('STEM-1-WRONG')?.unanswered).toBeUndefined();
 
   // Unanswered candidate detail includes the auto-generated AI reference answer and no grade.

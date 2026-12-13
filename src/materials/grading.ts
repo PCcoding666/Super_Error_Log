@@ -269,9 +269,8 @@ function enqueueIntakeGrade(store: MaterialStore, jobs: MaterialJobs, question: 
 function enqueueIntakeAnswer(store: MaterialStore, jobs: MaterialJobs, question: QuestionBundle, allQuestions: readonly QuestionBundle[]): void {
   if (question.itemId || unsupportedSubject(question.subject) || inclusionIntent(store, question.id) === false) return;
   if (!isIntakeUnanswered(question, store, allQuestions)) return;
-  if (!hasReadableIntakeStem(question, store, allQuestions)) return;
+  if (answerEligibility(store, question.id) !== null) return;
   const stem = assembledEffectiveStem(store, question, allQuestions);
-  if (stem.length > 32 || stem.filter(fragment => fragment.role === 'diagram').length > 8 || stem.reduce((total, fragment) => total + fragment.text.length, 0) > 40000) return;
   const basis = answerBasis(store, question.id);
   if (intakeAnswerAlreadyCovered(store, question, basis.basisKey)) return;
   enqueueIntakeJob(jobs, 'answer', question.id, deterministicRequestId('sel-intake-answer', question.id, basis.basisKey), basis.basisKey, {
