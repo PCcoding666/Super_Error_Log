@@ -19,7 +19,7 @@ import { audit } from '../services/eventLog.js';
 import { ensureStudentProfile } from '../services/studentService.js';
 import { insightState } from './insightService.js';
 import { checkAnswerConsistency } from '../ai/answerConsistency.js';
-import { answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, optionLetters, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
+import { answersMatch, estimateSeconds, normalizeExplainerScript, optionLetters, validateExplainerScript, type ExplainerLine, type ExplainerScript } from '../explainer/script.js';
 import type { ItemExplainer } from '../web/apiTypes.js';
 import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceErrorOutcome, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
 import { isDebugStudent } from '../observability/debugMode.js';
@@ -38,7 +38,6 @@ const TTS_CONCURRENCY = 6;
 const MAX_SECONDS = 180;
 const UNSUPPORTED_MODE_MESSAGE = '当前 AI 模式不支持讲解视频。';
 const NEED_INSIGHT_MESSAGE = 'AI 解答好了才能生成讲解视频。';
-const UNCERTAIN_MESSAGE = 'AI 解答里有拿不准的地方，先不做讲解视频。';
 /** 尝试次数上限由配置控制（0 = 不限制，测试阶段默认关闭）；开启时自动重试同样受限。 */
 const ITEM_HOURLY_MESSAGE = '这道题这一小时试得太多了，过一会儿再试。';
 const STUDENT_DAILY_MESSAGE = '今天生成得太多了，明天再来。';
@@ -56,7 +55,7 @@ export interface ExplainerQueueOptions {
 }
 
 interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed' | 'superseded'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
-interface Basis { hash: string; answer: string; solution: string; uncertain: boolean; context: LearningContext }
+interface Basis { hash: string; answer: string; solution: string; context: LearningContext }
 
 let queue: { options: ExplainerQueueOptions; timer: NodeJS.Timeout | null } | null = null;
 let draining: Promise<void> | null = null;
@@ -134,10 +133,8 @@ function basisOf(itemId: string): Basis | null {
   const current = getLearningContext(itemId);
   if (!current?.context.questionText.trim()) return null;
   const { answer, solution } = insight.insight;
-  // 答案栏和解题过程的结论对不上（#232）：和「拿不准」一样先不做讲解视频，免得讲出「答案条写 A、口播说 B」。
-  const uncertain = hasInsightUncertainty(insight.insight.uncertain) || !checkAnswerConsistency(answer, solution).ok;
   const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, current.context.questionText])).digest('hex');
-  return { hash, answer, solution, uncertain, context: current.context };
+  return { hash, answer, solution, context: current.context };
 }
 
 function latestRow(itemId: string, hash: string): Row | null {
@@ -188,7 +185,6 @@ export function explainerState(itemId: string): ItemExplainer {
   if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
   const basis = basisOf(itemId);
   if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
-  if (basis.uncertain) return { state: 'unavailable', message: UNCERTAIN_MESSAGE };
   const row = latestRow(itemId, basis.hash);
   const remaining = remainingToday();
   if (row?.status === 'ready' && row.script_json) {
@@ -216,19 +212,6 @@ export function requestExplainer(itemId: string, options: { retry?: boolean } = 
   if (config.aiMode === 'openai') return { state: 'unavailable', message: UNSUPPORTED_MODE_MESSAGE };
   const basis = basisOf(itemId);
   if (!basis) return { state: 'unavailable', message: NEED_INSIGHT_MESSAGE };
-  if (basis.uncertain) {
-    recordAiTrace({
-      startedAt: new Date().toISOString(),
-      durationMs: 0,
-      kind: 'explainer',
-      outcome: 'blocked',
-      entityType: 'item',
-      entityId: itemId,
-      ruleCode: 'explainer.insight_uncertain',
-      ruleDetail: UNCERTAIN_MESSAGE,
-    });
-    return { state: 'unavailable', message: UNCERTAIN_MESSAGE };
-  }
   const current = explainerState(itemId);
   if (current.state === 'ready' || current.state === 'queued' || current.state === 'generating') return current;
   if (current.state === 'limit') {
@@ -321,7 +304,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
     try {
       const basis = basisOf(itemId);
       // 生成期间解答变了 / 题目没了：这条已过期，删掉，不算失败。
-      if (!basis || basis.hash !== row.basis_hash || basis.uncertain) {
+      if (!basis || basis.hash !== row.basis_hash) {
         skipCurrentTrace();
         db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
         return;
@@ -372,7 +355,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       const day = beijingDay();
       // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
       const current = basisOf(itemId);
-      if (!current || current.hash !== row.basis_hash || current.uncertain) {
+      if (!current || current.hash !== row.basis_hash) {
         skipCurrentTrace();
         db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
         return;
@@ -485,7 +468,7 @@ export function explainerQueueBusy(): boolean {
 /** 当前就绪讲解的某句配音；没有（未就绪 / 指纹变了 / 没这句）返回 null。 */
 export function explainerAudio(itemId: string, lineId: string): SynthesizedAudio | null {
   const basis = basisOf(itemId);
-  if (!basis || basis.uncertain) return null;
+  if (!basis) return null;
   const row = latestRow(itemId, basis.hash);
   if (!row || row.status !== 'ready') return null;
   const clip = getDb().prepare('SELECT mime, audio FROM item_explainer_audio WHERE explainer_id = ? AND line_id = ?').get(row.id, lineId) as { mime: string; audio: Uint8Array } | undefined;

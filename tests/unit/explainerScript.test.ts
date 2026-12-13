@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-  answersMatch, estimateSeconds, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerScript,
+  answersMatch, estimateSeconds, normalizeExplainerScript, validateExplainerScript, type ExplainerScript,
 } from '../../src/explainer/script.js';
 
 /** 一份必然通过校验的脚本（握手问题，答案 13）：读题 → 推出公式 → 列方程求解 → 答案。每个用例克隆后再改，互不污染。 */
@@ -377,23 +377,6 @@ describe('文字字段里的 LaTeX（2026-12-07 模拟器验收发现画面露�
     u.scenes[2] = { type: 'options', from: 's5', items: [{ label: 'A', text: '13', ok: true, reason: '\\dfrac{13 \\times 12}{2}=78', at: { line: 's5' } }] };
     expectInvalid(u, 'reason');
   });
-});
-
-describe('hasInsightUncertainty（拿不准字段）', () => {
-  it.each([
-    [null, false],
-    [undefined, false],
-    ['', false],
-    ['   ', false],
-    ['无', false],
-    ['  无\n', false],
-    ['无。', false],
-    ['暂无', false],
-    ['没有。', false],
-    ['无不确定项', false],
-    ['none', false],
-    ['图中有手写痕迹干扰，需确认题目问的是"不正确的是"', true],
-  ])('%j → %s', (value, expected) => { expect(hasInsightUncertainty(value as string | null | undefined)).toBe(expected); });
 });
 
 describe('normalizeExplainerScript：公式里的中文', () => {

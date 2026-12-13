@@ -574,18 +574,6 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
   return { ok: true, script: { version: 1, title: raw.title as string, answer: raw.answer as string, lines, scenes } };
 }
 
-const NO_UNCERTAINTY = new Set(['', '无', '没有', '暂无', '无不确定', '无不确定项', 'none', 'null']);
-
-/**
- * AI 解答的「拿不准」字段算不算有内容：去掉首尾空白及末尾常见标点后为空、或为明确表示没有不确定项的短语
- * （「无」「无。」「没有」「暂无」等），视为没有不确定项，照常生成讲解；其他非空内容一律不生成。
- */
-export function hasInsightUncertainty(uncertain: string | null | undefined): boolean {
-  if (typeof uncertain !== 'string') return false;
-  const value = uncertain.trim().replace(/[。.!！；;]+$/, '').trim().toLowerCase();
-  return !NO_UNCERTAINTY.has(value);
-}
-
 /** 上标数字：x² 和 LaTeX 的 x^2 要算同一个写法（NFKC 会把 ² 变成 2，先换成 ^2）。 */
 const SUPERSCRIPT: Record<string, string> = { '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4', '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9', '⁻': '-', '⁺': '+' };
 /** 常见 LaTeX 符号命令换成对应字符；不认识的命令原样留下（宁可判不一致，也不乱猜）。 */
