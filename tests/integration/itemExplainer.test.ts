@@ -460,4 +460,46 @@ describe('讲解视频：HTTP 接口', () => {
     // state 里的 audio 地址按句子顺序。
     expect(state.audio.map(a => a.lineId)).toEqual(state.script.lines.map(l => l.id));
   });
+
+  it('已有解答同时带核实备注和矛盾结论时，提醒保留，视频按答案栏生成（#328）', async () => {
+    const item = seed();
+    getDb().prepare("UPDATE evidence_record SET confidence_badge = 'low' WHERE item_id = ?").run(item);
+    const note = '题干可能有笔误，请核对原题。';
+    insightStub.insight = { ...INSIGHT, uncertain: note };
+    await readyInsight(item);
+    // 模拟历史解答。答案栏是 13，推导却以 42 结尾。
+    const stored = { ...insightStub.insight, solution: '1. 列式\n2. 求解\n\n答案：42', images: 0 };
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify(stored), item);
+
+    const url = `${base}/s/api/items/${item}`;
+    const insightRes = await fetch(`${url}/insight`);
+    const insight = await insightRes.json() as { state: string; answer: string; warnings: string[] };
+    expect(insight.state).toBe('ready');
+    expect(insight.answer).toBe('13');
+    expect(insight.warnings).toContain(note);
+
+    const before = await fetch(`${url}/explainer`);
+    expect((await before.json() as { state: string }).state).toBe('none');
+
+    const post = await fetch(`${url}/explainer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) });
+    expect(post.status).toBe(200);
+    expect((await post.json() as { state: string }).state).toBe('queued');
+    expect(countRows('item_explainer', item)).toBe(1);
+
+    await drainExplainerQueue();
+
+    const getRes = await fetch(`${url}/explainer`);
+    const state = await getRes.json() as { state: string; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; warnings: string[] };
+    expect(state.state).toBe('ready');
+    expect(state.script.answer).toBe('13');
+    expect(state.warnings).toContain('识别出的题目文字可能有错，讲解以照片为准。');
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(ttsCalls).toHaveLength(state.script.lines.length);
+
+    const first = state.script.lines[0]!;
+    const audioRes = await fetch(`${base}${state.audio[0]!.url}`);
+    expect(audioRes.status).toBe(200);
+    expect(audioRes.headers.get('content-type')).toContain('audio/wav');
+    expect(Buffer.from(await audioRes.arrayBuffer())).toEqual(Buffer.from(`audio-${first.say}`));
+  });
 });
