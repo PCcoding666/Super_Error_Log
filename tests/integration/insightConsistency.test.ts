@@ -1,10 +1,10 @@
 /**
  * #232：AI 解答的答案栏和解题过程的结论对不上。
  * - 生成解答：不一致就带着说明重解一次；还不一致，这次算失败（不展示）；
- * - 讲解视频：已有的矛盾解答（修复前生成的）不做视频；选择题讲解稿口播最后说的选项要和答案一致。
+ * - 讲解视频（#328）：库里已有的矛盾解答（修复前生成的）照常做视频，答案条透传答案栏；选择题讲解稿口播最后说的选项要和答案一致。
  * 合成学习记录 + 确定性模型桩，不调真实模型、不连网络、不读 .env 与 data/。
  */
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence, Insight } from '../../src/ai/evidence.js';
 import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
@@ -12,7 +12,7 @@ import { getDb, now } from '../../src/db/connection.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { drainInsightQueue, insightState, requestInsight, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
-import { drainExplainerQueue, explainerState, requestExplainer, resetExplainerQueueForTest, startExplainerQueue } from '../../src/v2/explainerService.js';
+import { drainExplainerQueue, explainerAudio, explainerState, requestExplainer, resetExplainerQueueForTest, startExplainerQueue } from '../../src/v2/explainerService.js';
 import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
@@ -57,7 +57,7 @@ let insightStub: StubInsight;
 let explainerStub: StubExplainer;
 let stopInsight: () => void = () => undefined;
 let stopExplainer: () => void = () => undefined;
-const tts = async (text: string) => ({ mime: 'audio/wav', audio: Buffer.from(`audio-${text}`) });
+const tts = vi.fn(async (text: string) => ({ mime: 'audio/wav', audio: Buffer.from(`audio-${text}`) }));
 
 /** 选择题讲解稿：答案 B，最后一句口播说 finalLetter 选项。 */
 function choiceScript(finalLetter: string): ExplainerScript {
@@ -76,6 +76,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   clearPracticeFixtures();
+  tts.mockClear();
   resetInsightQueueForTest();
   resetExplainerQueueForTest();
   insightStub = new StubInsight();
@@ -137,17 +138,32 @@ describe('生成解答：答案栏和解题过程的结论要一致', () => {
   });
 });
 
-describe('讲解视频：不拿矛盾的解答做视频', () => {
-  it('修复前生成的矛盾解答（库里已有）：讲解视频不可用，不调模型', async () => {
+describe('讲解视频：库里已有的矛盾解答与口播一致性（#232、#328）', () => {
+  it('修复前生成的矛盾解答（库里已有）：照常排队、生成、提供音频，答案条透传答案栏 A', async () => {
     const item = seed();
     await drainInsightQueue();
     // 模拟修复前存下的矛盾解答：只改内容，内容指纹（按题目）不变。
     getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...CONTRADICTORY, images: 0 }), item);
     expect(insightState(item)).toMatchObject({ state: 'ready', insight: { answer: 'A' } });
-    expect(explainerState(item)).toMatchObject({ state: 'unavailable' });
-    expect(requestExplainer(item)).toMatchObject({ state: 'unavailable' });
+    // 讲解稿和口播都采用答案栏的 A。
+    explainerStub.script = { ...choiceScript('A'), answer: 'A' };
+    expect(requestExplainer(item).state).toBe('queued');
     await drainExplainerQueue();
-    expect(explainerStub.calls).toHaveLength(0);
+    const state = explainerState(item);
+    expect(state.state).toBe('ready');
+    if (state.state !== 'ready') return;
+    expect(explainerStub.calls).toHaveLength(1);
+    // 画面答案条透传库里的权威答案 A，哪怕解题过程结论写的是 B。
+    expect(state.script.answer).toBe('A');
+    expect(state.script.lines[state.script.lines.length - 1]!.say).toBe('综上分析，这道题的正确答案是 A 选项。');
+    for (const line of state.script.lines) {
+      const clip = explainerAudio(item, line.id);
+      expect(clip, `line ${line.id}`).not.toBeNull();
+      expect(clip!.mime).toBe('audio/wav');
+      expect(clip!.audio).toEqual(Buffer.from(`audio-${line.say}`));
+    }
+    // 生成讲解不改上游解答：矛盾解答原样留着。
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { answer: 'A', solution: CONTRADICTORY.solution } });
   });
 
   it('选择题讲解稿：answer 抄对了、口播最后却说另一个选项 → answer_mismatch，不做配音', async () => {
@@ -160,6 +176,7 @@ describe('讲解视频：不拿矛盾的解答做视频', () => {
     expect(explainerState(item).state).not.toBe('ready');
     const row = getDb().prepare('SELECT status, error FROM item_explainer WHERE item_id = ? ORDER BY rowid DESC').get(item) as { status: string; error: string | null };
     expect(row.error).toBe('answer_mismatch');
+    expect(tts).not.toHaveBeenCalled();
   });
 
   it('选择题讲解稿：口播最后说的也是 B → 照常生成', async () => {

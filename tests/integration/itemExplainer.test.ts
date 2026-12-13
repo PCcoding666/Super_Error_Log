@@ -151,29 +151,39 @@ describe('讲解视频：前置条件与去重', () => {
   });
 });
 
-describe('讲解视频：AI 解答的「拿不准」字段', () => {
-  it('写的是「无」：照常排队、生成、提供音频', async () => {
-    insightStub.insight = { ...INSIGHT, uncertain: '无' };
+describe('讲解视频：解答中的核实备注不阻止生成（#328）', () => {
+  it.each([
+    '无',
+    '本题无不确定项。',
+    '若标准答案为 A，则题目应为「有实数根」；按当前题干 C 才严谨。',
+    '图中有手写痕迹干扰，需确认题目问的是"不正确的是"',
+    '',
+    '   ',
+    '无。',
+    '暂无',
+    '没有。',
+    '无不确定项',
+    'none',
+    '\t无\n',
+    '　无　',
+  ])('uncertain=%j：照常排队、生成正确脚本、提供音频', async uncertain => {
+    insightStub.insight = { ...INSIGHT, uncertain };
     const item = seed();
     await readyInsight(item);
     expect(requestExplainer(item).state).toBe('queued');
     await drainExplainerQueue();
-    expect(explainerState(item).state).toBe('ready');
-    expect(explainerAudio(item, 'q1')).not.toBeNull();
+    const state = explainerState(item);
+    expect(state.state).toBe('ready');
+    if (state.state !== 'ready') return;
+    expect(state.script).toEqual(VALID_SCRIPT);
     expect(explainerStub.calls).toHaveLength(1);
-  });
-
-  it('写了具体的拿不准内容：不可生成、不落行、不调模型', async () => {
-    insightStub.insight = { ...INSIGHT, uncertain: '若标准答案为 A，则题目应为「有实数根」；按当前题干 C 才严谨。' };
-    const item = seed();
-    await readyInsight(item);
-    const state = requestExplainer(item) as { state: string; message?: string };
-    expect(state.state).toBe('unavailable');
-    expect(state.message).toContain('拿不准');
-    expect(explainerState(item)).toMatchObject({ state: 'unavailable' });
-    await drainExplainerQueue();
-    expect(countRows('item_explainer', item)).toBe(0);
-    expect(explainerStub.calls).toHaveLength(0);
+    expect(countRows('item_explainer', item)).toBe(1);
+    for (const line of state.script.lines) {
+      const clip = explainerAudio(item, line.id);
+      expect(clip, `line ${line.id}`).not.toBeNull();
+      expect(clip!.mime).toBe('audio/wav');
+      expect(clip!.audio).toEqual(Buffer.from(`audio-${line.say}`));
+    }
   });
 });
 
@@ -272,6 +282,7 @@ describe('讲解视频：答案一致性（需求 7）', () => {
     expect(state.state).toBe('failed');
     expect(state.message).toContain('对不上');
     expect(countRows('item_explainer_audio')).toBe(0);
+    expect(ttsCalls).toHaveLength(0);
     const row = getDb().prepare('SELECT error FROM item_explainer WHERE item_id = ?').get(item) as { error: string };
     expect(row.error).toBe('answer_mismatch');
   });
@@ -302,6 +313,7 @@ describe('讲解视频：答案一致性（需求 7）', () => {
     await drainExplainerQueue();
     const row = getDb().prepare('SELECT status, error FROM item_explainer WHERE item_id = ?').get(item) as { status: string; error: string };
     expect(row).toEqual({ status: 'failed', error: 'answer_mismatch' });
+    expect(ttsCalls).toHaveLength(0);
   });
 });
 
@@ -447,5 +459,47 @@ describe('讲解视频：HTTP 接口', () => {
     expect((await fetch(`${base}/s/api/items/${item}/explainer/audio/h9`)).status).toBe(404);
     // state 里的 audio 地址按句子顺序。
     expect(state.audio.map(a => a.lineId)).toEqual(state.script.lines.map(l => l.id));
+  });
+
+  it('已有解答同时带核实备注和矛盾结论时，提醒保留，视频按答案栏生成（#328）', async () => {
+    const item = seed();
+    getDb().prepare("UPDATE evidence_record SET confidence_badge = 'low' WHERE item_id = ?").run(item);
+    const note = '题干可能有笔误，请核对原题。';
+    insightStub.insight = { ...INSIGHT, uncertain: note };
+    await readyInsight(item);
+    // 模拟历史解答。答案栏是 13，推导却以 42 结尾。
+    const stored = { ...insightStub.insight, solution: '1. 列式\n2. 求解\n\n答案：42', images: 0 };
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify(stored), item);
+
+    const url = `${base}/s/api/items/${item}`;
+    const insightRes = await fetch(`${url}/insight`);
+    const insight = await insightRes.json() as { state: string; answer: string; warnings: string[] };
+    expect(insight.state).toBe('ready');
+    expect(insight.answer).toBe('13');
+    expect(insight.warnings).toContain(note);
+
+    const before = await fetch(`${url}/explainer`);
+    expect((await before.json() as { state: string }).state).toBe('none');
+
+    const post = await fetch(`${url}/explainer`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) });
+    expect(post.status).toBe(200);
+    expect((await post.json() as { state: string }).state).toBe('queued');
+    expect(countRows('item_explainer', item)).toBe(1);
+
+    await drainExplainerQueue();
+
+    const getRes = await fetch(`${url}/explainer`);
+    const state = await getRes.json() as { state: string; script: ExplainerScript; audio: Array<{ lineId: string; url: string }>; warnings: string[] };
+    expect(state.state).toBe('ready');
+    expect(state.script.answer).toBe('13');
+    expect(state.warnings).toContain('识别出的题目文字可能有错，讲解以照片为准。');
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(ttsCalls).toHaveLength(state.script.lines.length);
+
+    const first = state.script.lines[0]!;
+    const audioRes = await fetch(`${base}${state.audio[0]!.url}`);
+    expect(audioRes.status).toBe(200);
+    expect(audioRes.headers.get('content-type')).toContain('audio/wav');
+    expect(Buffer.from(await audioRes.arrayBuffer())).toEqual(Buffer.from(`audio-${first.say}`));
   });
 });

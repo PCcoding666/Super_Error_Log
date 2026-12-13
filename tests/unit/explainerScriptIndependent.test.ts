@@ -3,12 +3,11 @@
  * - normalizeExplainerScript 只修结构/ok/pause/at，绝不改内容（题干、选项、步骤文字/公式、结果、答案）；
  * - 内容本身不合法的脚本，normalize 之后仍然不合法；
  * - answersMatch 的边界（百分号、负号、前缀数字、选项字母、大小写）；
- * - hasInsightUncertainty 的空白边界（制表符、换行、全角空格）；
  * - client timeline.playbackPlan 在句子 start / end / 句间间隙的排法（讲解不停顿）。
  * 纯函数测试，合成数据，不碰网络与数据库。
  */
 import { describe, expect, it } from 'vitest';
-import { answersMatch, hasInsightUncertainty, normalizeExplainerScript, validateExplainerScript, type ExplainerScript } from '../../src/explainer/script.js';
+import { answersMatch, normalizeExplainerScript, validateExplainerScript, type ExplainerScript } from '../../src/explainer/script.js';
 import { buildTimeline, playbackPlan } from '../../client/src/explainer/timeline.js';
 
 /**
@@ -129,21 +128,6 @@ describe('answersMatch：边界值', () => {
   // 旧实现把负号当成标点删掉，-1 与 1 都变成「1」而误判一致；已修复，负号必须保留。
   it('("-1", "1") 判为不一致', () => {
     expect(answersMatch('-1', '1')).toBe(false);
-  });
-});
-
-describe('hasInsightUncertainty：空白边界', () => {
-  it.each([
-    ['\t无\n', false],
-    ['\n无\t', false],
-    ['　无　', false], // 全角空格 U+3000
-    ['无。', false],   // #237：带末尾句号的无不确定项放行
-    ['暂无。', false],
-    ['没有', false],
-    ['　', false],      // 只有一个全角空格
-    ['\t \n', false],
-  ] as Array<[string, boolean]>)('%j → %s', (value, expected) => {
-    expect(hasInsightUncertainty(value)).toBe(expected);
   });
 });
 
