@@ -1,14 +1,16 @@
 import { useIonViewDidEnter, useIonViewWillLeave } from '@ionic/react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { api } from './api';
 import { restoreRemoved } from './detailRemoval';
-import { intakeRemovalSnapshot, finishIntakeRemoval, subscribeIntakeRemoval, takeIntakeRemoval, type IntakeRemovalEntry } from './intakeRemoval';
+import { intakeRemovalSnapshot, finishIntakeRemoval, subscribeIntakeRemoval, subscribeIntakeChange, notifyIntakeChange, takeIntakeRemoval, type IntakeRemovalEntry } from './intakeRemoval';
 
 /**
  * #304：录入页移出的就地撤销，录入页（/new）和首页（/）共用。只有当前可见页显示提示；
  * 截止时间在登记时定死，切页、轮询、重新进入都只按剩余时间显示，不续时。
  * 与 #290 的底部 Toast 互不替换：那份交接仍由 useRemovalTarget 承接。
+ * 恢复批次完成后向所有已挂载的首页 / 录入页视图广播重载（各自用最新查询）：
+ * 点撤销后立刻点「完成」时，正在进入的首页也不会停留在恢复前的旧数据上。
  */
 export function useIntakeRemovalUndo(
   path: '/' | '/new',
@@ -40,6 +42,11 @@ export function useIntakeRemovalUndo(
     const stop = subscribeIntakeRemoval(() => refresh.current());
     return () => { stop(); if (timer.current !== null) window.clearTimeout(timer.current); };
   }, []);
+  // 在切页动画开始时就接收通知，用当前视图最新的筛选条件重载。
+  // 移出后录入页本身已有一次重载；已离开的首页会在下次进入时重载。
+  useLayoutEffect(() => subscribeIntakeChange(change => {
+    if (change === 'restored' || (path === '/' && location.pathname === '/')) void reload();
+  }), [location.pathname, path, reload]);
   useIonViewDidEnter(() => { visible.current = true; refresh.current(); });
   useIonViewWillLeave(() => { visible.current = false; refresh.current(); });
   const undo = (): void => {
@@ -53,7 +60,7 @@ export function useIntakeRemovalUndo(
       if (failed.length === retried.length) notify(message);
       else if (!retried.length) notify(`${failed.length} 道题仍未恢复，原图仍然保留。`);
       else notify(`${failed.length} 道题仍未恢复，其中 ${retried.length} 道可以再试一次。`);
-    }, reload).finally(() => finishIntakeRemoval(claimed, [], Date.now()));
+    }, async () => { notifyIntakeChange('restored'); }).finally(() => finishIntakeRemoval(claimed, [], Date.now()));
   };
   return { count: entries.length, undo };
 }

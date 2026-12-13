@@ -32,12 +32,26 @@ export function subscribeIntakeRemoval(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+// 数据变化与撤销提示分开通知。领取、到期和重试只影响提示，不触发列表请求。
+type IntakeChange = 'removed' | 'restored';
+const changeListeners = new Set<(change: IntakeChange) => void>();
+
+export function subscribeIntakeChange(listener: (change: IntakeChange) => void): () => void {
+  changeListeners.add(listener);
+  return () => { changeListeners.delete(listener); };
+}
+
+export function notifyIntakeChange(change: IntakeChange): void {
+  for (const listener of changeListeners) listener(change);
+}
+
 /** 仅在确认移出目标题后登记一次，返回操作编号。同一题再次移出会换成新的操作和截止时间。 */
 export function stageIntakeRemoval(itemId: string, now: number): number {
   inFlight.delete(itemId);
   const op = ++sequence;
   entries.set(itemId, { op, itemId, expiresAt: now + INTAKE_UNDO_TTL_MS });
   emit();
+  notifyIntakeChange('removed');
   return op;
 }
 

@@ -353,23 +353,29 @@ test('与 #290 详情撤销同时存在：互不替换，各恢复各的', async
 test('请求晚到按当前可见页承接；刷新不重播；换账号不保留', async ({ page }) => {
   test.setTimeout(180_000);
   const g = await materialGateway({ pages: [{ parts: filed('LATE-ONE', 1) }] });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
   try {
     await login(page, g.base, g.codes[0]!);
     await uploadAndWait(page, g, 1);
     await fileChecked(page, 1);
 
-    let release!: () => void;
-    const gate = new Promise<void>(resolve => { release = resolve; });
     await page.route('**/s/api/items/discard', async route => { await gate; await route.continue(); }, { times: 1 });
     const request = page.waitForRequest('**/s/api/items/discard');
     await question(page, 'LATE-ONE').getByTestId('question-delete').tap();
     await sheetButton(page, '移出错题本').tap();
     await request;
+    await expect(openSheet(page)).toHaveCount(0);
     // 移出还没返回就点完成：晚到的成功在首页承接。
     await page.getByTestId('intake-done').tap();
     await expect(page).toHaveURL(/\/s\/?$/);
+    const late = page.getByTestId('item-card').filter({ hasText: 'LATE-ONE' });
+    await expect(late).toBeVisible();
     release();
     await expect(banner(page)).toContainText('从录入页移出 1 道');
+    // 到达首页后才收到移出成功。不能等到手工刷新后才移除卡片。
+    await expect(late).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId('empty-notebook')).toBeVisible();
 
     // 刷新：内存清空，不重播撤销；服务端移出仍然有效。
     await page.reload();
@@ -385,7 +391,7 @@ test('请求晚到按当前可见页承接；刷新不重播；换账号不保�
     await page.getByRole('button', { name: '初中', exact: true }).tap();
     await expect(page.getByTestId('empty-notebook')).toBeVisible();
     await expect(banner(page)).toHaveCount(0);
-  } finally { await g.close(); }
+  } finally { release(); await g.close(); }
 });
 
 test('恢复连续失败两次后不再给第 3 次入口，无关题没有恢复请求', async ({ page }) => {
@@ -405,4 +411,92 @@ test('恢复连续失败两次后不再给第 3 次入口，无关题没有恢�
     expect(restores).toEqual([discards[0], discards[0]]);
     await expect(question(page, 'REPEAT-KEEP')).toBeVisible();
   } finally { await g.close(); }
+});
+
+test('首页撤销后立即再进录入页，晚到的恢复刷新当前列表且不改变未收录题', async ({ page }) => {
+  test.setTimeout(120_000);
+  const g = await materialGateway({ pages: [{ parts: [
+    ...filed('UNDO-RETURN', 1),
+    { role: 'question', number: '2', text: 'LEAVE-PENDING 计算 2+2。' },
+  ] }] });
+  const { restores, discards } = collectors(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 1);
+    await tapDelete(page, 'UNDO-RETURN');
+    await expect(banner(page)).toBeVisible();
+    await page.getByTestId('intake-done').tap();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    await page.route('**/s/api/items/*/restore', async route => { await gate; await route.continue(); }, { times: 1 });
+    const started = page.waitForRequest('**/s/api/items/*/restore');
+    await undoButton(page).tap();
+    await started;
+    await page.getByTestId('intake-hint').tap();
+    await expect(page).toHaveURL(/\/s\/new$/);
+    await expect(page.getByTestId('pick-candidate').filter({ hasText: 'LEAVE-PENDING' })).toBeVisible();
+    await expect(question(page, 'UNDO-RETURN')).toHaveCount(0);
+    release();
+    await expect(question(page, 'UNDO-RETURN')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('pick-candidate')).toHaveCount(1);
+    await expect(banner(page)).toHaveCount(0);
+    expect(restores).toEqual(discards);
+    expect(restores).toHaveLength(1);
+  } finally {
+    release();
+    await g.close();
+  }
+});
+
+test('撤销恢复未完成就点完成：首页先按未恢复内容加载，恢复完成后当前可见页无需刷新即补齐', async ({ page }) => {
+  test.setTimeout(180_000);
+  const g = await materialGateway({ pages: [{ parts: [...filed('RACE-RESTORE', 1), ...filed('RACE-KEEP', 2)] }] });
+  const { discards, restores } = collectors(page);
+  // 只扣住恢复 POST：请求已从浏览器发出，但服务器还没收到；失败清理也必须能放行。
+  let resume!: () => void;
+  const barrier = new Promise<void>(resolve => { resume = resolve; });
+  let resumed = false;
+  const releaseRestore = (): void => { if (!resumed) { resumed = true; resume(); } };
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 2);
+
+    await tapDelete(page, 'RACE-RESTORE');
+    await expect(question(page, 'RACE-RESTORE')).toHaveCount(0);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+    await expect.poll(() => discards.length).toBe(1);
+    const itemId = discards[0]!;
+
+    await page.route('**/s/api/items/*/restore', async route => { await barrier; await route.continue(); }, { times: 1 });
+    const restoreSent = page.waitForRequest('**/s/api/items/*/restore');
+    await undoButton(page).tap();
+    const restoreRequest = await restoreSent;
+    expect(new URL(restoreRequest.url()).pathname).toBe(`/s/api/items/${itemId}/restore`);
+    await expect.poll(() => restores).toEqual([itemId]);
+
+    // 恢复仍被扣住时完成：先落地的首页只能看到仍保留的那一道。
+    const notebookLoaded = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === '/s/api/notebook');
+    await page.getByTestId('intake-done').tap();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    const notebookResponse = await notebookLoaded;
+    const notebook = await notebookResponse.json() as { finding?: number };
+    expect(notebook.finding).toBe(0); // 没有 AI 任务在跑，首页不会自行轮询。
+    await expect(page.getByTestId('item-card')).toHaveCount(1);
+    await expect(page.getByTestId('item-card').filter({ hasText: 'RACE-KEEP' })).toBeVisible();
+    await expect(page.getByTestId('item-card').filter({ hasText: 'RACE-RESTORE' })).toHaveCount(0);
+
+    // 放行恢复：同一份可见列表自己补齐，不刷新、不导航、不轮询；恢复只发一次、不重播。
+    releaseRestore();
+    await expect(page.getByTestId('item-card').filter({ hasText: 'RACE-RESTORE' })).toHaveCount(1);
+    await expect(page.getByTestId('item-card').filter({ hasText: 'RACE-KEEP' })).toHaveCount(1);
+    await expect(page.getByTestId('item-card')).toHaveCount(2);
+    await expect(page).toHaveURL(/\/s\/?$/);
+    expect(restores).toEqual([itemId]);
+  } finally {
+    releaseRestore();
+    await g.close();
+  }
 });

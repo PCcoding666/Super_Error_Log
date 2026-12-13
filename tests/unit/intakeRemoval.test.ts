@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   INTAKE_UNDO_TTL_MS, clearIntakeRemovals, intakeRemovalSnapshot, stageIntakeRemoval,
-  subscribeIntakeRemoval, takeIntakeRemoval, finishIntakeRemoval,
+  subscribeIntakeRemoval, subscribeIntakeChange, notifyIntakeChange, takeIntakeRemoval, finishIntakeRemoval,
 } from '../../client/src/lib/intakeRemoval.js';
 
 afterEach(() => { clearIntakeRemovals(); });
@@ -74,6 +74,29 @@ describe('intake removal undo registry (#304)', () => {
     stop();
     stageIntakeRemoval('itm_after_stop', 0);
     expect(events).toBe(5);
+  });
+
+  it('notifies mounted pages of writes separately from undo state and cleans up after navigation', () => {
+    const home = vi.fn();
+    const intake = vi.fn();
+    const stopHome = subscribeIntakeChange(home);
+    const stopIntake = subscribeIntakeChange(intake);
+    try {
+      stageIntakeRemoval('removed', 0);
+      const entries = intakeRemovalSnapshot(1);
+      takeIntakeRemoval(2, entries);
+      finishIntakeRemoval(entries, ['removed'], 3);
+      intakeRemovalSnapshot(7_000);
+      expect(home.mock.calls).toEqual([['removed']]);
+      expect(intake.mock.calls).toEqual([['removed']]);
+      stopIntake();
+      notifyIntakeChange('restored');
+      expect(home.mock.calls).toEqual([['removed'], ['restored']]);
+      expect(intake).toHaveBeenCalledTimes(1);
+    } finally {
+      stopHome();
+      stopIntake();
+    }
   });
 
   it('clearing (account boundary) drops every pending undo', () => {
