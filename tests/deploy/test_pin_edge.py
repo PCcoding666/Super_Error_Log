@@ -66,4 +66,3 @@ class PinnedConnectionChecks(unittest.TestCase):
                 self.m.read_pinned_version()
         self.assertLess(time.monotonic() - start, .35)
         self.conn.close.assert_called()
-

@@ -160,10 +160,6 @@ class ProbeDeadline(Exception):
     """整个核对任务耗尽预算。"""
 
 
-class RequestDeadline(TimeoutError):
-    """单次连接或读取耗尽预算。"""
-
-
 def fetch(opener, path, deadline):
     """GET 固定路径，返回 (Response, None) 或 (None, 固定原因码)。
 
@@ -182,7 +178,7 @@ def fetch(opener, path, deadline):
     version = path == '/s/version'
     budget = min(REQUEST_TIMEOUT, remaining)
     try:
-        with (nullcontext() if version else wall_limit(budget, RequestDeadline)), (
+        with (nullcontext() if version else _ORIGIN.request_limit(budget)), (
                 _ORIGIN.open_version(opener.open, request, budget) if version
                 else opener.open(request, timeout=budget)) as resp:
             body = resp.read(MAX_BODY + 1)

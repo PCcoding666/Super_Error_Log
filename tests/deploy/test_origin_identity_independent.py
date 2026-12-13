@@ -408,12 +408,42 @@ class PublicTransport(unittest.TestCase):
         original = Mock()
         with patch.object(signal, 'signal', return_value=original) as handler, \
                 patch.object(signal, 'getitimer', return_value=(50.0, 0.0)), \
-                patch.object(signal, 'setitimer', side_effect=[None, origin._VersionDeadline(), None]) as timer, \
+                patch.object(signal, 'setitimer', side_effect=[None, origin._RequestDeadline(), None]) as timer, \
                 patch.object(origin.time, 'monotonic', side_effect=[100.0, 102.0]):
-            with origin._version_limit(10):
+            with origin.request_limit(10):
                 pass
             handler.assert_called_with(signal.SIGALRM, original)
             timer.assert_called_with(signal.ITIMER_REAL, 48.0, 0.0)
+
+    def test_late_alarm_cannot_erase_entry_failures_or_certificate_errors(self):
+        ev = release.ev
+        for path in ('/s/', '/s/new', '/s/me', '/s/assets/app.0123456789.js'):
+            for kind, state, surface, code in [('ok', 'verified', 'ok', 0),
+                                               ('503', 'probe_failed', 'bad', 1),
+                                               ('cert', 'unknown', 'unknown', 0)]:
+                with self.subTest(path=path, kind=kind):
+                    routes = release.good_routes()
+                    ref = routes[path]
+                    reply = Body(ref.body)
+                    reply.headers = Message()
+                    reply.headers['Content-Type'] = ref.content_type
+                    opener = Mock()
+                    opener.open.side_effect = [{'ok': reply, '503': http_error(),
+                                                'cert': ssl.SSLCertVerificationError()}[kind]]
+                    with patch.object(ev._ORIGIN, 'wall_limit', alarm_during_exit), \
+                            patch.object(ev, 'wall_limit', alarm_during_exit):
+                        observed = ev.fetch(opener, path, time.monotonic() + 3)
+                    if kind == 'cert':
+                        self.assertEqual(observed, (None, 'probe_tls'))
+                    else:
+                        self.assertEqual(observed[0].status if observed[0] else None,
+                                         503 if kind == '503' else 200)
+                    routes[path] = observed
+                    result = collect_evidence(routes, Reader())
+                    self.assertEqual((result['state'], result['exit_code']), (state, code))
+                    line, _, _ = ev.render(result, COMMIT, RUN)
+                    payload = json.loads(line.split(' ', 1)[1])
+                    self.assertEqual((payload['surface'], payload['state']), (surface, state))
 
     def test_release_timer_exit_preserves_the_first_http_result(self):
         ev = release.ev
