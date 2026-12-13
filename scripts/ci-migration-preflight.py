@@ -17,7 +17,9 @@
 """
 import argparse
 import hashlib
+import importlib.util
 import io
+import ssl
 import stat
 import zipfile
 import json
@@ -29,7 +31,21 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.request
+
+
+def _load_shared_origin():
+    # Both CI jobs run with -I. Load only the adjacent, trusted script, without
+    # modifying sys.path or executing any archive or PR data.
+    path = Path(__file__).resolve().parents[1] / 'deploy/ci/origin_version.py'
+    spec = importlib.util.spec_from_file_location('sel_origin_version', str(path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_ORIGIN = _load_shared_origin()
 
 PUBLIC_VERSION_URL = 'https://study.pccoding666.com/s/version'
 CI_WORKFLOW_PATH = '.github/workflows/ci.yml'
@@ -132,7 +148,7 @@ def read_release_archive(archive_path):
                     continue
                 file_keys.add(key)
                 if key == 'deploy/ci-release.json':
-                    manifest = json.loads(tar.extractfile(entry).read().decode('utf-8'))
+                    manifest = _ORIGIN.decode(tar.extractfile(entry).read(MAX_VERSION_BYTES + 1))
                 elif key == PROTECTED_FILE or key.startswith(PROTECTED_DIR + '/'):
                     wanted[key] = tar.extractfile(entry).read()
     except PreflightError:
@@ -202,30 +218,38 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def public_get(url, timeout):
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _ORIGIN.PublicHTTPSHandler(context=ssl.create_default_context()),
+        NoRedirect())
     return opener.open(url, timeout=timeout)
 
 
-def read_public_version(urlopen):
-    """只读固定站点 /s/version；严格校验字段形状，任何异常都是 version-unavailable。"""
+def _domain_identity(urlopen, pinned_reader=None):
+    """Only a failed opening may select the fixed origin, never the body phase."""
     try:
-        with urlopen(PUBLIC_VERSION_URL, timeout=10) as response:
-            body = response.read(MAX_VERSION_BYTES + 1)
-        if len(body) > MAX_VERSION_BYTES:
-            raise PreflightError('version-unavailable')
-        version = json.loads(body.decode('utf-8'))
-    except PreflightError:
-        raise
+        with _ORIGIN.open_version(urlopen, PUBLIC_VERSION_URL, 10) as response:
+            if getattr(response, 'status', 200) != 200:
+                raise PreflightError('version-unavailable')
+            value = _ORIGIN.decode(response.read(MAX_VERSION_BYTES + 1))
+            if value is None or not _ORIGIN.complete(response):
+                raise PreflightError('version-unavailable')
+            return value, 'public-domain'
+    except Exception as error:
+        if pinned_reader is None or not _ORIGIN.transport_failure(error):
+            if isinstance(error, urllib.error.HTTPError):
+                error.close()
+            raise PreflightError('version-unavailable') from None
+    return _pinned_identity(pinned_reader), 'pinned-origin'
+
+
+def _pinned_identity(reader):
+    try:
+        value = _ORIGIN.identity(reader())
     except Exception:
+        value = None
+    if value is None:
         raise PreflightError('version-unavailable')
-    if not isinstance(version, dict):
-        raise PreflightError('version-unavailable')
-    commit, run = version.get('commit'), version.get('run')
-    if not isinstance(commit, str) or not COMMIT_SHAPE.match(commit):
-        raise PreflightError('version-unavailable')
-    if not isinstance(run, str) or not RUN_SHAPE.match(run):
-        raise PreflightError('version-unavailable')
-    return {'commit': commit, 'run': run}
+    return value
 
 
 def gh_json(args, runner):
@@ -301,9 +325,13 @@ def download_baseline(run_id, identity, repo, dest, runner):
     return archives[0]
 
 
-def fetch_verified_baseline(repo, dest, runner, urlopen):
-    """完整证据链；成功后返回 (身份, 受保护指纹)。任何一环失败抛带原因码的 PreflightError。"""
-    identity = read_public_version(urlopen)
+def fetch_verified_baseline(repo, dest, runner, urlopen, pinned_reader=None):
+    """完整证据链；成功后返回 (身份, 受保护指纹, 来源)。
+
+    任何一环失败抛带原因码的 PreflightError。首次采样选定来源后，归档前后两次读取
+    必须用同一来源且身份一致；绝不因第二次读取失败而切换来源。
+    """
+    identity, source = _domain_identity(urlopen, pinned_reader)
     run_id = verify_run_metadata(
         gh_json(['gh', 'api', 'repos/%s/actions/runs/%s/attempts/%s' %
                  (repo, *identity['run'].split('-'))], runner),
@@ -316,9 +344,12 @@ def fetch_verified_baseline(repo, dest, runner, urlopen):
     if (not isinstance(manifest, dict) or manifest.get('commit') != identity['commit']
             or manifest.get('run') != identity['run']):
         raise PreflightError('manifest-mismatch')
-    if read_public_version(urlopen) != identity:
+    # Never switch to a second source after a successful first sample.
+    second = (_pinned_identity(pinned_reader) if source == 'pinned-origin'
+              else _domain_identity(urlopen)[0])
+    if second != identity:
         raise PreflightError('version-unavailable')
-    return identity, baseline_fingerprints(wanted, dir_keys)
+    return identity, baseline_fingerprints(wanted, dir_keys), source
 
 
 def unknown_scope():
@@ -365,13 +396,18 @@ LIMITATIONS = [
 ]
 
 
-def build_report(identity, baseline, current, scope):
-    """纯函数：证据齐全时给出结论；identity 为 None 表示基准不可用 → unknown。"""
+def build_report(identity, baseline, current, scope, source='public-domain'):
+    """纯函数：证据齐全时给出结论；identity 为 None 表示基准不可用 → unknown。
+
+    source 标明线上基准来源（public-domain / pinned-origin）。固定源站兜底成功时，
+    公开域名不可达作为单独证据保留（domainVersion），不改变状态词汇与 reviewKey。
+    """
     report = {
         'schema': 'sel-migration-preflight/v1',
         'advisory': True,
         'generatedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
         'baseline': None,
+        'baselineSource': None,
         'status': 'unknown',
         'reason': None,
         'protected': None,
@@ -382,6 +418,10 @@ def build_report(identity, baseline, current, scope):
         return report
     delta = compare_protected(baseline, current)
     report['baseline'] = {'commit': identity['commit'], 'run': identity['run'], 'verified': True}
+    report['baselineSource'] = source
+    if source == 'pinned-origin':
+        # 源站版本已核对，但学生域名本次不可达：单列待核实，绝不表述为学生已可用。
+        report['domainVersion'] = 'unavailable'
     digest = sha256_hex(json.dumps(current, sort_keys=True, separators=(',', ':')).encode())
     report['protected'] = dict(delta, reviewKey=review_key(identity, delta),
                                candidate=current, baseline=baseline, candidateSha256=digest)
@@ -411,6 +451,9 @@ def render_summary(report):
     if baseline:
         lines.append('')
         lines.append('- 线上基准（已验证）：commit `%s`，run `%s`' % (baseline['commit'][:12], baseline['run']))
+        if report.get('baselineSource') == 'pinned-origin':
+            lines.append('  - 来源：固定源站入口（仓库固定证书只读核对）。本次未读到公开域名的版本信息。'
+                         '源站版本一致不代表学生域名已可访问，域名可访问性仍待核实。')
     protected = report['protected']
     if protected:
         lines.append('- 处理路由：')
@@ -510,21 +553,22 @@ def read_candidate(repo, run, head, runner):
     return validate_candidate(json.loads(raw.decode('utf-8'), object_pairs_hook=unique_fields), run, head)
 
 
-def compare_candidate(repo, run, head, runner, urlopen):
+def compare_candidate(repo, run, head, runner, urlopen, pinned_reader=None):
     try:
         current, scope = read_candidate(repo, run, head, runner)
     except Exception:
         return unknown_report('candidate-unavailable', unknown_scope())
-    report = compare_online(repo, current, scope, runner, urlopen)
+    report = compare_online(repo, current, scope, runner, urlopen, pinned_reader)
     report.update(candidateRun=run, candidateHead=head)
     return report
 
 
-def compare_online(repo, current, scope, runner, urlopen):
+def compare_online(repo, current, scope, runner, urlopen, pinned_reader=None):
     try:
         with tempfile.TemporaryDirectory(prefix='sel-preflight-') as tmp:
-            identity, baseline = fetch_verified_baseline(repo, Path(tmp), runner, urlopen)
-        return build_report(identity, baseline, current, scope)
+            identity, baseline, source = fetch_verified_baseline(
+                repo, Path(tmp), runner, urlopen, pinned_reader)
+        return build_report(identity, baseline, current, scope, source)
     except PreflightError as error:
         return unknown_report(error.reason, scope)
     except Exception:
@@ -532,8 +576,11 @@ def compare_online(repo, current, scope, runner, urlopen):
 
 
 
-def run_preflight(dist_root, repo, event, pr_number, before_sha, runner, urlopen):
-    """可注入 runner/urlopen 的主流程：任何失败都收敛为 unknown 报告，绝不抛出。"""
+def run_preflight(dist_root, repo, event, pr_number, before_sha, runner, urlopen, pinned_reader=None):
+    """可注入 runner/urlopen/固定源站读取器的主流程：任何失败都收敛为 unknown，绝不抛出。
+
+    pinned_reader 缺省为 None：未提供固定源站读取器时退回「仅域名」口径（离线测试不触网）。
+    """
     scope = source_scope(event, repo, pr_number, before_sha, runner)
     try:
         if repo != REPOSITORY:
@@ -541,7 +588,7 @@ def run_preflight(dist_root, repo, event, pr_number, before_sha, runner, urlopen
         if not dist_root.is_dir():
             raise PreflightError('dist-missing')
         current = protected_fingerprints(dist_root)
-        return compare_online(repo, current, scope, runner, urlopen)
+        return compare_online(repo, current, scope, runner, urlopen, pinned_reader)
     except PreflightError as error:
         return unknown_report(error.reason, scope)
     except Exception:
@@ -585,9 +632,9 @@ def main(argv=None):
     if event == 'pull_request':
         report = unknown_report('candidate-unavailable', unknown_scope())
     elif args.compare_candidate:
-        report = compare_candidate(repo, run, head, subprocess.run, public_get)
+        report = compare_candidate(repo, run, head, subprocess.run, public_get, _ORIGIN.read_pinned_version)
     else:
-        report = run_preflight(Path(args.dist), repo, event, pr, before, subprocess.run, public_get)
+        report = run_preflight(Path(args.dist), repo, event, pr, before, subprocess.run, public_get, _ORIGIN.read_pinned_version)
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         Path(args.output).write_text(text + '\n', encoding='utf-8')

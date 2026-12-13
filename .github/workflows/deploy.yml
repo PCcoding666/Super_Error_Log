@@ -80,4 +80,4 @@ jobs:
         env:
           SEL_PUBLISH_STATE: ${{ steps.publish.outputs.sel_publish_state }}
           SEL_PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
-        run: python3 deploy/ci/verify_release.py
+        run: python3 -I deploy/ci/verify_release.py

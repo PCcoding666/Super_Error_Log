@@ -682,7 +682,7 @@ class WorkflowWiring(unittest.TestCase):
         self.assertIn('id: evidence', self.text)
         self.assertIn("always() && !cancelled() && (steps.publish.outcome == 'success' || steps.publish.outcome == 'failure')", self.text)
         self.assertIn('timeout-minutes: 3', self.text)
-        self.assertIn('run: python3 deploy/ci/verify_release.py', self.text)
+        self.assertIn('run: python3 -I deploy/ci/verify_release.py', self.text)
 
     def test_evidence_step_uses_publish_outputs_and_no_secrets(self):
         self.assertIn('SEL_PUBLISH_STATE: ${{ steps.publish.outputs.sel_publish_state }}', self.text)

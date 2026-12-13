@@ -21,12 +21,17 @@ jobs:
     timeout-minutes: 5
     continue-on-error: true
     steps:
+      # 仅检出默认分支的三个可信文件：比对脚本、共享固定源站读取器、仓库固定的公开 IP 证书。
+      # 不检出 PR 代码、不安装依赖、不复用缓存；固定源站读取器只读 /s/version，不接触部署凭证。
       - name: Check out trusted comparison code only
         uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          sparse-checkout: scripts/ci-migration-preflight.py
+          sparse-checkout: |
+            scripts/ci-migration-preflight.py
+            deploy/ci/origin_version.py
+            iOS/StudentApp/Resources/cloud-ip-cert.pem
           sparse-checkout-cone-mode: false
       - name: Compare PR fingerprint data against verified production
         timeout-minutes: 4
