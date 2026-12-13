@@ -12,7 +12,8 @@ import { AiError } from '../../src/ai/errors.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import type { AnswerPhotoRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { getDb, now } from '../../src/db/connection.js';
-import { categoryForItem, updateStudentGrade } from '../../src/classification/itemCategories.js';
+import { categoryForItem, editItemCategory, updateStudentGrade } from '../../src/classification/itemCategories.js';
+import { listTraces } from '../../src/observability/aiTrace.js';
 import { toItemInsight } from '../../src/web/api.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import {
@@ -384,5 +385,57 @@ describe('学段送进解答请求（#330）', () => {
     } finally {
       updateStudentGrade(getDb(), student.id, '初中');
     }
+  });
+});
+
+describe('学段变更与解答缓存（#330 审查）', () => {
+  const changeGrade = (item: string, grade: '初中' | '高中'): string | null => {
+    const category = categoryForItem(item);
+    return editItemCategory(getDb(), ensureStudentProfile().id, item, { grade, subject: category.subject, chapter: category.chapter });
+  };
+  const rowCount = (table: string, item: string): number =>
+    (getDb().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE item_id=?`).get(item) as { n: number }).n;
+
+  it('分类改学段：解答缓存被清（证据/备注不动），重新生成带新学段', async () => {
+    const item = seed(evidence([WORK]));
+    saveItemNote(item, '我的笔记');
+    await drainInsightQueue();
+    expect(insightState(item).state).toBe('ready');
+    expect(changeGrade(item, '高中')).toBeNull();
+    expect(rowCount('item_insight', item)).toBe(0);
+    expect(getItemNote(item).text).toBe('我的笔记');
+    expect(rowCount('evidence_record', item)).toBe(1);
+    await drainInsightQueue();
+    expect(stub.explains.at(-1)!.stage).toBe('高中');
+    expect(insightState(item).state).toBe('ready');
+  });
+
+  it('生成期间改分类：初中那次不持久化，同一轮按高中重生成（blocked: insight.stage_changed）', async () => {
+    const item = seed(evidence([WORK]));
+    let changed = false;
+    const original = stub.explainItem.bind(stub);
+    stub.explainItem = async request => {
+      if (!changed) { changed = true; changeGrade(item, '高中'); }
+      return original(request);
+    };
+    await drainInsightQueue();
+    expect(stub.explains.map(r => r.stage)).toEqual(['初中', '高中']);
+    const rows = getDb().prepare('SELECT content_json FROM item_insight WHERE item_id=?').all(item) as Array<{ content_json: string | null }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.content_json).not.toBeNull();
+    expect(insightState(item).state).toBe('ready');
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', outcome: 'blocked' }).find(t => t.entityId === item);
+    expect(blocked?.ruleCode).toBe('insight.stage_changed');
+  });
+
+  it('生成期间题目被删：不记失败、trace 跳过（不是 model_failed）', async () => {
+    const item = seed(evidence([WORK]));
+    const original = stub.explainItem.bind(stub);
+    stub.explainItem = async request => {
+      getDb().prepare('DELETE FROM error_item WHERE id=?').run(item);
+      return original(request);
+    };
+    await drainInsightQueue();
+    expect(listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', q: item })).toHaveLength(0);
   });
 });

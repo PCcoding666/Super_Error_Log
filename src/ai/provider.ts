@@ -1,4 +1,5 @@
 import type { LearningContext } from '../learning/contracts.js';
+import type { Stage } from '../classification/stages.js';
 import type { AttemptState, Cause, ReviewValue, Subject } from '../domain/types.js';
 import type { Coaching, Diagnosis, Evidence, FollowupAsk, FollowupSummarize, Insight, AnswerReading, QuestionRegion, CorrectionProposalResult } from './evidence.js';
 import type { StageResult, StageRun } from './chatClient.js';
@@ -122,7 +123,7 @@ export interface InsightProvider {
 /** images：题目照片（旧流程整题图或材料裁图，JPEG）；providedAnswers：学生拍照录入的答案转写；background：后台任务，排在前台请求之后。 */
 /** fixErrors：上一版答案栏和解题过程结论不一致（#232），带着具体说明重新解一遍。 */
 /** stage：学生学段（#330），取题目分类 grade，缺省回退学生档案 grade；解法必须落在该学段工具范围内。 */
-export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[]; stage: '初中' | '高中' }
+export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[]; stage: Stage }
 export interface AnswerPhotoRequest { context: LearningContext; photo: Buffer; background: boolean }
 
 // ---------- 学生端详情页：讲解短视频脚本 ----------
@@ -143,5 +144,5 @@ export interface ExplainerRequest {
   insight: { answer: string; solution: string };
   fixErrors?: string[];
   background: boolean;
-  stage: '初中' | '高中';
+  stage: Stage;
 }

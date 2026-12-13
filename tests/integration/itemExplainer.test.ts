@@ -12,7 +12,8 @@ import type { Evidence, Insight } from '../../src/ai/evidence.js';
 import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
-import { categoryForItem } from '../../src/classification/itemCategories.js';
+import { categoryForItem, editItemCategory } from '../../src/classification/itemCategories.js';
+import { listTraces } from '../../src/observability/aiTrace.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
@@ -525,5 +526,70 @@ describe('学段送进讲解请求（#330）', () => {
     await drainExplainerQueue();
     expect(explainerStub.calls).toHaveLength(1);
     expect(explainerStub.calls[0]!.stage).toBe('高中');
+  });
+});
+
+describe('学段变更与讲解缓存（#330 审查）', () => {
+  const changeGrade = (item: string, grade: '初中' | '高中'): string | null => {
+    const category = categoryForItem(item);
+    return editItemCategory(getDb(), ensureStudentProfile().id, item, { grade, subject: category.subject, chapter: category.chapter });
+  };
+
+  it('分类改学段：解答与讲解缓存被清（配音级联），重新生成带新学段', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerState(item).state).toBe('ready');
+    expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
+    expect(changeGrade(item, '高中')).toBeNull();
+    expect(countRows('item_insight', item)).toBe(0);
+    expect(countRows('item_explainer', item)).toBe(0);
+    expect(countRows('item_explainer_audio')).toBe(0);
+    await drainInsightQueue();
+    expect(insightStub.explains.at(-1)!.stage).toBe('高中');
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
+    expect(explainerState(item).state).toBe('ready');
+  });
+
+  it('生成期间改分类：讲解不持久化、不消耗尝试（blocked: explainer.stage_changed），之后按新学段重生成', async () => {
+    const item = seed();
+    await readyInsight(item);
+    let changed = false;
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      if (!changed) { changed = true; changeGrade(item, '高中'); }
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerState(item).state).not.toBe('ready');
+    expect(countRows('item_explainer', item)).toBe(0);
+    expect(countRows('item_explainer_attempt', item)).toBe(0);
+    expect(countRows('item_explainer_audio')).toBe(0);
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
+    expect(blocked?.ruleCode).toBe('explainer.stage_changed');
+    // 解答按新学段重生成后，讲解也能重新就绪。
+    await drainInsightQueue();
+    expect(insightStub.explains.at(-1)!.stage).toBe('高中');
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
+    expect(explainerState(item).state).toBe('ready');
+  });
+
+  it('生成期间题目被删：不记 model_failed、trace 跳过', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      getDb().prepare('DELETE FROM error_item WHERE id=?').run(item);
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', q: item })).toHaveLength(0);
   });
 });

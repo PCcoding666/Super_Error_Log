@@ -79,8 +79,21 @@ export function editItemCategory(db: DatabaseSync, studentId: string, itemId: st
   // override; an untouched prefilled chapter stays computed, so a stage change can reclassify it.
   const keep = (value: string, shown: string, override: string | null): string | null =>
     override === null && value === shown ? null : value;
-  db.prepare('UPDATE item_category SET grade=?,subject=?,chapter=?,updated_at=CURRENT_TIMESTAMP WHERE item_id=? AND student_id=?')
-    .run(grade, keep(subject.trim(), current.subject, stored.subject), keep(chapter.trim(), current.chapter, stored.chapter), itemId, studentId);
+  db.exec('SAVEPOINT edit_item_category');
+  try {
+    db.prepare('UPDATE item_category SET grade=?,subject=?,chapter=?,updated_at=CURRENT_TIMESTAMP WHERE item_id=? AND student_id=?')
+      .run(grade, keep(subject.trim(), current.subject, stored.subject), keep(chapter.trim(), current.chapter, stored.chapter), itemId, studentId);
+    if (grade !== current.grade) {
+      // 学段变了：解答/讲解是按旧学段的方法生成的，删掉派生缓存让后台按新学段重生成（#330 审查）。
+      // 只删派生缓存；证据、备注、答案照片、尝试计数与 ai_trace 不动；配音随 item_explainer 外键级联删除。
+      db.prepare('DELETE FROM item_insight WHERE item_id=?').run(itemId);
+      db.prepare('DELETE FROM item_explainer WHERE item_id=?').run(itemId);
+    }
+    db.exec('RELEASE edit_item_category');
+  } catch (error) {
+    db.exec('ROLLBACK TO edit_item_category; RELEASE edit_item_category');
+    throw error;
+  }
   return null;
 }
 

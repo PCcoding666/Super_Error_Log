@@ -82,6 +82,9 @@ describe('writeExplainerScript：学段进材料，提示词带学段硬规则�
     expect(system).toContain('初中学段不得把高中独有工具');
     expect(system).toContain('作为唯一方法');
     expect(system).toContain('点到直线距离公式');
+    // 审查发现 4：insight 解法与学段不一致时的优先级——按学段重讲，但答案仍跟 insight 一致。
+    expect(system).toContain('insight 的解法与学段不一致时，按学段工具重讲');
+    expect(system).toContain('最终答案仍须与 insight.answer 一致');
     expect(result.run.promptVersion).toBe('explainer-v8');
   });
 

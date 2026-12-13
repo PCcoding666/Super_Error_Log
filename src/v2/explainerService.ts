@@ -12,7 +12,7 @@ import { AiError } from '../ai/errors.js';
 import type { ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
-import { stageForItem } from '../classification/itemCategories.js';
+import { stageForItem, type Stage } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, learningCard } from '../learning/sources.js';
 import { PreemptedError } from '../studentHost/parentPermit.js';
@@ -65,6 +65,14 @@ let busyWith: string | null = null;
 /** 北京自然日 YYYY-MM-DD：固定 +08:00 偏移（无夏令时），不用 UTC 日期。 */
 function beijingDay(at: number = Date.now()): string {
   return new Date(at + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** 读题目学段（#330）；题目已删除返回 null，走删除路径：不记失败、不耗尝试。 */
+function readStage(itemId: string): Stage | null {
+  try { return stageForItem(itemId); } catch (error) {
+    if (error instanceof Error && error.message === '题目不存在') return null;
+    throw error;
+  }
 }
 
 /** 现在还能不能开始一次尝试：配置 > 0 时，每题最近一小时或本学生今天（北京日）达到上限即拒绝；配置为 0 则不限制。 */
@@ -311,9 +319,15 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         return;
       }
 
-      attemptId = recordAttempt(itemId);
       // 学段（#330）：与解答请求同源（题目分类 grade），讲解按 insight 的学段解法讲。
-      const stage = stageForItem(itemId);
+      // 在记尝试之前读：题目已删除走过期路径，不消耗尝试、不记失败。
+      const stage = readStage(itemId);
+      if (stage === null) {
+        skipCurrentTrace();
+        db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
+        return;
+      }
+      attemptId = recordAttempt(itemId);
       let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true, stage });
       let validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) {
@@ -356,6 +370,23 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
       const audio = await synthesizeAll(script.lines, tts);
       const day = beijingDay();
+      // 生成期间学生改了分类学段（#330 审查）：不持久化、不消耗这次尝试，排回去按新学段重生成。
+      // 放在过期检查之前：改学段会连解答缓存一起清掉，先按学段变化处理才能退掉尝试计数。
+      const stageNow = readStage(itemId);
+      if (stageNow === null) {
+        skipCurrentTrace(); // 题目已删除：不记失败
+        try {
+          if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+          db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
+        } catch { /* 题目已不在 */ }
+        return;
+      }
+      if (stageNow !== stage) {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
+        if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+        db.prepare("UPDATE item_explainer SET status = 'queued', stage = NULL, updated_at = ? WHERE id = ?").run(now(), row.id);
+        return;
+      }
       // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
       const current = basisOf(itemId);
       if (!current || current.hash !== row.basis_hash) {

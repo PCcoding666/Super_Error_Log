@@ -18,7 +18,7 @@ import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import type { Insight } from '../ai/evidence.js';
 import type { InsightProvider } from '../ai/provider.js';
 import { getDb, newId, now } from '../db/connection.js';
-import { stageForItem } from '../classification/itemCategories.js';
+import { stageForItem, type Stage } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, getLearningSource, learningImageFragments, learningIncluded, materialStoreForItem } from '../learning/sources.js';
 import { readFragmentImage } from '../materials/media.js';
@@ -175,17 +175,27 @@ function recordInsight(itemId: string, hash: string, content: StoredInsight | nu
   } catch { /* 题目已不在 */ }
 }
 
+/** 读题目学段（#330）；题目已删除返回 null，走删除路径：不记失败、不耗尝试。 */
+function readStage(itemId: string): Stage | null {
+  try { return stageForItem(itemId); } catch (error) {
+    if (error instanceof Error && error.message === '题目不存在') return null;
+    throw error;
+  }
+}
+
 /** manual：学生点了重试；名额被前台抢走时原样排回去，不把学生的重试降成自动的。 */
 async function runInsight(itemId: string, basis: Basis, explainer: InsightProvider, manual = false): Promise<void> {
   running.set(itemId, basis.hash);
   try {
     await runWithTrace({ kind: 'insight', entityType: 'item', entityId: itemId }, async () => {
+      // 学段（#330）：题目分类 grade 优先，落库时已从学生档案 grade 取值；解法须落在该学段工具范围内。
+      const stage = readStage(itemId);
+      if (stage === null) { skipCurrentTrace(); return; } // 题目已删除：不记失败
       let content: StoredInsight | null = null;
       let error: string | null = null;
       try {
         const images = await questionImages(itemId);
-        // 学段（#330）：题目分类 grade 优先，落库时已从学生档案 grade 取值；解法须落在该学段工具范围内。
-        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true, stage: stageForItem(itemId) };
+        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true, stage };
         let value = (await explainer.explainItem(request)).value;
         // 答案栏和解题过程的结论对不上（#232）：这次记成失败（inconsistent），带上哪里不一致立即重解一次；
         // 还对不上也记失败，不给学生看、也不拿去做讲解视频。两次调用各记一行，自动尝试就此用完，不会再从头重来。
@@ -222,6 +232,14 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
           ruleCode: isRule ? 'explain.invalid_output' : null,
           ruleDetail: caught instanceof Error ? caught.message : undefined,
         });
+      }
+      // 生成期间学生改了分类学段（#330 审查）：本次结果不持久化，排回去按新学段重生成；#232 重解与重试路径不受影响。
+      const stageNow = readStage(itemId);
+      if (stageNow === null) { skipCurrentTrace(); return; } // 题目已删除：不记失败
+      if (stageNow !== stage) {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'insight.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
+        prioritizeInsight(itemId);
+        return;
       }
       recordInsight(itemId, basis.hash, content, error);
     });
