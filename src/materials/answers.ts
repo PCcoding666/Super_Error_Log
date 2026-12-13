@@ -6,7 +6,8 @@ import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { runWithTrace, skipCurrentTrace } from '../observability/aiTrace.js';
-import { answerBasis, assembledEffectiveStem, currentLink, dependenciesCurrent, effectiveFragmentCheck, readQuestion, type MaterialBasis } from './queries.js';
+import { contextQuestions, questionInPairedSet } from './answerSheet.js';
+import { answerBasis, assembledEffectiveStem, currentLink, dependenciesCurrent, readQuestion, type MaterialBasis } from './queries.js';
 import { createMaterialActionProvider, validateMaterialAnswer, type MaterialAnswerProvider, type MaterialProviderOptions } from './provider.js';
 const norm = (s: string) => s.replace(/\s+/gu, '');
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -218,15 +219,17 @@ export function importAnswerText(store: MaterialStore, documentId: string, text:
 }
 export function answerEligibility(store: MaterialStore, questionId: string): string | null {
     const q = requireQuestion(store, questionId);
-    if (q.missing.includes('stem'))
+    const parents = questionInPairedSet(store, q) ? contextQuestions(q, store.listQuestions()) : [];
+    const stem = assembledEffectiveStem(store, q);
+    if (!stem.some(f => f.role === 'question' && f.text.trim()))
         return '缺少题干';
-    if (q.missing.includes('diagram'))
+    if (q.missing.includes('diagram') || parents.some(p => p.missing.includes('diagram')))
         return '缺少所需图形';
-    if (q.unresolved.length)
+    if (q.unresolved.length || parents.some(p => p.unresolved.length))
         return '材料关联待确定';
-    if (q.stem.some(f => effectiveFragmentCheck(store, q.id, f.fragmentId) !== 'passed'))
+    if (stem.some(f => f.check !== 'passed' || f.uncertainties.length > 0))
         return '题干或图形尚未通过检查';
-    if (q.stem.length > 32 || q.stem.reduce((n, f) => n + f.text.length, 0) > 40000 || q.stem.filter(f => f.role === 'diagram').length > 8)
+    if (stem.length > 32 || stem.reduce((n, f) => n + f.text.length, 0) > 40000 || stem.filter(f => f.role === 'diagram').length > 8)
         return '题目材料超过单次处理上限，请拆分材料';
     return null;
 }

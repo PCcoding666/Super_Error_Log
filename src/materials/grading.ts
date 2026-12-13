@@ -1,4 +1,4 @@
-import { decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet } from './answerSheet.js';
+import { contextQuestions, decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet } from './answerSheet.js';
 import { decisiveTeacherMark, inclusionIntent, questionIntakeVerdict, syncMaterialLearning } from './learning.js';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
@@ -28,8 +28,9 @@ function candidate(store:MaterialStore,id:string,chosen?:string):{reason:string}
  if(answersConflict(answers))return {reason:'参考答案冲突'};
  const scopes=new Set([...q.stem.filter(f=>f.role==='question'),...work].map(f=>f.subpart));
  if(answers.length&&![...scopes].every(scope=>answers.some(a=>a.subpart===null||a.subpart===scope)))return {reason:'所选答案未覆盖整题及本次作答的小问'};
- if(q.stem.filter(f=>f.role==='diagram').length+work.length>16||q.stem.length+work.length>32||[...q.stem,...work].reduce((n,f)=>n+f.text.length,0)+answers.reduce((n,a)=>n+a.text.length,0)>40000)return {reason:'题目和作答超过单次处理上限，请拆分材料'};
- const basis=gradeBasis(store,id,a.id,ids);return {basis,input:{questionId:id,attemptId:a.id,stem:assembledEffectiveStem(store,q),work,answers,original:basis,answerBasis:answerBasis(store,id)}};
+ const stem=assembledEffectiveStem(store,q);
+ if(stem.filter(f=>f.role==='diagram').length+work.length>16||stem.length+work.length>32||[...stem,...work].reduce((n,f)=>n+f.text.length,0)+answers.reduce((n,a)=>n+a.text.length,0)>40000)return {reason:'题目和作答超过单次处理上限，请拆分材料'};
+ const basis=gradeBasis(store,id,a.id,ids);return {basis,input:{questionId:id,attemptId:a.id,stem,work,answers,original:basis,answerBasis:answerBasis(store,id)}};
 }
 export function requestGrades(store:MaterialStore,jobs:MaterialJobs,input:BatchRequest & {attemptByQuestion?:Record<string,string>}):BatchAction {
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId))invalid('请求键必须是 UUID。');
@@ -113,6 +114,10 @@ export function questionHasStudentWork(question: QuestionBundle): boolean {
 
 function hasReadableIntakeStem(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
   if (question.missing.includes('diagram') || question.unresolved.length) return false;
+  if (store && questionInPairedSet(store, question)) {
+    const parents = contextQuestions(question, allQuestions ?? store.listQuestions());
+    if (parents.some(parent => parent.missing.includes('diagram') || parent.unresolved.length > 0)) return false;
+  }
   const combined = stemForIntake(question, store, allQuestions);
   const stems = combined.filter(fragment => fragment.role === 'question');
   if (!stems.length || stems.some(fragment => !readableForIntake(fragment, true))) return false;

@@ -12,7 +12,7 @@ import { MaterialStore } from '../../src/materials/store.js';
 import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
-import { generateAnswer } from '../../src/materials/answers.js';
+import { generateAnswer, requestAnswers } from '../../src/materials/answers.js';
 import { gradeQuestion, intakeVerdict } from '../../src/materials/grading.js';
 import { assembledQuestionTexts } from '../../src/materials/answerSheet.js';
 import { includeQuestions, questionIntakeVerdict } from '../../src/materials/learning.js';
@@ -304,5 +304,50 @@ describe('answer sheet joined to paper subparts', () => {
     expect(f.db.prepare("SELECT count(*) n FROM material_job WHERE kind IN ('grade','answer')").get()).toEqual({ n: 0 });
     const q18 = f.store.listQuestions().find(item => item.number === '18')!;
     expect(intakeVerdict(q18, f.store)).toEqual({ verdict: 'confirm', preselected: false });
+  });
+
+  it('rejects manual and intake answer/grade when a paired parent stem failed inspection or is missing a required diagram', async () => {
+    const f = await fixture();
+    const answerRun = { stage: 'material_answer' as const, model: 'synthetic', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false as const, promptVersion: 'test' };
+    const provider = {
+      answer: async (input: { fragments: Fragment[] }) => ({ text: '合成参考答案', fragmentIds: input.fragments.map(item => item.fragmentId), run: answerRun }),
+      grade: async () => { throw new Error('must not grade when parent stem is unverified or missing diagram'); },
+    };
+    f.jobs.register('grade', (id, signal) => gradeQuestion(f.store, provider, id, signal));
+    f.jobs.register('answer', (id, signal) => generateAnswer(f.store, provider, id, signal));
+
+    const sheet = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 'sheet.jpg', bytes: await f.jpeg('#eee'), hints: { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'answer_sheet' } });
+    const paper = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 'paper.jpg', bytes: await f.jpeg('#ddd'), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'paper' } });
+
+    const sheetExtraction = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'student_work', 'WRONG 20(1)', '20', '(1)', 0),
+      fragment(f.uploads, sheet.assetId, 'student_work', 'WRONG 21(1)', '21', '(1)', 1),
+    ], 1);
+    const paperExtraction = extraction(paper.assetId, [
+      // Q20 parent failed check, child passed
+      { ...fragment(f.uploads, paper.assetId, 'question', '20. 模糊父题干。', '20', null, 0), check: 'failed' },
+      fragment(f.uploads, paper.assetId, 'question', '(1) 清晰子题干。', '20', '(1)', 1),
+      // Q21 parent requires diagram but diagram is missing, child passed
+      { ...fragment(f.uploads, paper.assetId, 'question', '21. 如图所示共用题干。', '21', null, 2), requiresDiagram: true },
+      fragment(f.uploads, paper.assetId, 'question', '(1) 清晰子题干。', '21', '(1)', 3),
+    ], 2);
+
+    f.jobs.register('extract', (id, signal) => extractMaterial(f.store, {
+      extract: async () => ({ ...sheetExtraction, set: [sheetExtraction, paperExtraction] }),
+    }, id, signal, undefined, f.jobs));
+    await f.jobs.resume();
+    await expect.poll(() => JSON.stringify(f.db.prepare('SELECT state FROM material_job WHERE id=?').get(sheet.job.id)), { timeout: 5_000 }).toBe(JSON.stringify({ state: 'succeeded' }));
+
+    // Intake must not grade either child when its parent failed check or is missing a diagram.
+    expect(f.db.prepare("SELECT count(*) n FROM material_job WHERE kind IN ('grade','answer')").get()).toEqual({ n: 0 });
+    const q20_1 = f.store.listQuestions().find(item => item.number === '20' && item.stem.some(s => s.subpart === '(1)'))!;
+    const q21_1 = f.store.listQuestions().find(item => item.number === '21' && item.stem.some(s => s.subpart === '(1)'))!;
+    // Manual requestAnswers must also skip both children with clear reasons.
+    const manual = requestAnswers(f.store, f.jobs, { requestId: randomUUID(), questionIds: [q20_1.id, q21_1.id] });
+    expect(manual.jobs).toEqual([]);
+    expect(manual.skipped).toEqual(expect.arrayContaining([
+      { questionId: q20_1.id, reason: '题干或图形尚未通过检查' },
+      { questionId: q21_1.id, reason: '缺少所需图形' },
+    ]));
   });
 });
