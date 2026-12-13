@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { restoreRemoved } from '../../client/src/lib/detailRemoval.js';
 import {
   INTAKE_UNDO_TTL_MS, clearIntakeRemovals, intakeRemovalSnapshot, stageIntakeRemoval,
   subscribeIntakeRemoval, subscribeIntakeChange, notifyIntakeChange, takeIntakeRemoval, finishIntakeRemoval,
@@ -196,4 +197,56 @@ it('可重放的乱序序列：失败、过期、重复点击或切换学生都�
       expect(entry.expiresAt).toBeGreaterThan(now);
     }
   }
+});
+
+describe('同一道题的两次移出与撤销', () => {
+  it('不等旧回执，旧失败不能报错或解除新操作的防连点保护', async () => {
+    const calls: string[] = [];
+    const notify = vi.fn();
+    const reload = async (): Promise<void> => {};
+    let releaseOld!: () => void;
+    let releaseNew!: () => void;
+    const first = new Promise<void>(resolve => { releaseOld = resolve; });
+    const second = new Promise<void>(resolve => { releaseNew = resolve; });
+    stageIntakeRemoval('again', 0);
+    const old = restoreRemoved(takeIntakeRemoval(1), async id => {
+      calls.push(id);
+      await first;
+      throw new Error('旧回执丢失');
+    }, notify, reload);
+    stageIntakeRemoval('again', 2);
+    const current = restoreRemoved(takeIntakeRemoval(3), async id => {
+      calls.push(id);
+      await second;
+    }, notify, reload);
+    try {
+      expect(calls).toEqual(['again', 'again']);
+      releaseOld();
+      await old;
+      expect(notify).not.toHaveBeenCalled();
+      await restoreRemoved(['again'], async id => { calls.push(id); }, notify, reload);
+      expect(calls).toEqual(['again', 'again']);
+    } finally {
+      releaseOld();
+      releaseNew();
+      await Promise.all([old, current]);
+    }
+  });
+
+  it('同题有更新的移出时旧批次不再补发，也不把过时的失败变成重试提示', async () => {
+    const calls: string[] = [];
+    const notify = vi.fn();
+    const batch = restoreRemoved(['failed', 'middle', 'stale', 'other'], async id => {
+      calls.push(id);
+      if (id === 'failed' || id === 'other') throw new Error('network');
+      if (id === 'middle') {
+        stageIntakeRemoval('failed', 10);
+        stageIntakeRemoval('stale', 11);
+      }
+    }, notify, async () => {});
+    await batch;
+    expect(calls).toEqual(['failed', 'middle', 'other']);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('1 道题没能恢复，可以再试一次。', ['other']);
+    expect(takeIntakeRemoval(12)).toEqual(['failed', 'stale']);
+  });
 });

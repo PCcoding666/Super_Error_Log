@@ -8,6 +8,8 @@
  * 清空，上一位学生的撤销不会带给下一位。服务端恢复同样按当前学生校验归属，跨学生 / 跨题无法误恢复。
  */
 
+import { supersedeRestore } from './detailRemoval.js';
+
 /** 每题从成功时刻起的可撤销时长。轮询、切页、重新进入都不续时。 */
 export const INTAKE_UNDO_TTL_MS = 6000;
 
@@ -47,6 +49,7 @@ export function notifyIntakeChange(change: IntakeChange): void {
 
 /** 仅在确认移出目标题后登记一次，返回操作编号。同一题再次移出会换成新的操作和截止时间。 */
 export function stageIntakeRemoval(itemId: string, now: number): number {
+  supersedeRestore(itemId);
   inFlight.delete(itemId);
   const op = ++sequence;
   entries.set(itemId, { op, itemId, expiresAt: now + INTAKE_UNDO_TTL_MS });

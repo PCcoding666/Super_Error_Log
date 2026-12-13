@@ -13,7 +13,7 @@ import { StageGate } from '../components/StageGate';
 import { api } from '../lib/api';
 import { presentActionSheet } from '../lib/sheets';
 import { useRemovalTarget } from '../lib/useRemovalTarget';
-import { restoreRemoved } from '../lib/detailRemoval';
+import { restoreRemoved, supersedeRestore } from '../lib/detailRemoval';
 import { useIntakeRemovalUndo } from '../lib/useIntakeRemovalUndo';
 import { IntakeRemovalUndo } from '../components/IntakeRemovalUndo';
 import { useLoad, useLocalPreference } from '../lib/hooks';
@@ -148,6 +148,7 @@ export function HomePage(): ReactNode {
   const discard = async (ids: string[]): Promise<void> => {
     try {
       const result = await api.discard(ids);
+      for (const id of result.removed) supersedeRestore(id);
       showToast(result.removed.length ? `已移除 ${result.removed.length} 道` : (result.failed[0]?.message ?? '没有移除'), result.removed.length ? result.removed : undefined);
     } catch (caught) { showToast(caught instanceof Error ? caught.message : '没有移除'); }
     leaveSelect();

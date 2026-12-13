@@ -500,3 +500,97 @@ test('撤销恢复未完成就点完成：首页先按未恢复内容加载，�
     await g.close();
   }
 });
+
+test('旧恢复响应未返回时同题再次移出并撤销：新操作必须真正提交并恢复，不吞掉学生内容', async ({ page }) => {
+  test.setTimeout(240_000);
+  const marker = 'BLOCKED-UNDO';
+  const g = await materialGateway({ pages: [{ parts: [
+    ...filed(marker, 1),
+    { role: 'question', number: '2', text: 'BLOCKED-PENDING 计算 2+2。' },
+  ] }] });
+  const { discards, restores } = collectors(page);
+  let releaseGate!: () => void;
+  const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+  let gateReleased = false;
+  const release = (): void => { if (!gateReleased) { gateReleased = true; releaseGate(); } };
+  let serverApplied!: () => void;
+  const applied = new Promise<void>(resolve => { serverApplied = resolve; });
+  let routed = false;
+  try {
+    await login(page, g.base, g.codes[0]!);
+    await uploadAndWait(page, g, 2);
+    await fileChecked(page, 1);
+
+    // 学生自己的笔记：跨过两次移出 / 恢复后必须原样可读。
+    const noteText = '第二次撤销也要保住这条笔记。';
+    await question(page, marker).getByText(new RegExp(marker)).tap();
+    const note = page.getByRole('textbox', { name: '我的笔记', exact: true });
+    await note.fill(noteText);
+    await expect(page.getByTestId('remark-status')).toHaveText('已保存');
+    await page.goBack();
+    await expect(page).toHaveURL(/\/s\/new$/);
+
+    // 第一次移出并从录入页撤销。
+    await tapDelete(page, marker);
+    await expect(question(page, marker)).toHaveCount(0);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+    await expect.poll(() => discards.length).toBe(1);
+    const itemId = discards[0]!;
+
+    // 第一次恢复真实转发到网关（服务端已生效），但把响应扣在 gate 后面。
+    await page.route('**/s/api/items/*/restore', async route => {
+      if (routed) return route.continue();
+      routed = true;
+      const response = await route.fetch();
+      serverApplied();
+      await gate;
+      await route.fulfill({ response });
+    });
+    const sent = page.waitForRequest('**/s/api/items/*/restore');
+    await undoButton(page).tap();
+    await sent;
+    await applied;
+    await expect.poll(() => restores).toEqual([itemId]);
+
+    // 恢复已生效但响应仍在途中：经首页（待加入候选提示）再回录入页，列表先显示恢复后的题目。
+    await page.getByTestId('intake-done').tap();
+    await expect(page).toHaveURL(/\/s\/?$/);
+    await expect(page.getByTestId('item-card').filter({ hasText: marker })).toBeVisible();
+    await expect(page.getByTestId('intake-hint')).toBeVisible();
+    await page.getByTestId('intake-hint').tap();
+    await expect(page).toHaveURL(/\/s\/new$/);
+    const restoredFirst = question(page, marker);
+    await expect(restoredFirst).toBeVisible();
+    await expect(restoredFirst.getByTestId('intake-filed-tag')).toHaveText('已加入');
+    await expect(page.getByTestId('pick-candidate').filter({ hasText: 'BLOCKED-PENDING' })).toBeVisible();
+
+    // 从录入页再次移出同一题，再点新的撤销：旧请求仍占用同题。
+    await tapDelete(page, marker);
+    await expect(question(page, marker)).toHaveCount(0);
+    await expect(banner(page)).toContainText('从录入页移出 1 道');
+    await expect.poll(() => discards).toEqual([itemId, itemId]);
+    await undoButton(page).tap();
+
+    // 旧回执仍未到达时，新撤销必须独立提交。连点防重只属于同一次移出。
+    await expect.poll(() => restores, { timeout: 15_000 }).toEqual([itemId, itemId]);
+    release();
+
+    const restored = question(page, marker);
+    await expect(restored).toBeVisible();
+    await expect(restored.getByTestId('intake-filed-tag')).toHaveText('已加入');
+    await expect(banner(page)).toHaveCount(0);
+    await expect(page.getByTestId('pick-candidate').filter({ hasText: 'BLOCKED-PENDING' })).toHaveCount(1);
+    expect(discards).toEqual([itemId, itemId]);
+    expect(restores).toEqual([itemId, itemId]);
+
+    // 恢复的是学生原来那道题，笔记仍在。
+    await restored.getByText(new RegExp(marker)).tap();
+    await expect(note).toHaveValue(noteText);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/s\/new$/);
+    await expect(question(page, marker)).toBeVisible();
+  } finally {
+    release();
+    await g.close();
+  }
+});
