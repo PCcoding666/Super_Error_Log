@@ -1,4 +1,4 @@
-import { assembledEffectiveStem, assembledQuestionTexts, decisiveMarks, pageKindOf, questionInPairedSet } from './answerSheet.js';
+import { assembledQuestionTexts, decisiveMarks, pageKindOf, questionInPairedSet } from './answerSheet.js';
 import { expectedIntakeStem, readIntakeProgress } from './intakeProgressState.js';
 import { SUBJECTS, type Subject } from '../domain/types.js';
 import { newId, now } from '../db/connection.js';
@@ -10,7 +10,7 @@ import { unsupportedSubject } from './subjects.js';
 import { fullMarksOf, markFragmentVerdict, teacherMarkMeansRight } from './markText.js';
 import { matchPepChapter } from '../classification/pepTextbook.js';
 export { canonicalMarkText, fullMarksOf, markDecidesOutcome, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
-import { diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId } from './queries.js';
+import { assembledEffectiveStem, diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId } from './queries.js';
 
 /** Intent is retained on original identities. Association combines choices with exclusion priority.
  * An explicit choice on the merged question updates its entire current alias family; undo then

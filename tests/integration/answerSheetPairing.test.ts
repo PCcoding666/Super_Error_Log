@@ -260,5 +260,49 @@ describe('answer sheet joined to paper subparts', () => {
     // Filing Q17(1) (parent-only stem) succeeds and creates an error_item with the parent stem text.
     expect(includeQuestions(f.store, [{ questionId: q17_1.id, revision: q17_1.revision }])).toEqual({ included: 1, skipped: 0 });
     expect(f.store.getQuestion(q17_1.id)!.itemId).toBeTruthy();
+
+    // Editing the shared parent context stem of Q16 invalidates Q16(2)'s inherited answer & grade immediately.
+    const parent16 = by('16', null)!;
+    const parentStem = parent16.stem.find(item => item.role === 'question')!;
+    const revisedParentStem = { ...parentStem, revision: parentStem.revision + 1, text: '16. 修订后的共用条件。' };
+    f.store.putFragment(revisedParentStem);
+    f.store.linkFragment(revisedParentStem.fragmentId, revisedParentStem.revision, { questionId: parent16.id, attemptId: null });
+    const afterEdit = f.store.getQuestion(q16_2.id)!;
+    expect(afterEdit.grades.every(grade => grade.stale)).toBe(true);
+    expect(afterEdit.answers.every(answer => answer.stale)).toBe(true);
+    expect(intakeVerdict(afterEdit, f.store)).toEqual({ verdict: 'confirm', preselected: false });
+  });
+
+  it('does not fall back to paper scratch work when the formal answer-sheet attempt is unreadable, and does not label unreadable work unanswered', async () => {
+    const f = await fixture();
+    const answerRun = { stage: 'material_answer' as const, model: 'synthetic', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false as const, promptVersion: 'test' };
+    const gradeRun = { stage: 'material_grade' as const, model: 'synthetic', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false as const, promptVersion: 'test' };
+    const provider = {
+      answer: async (input: { fragments: Fragment[] }) => ({ text: '合成参考答案', fragmentIds: input.fragments.map(item => item.fragmentId), run: answerRun }),
+      grade: async () => { throw new Error('must not grade scratch work when formal sheet work is unreadable'); },
+    };
+    f.jobs.register('grade', (id, signal) => gradeQuestion(f.store, provider, id, signal));
+    f.jobs.register('answer', (id, signal) => generateAnswer(f.store, provider, id, signal));
+
+    const sheet = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 'sheet.jpg', bytes: await f.jpeg('#eee'), hints: { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'answer_sheet' } });
+    const paper = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 'paper.jpg', bytes: await f.jpeg('#ddd'), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'paper' } });
+
+    const sheetExtraction = extraction(sheet.assetId, [
+      { ...fragment(f.uploads, sheet.assetId, 'student_work', '', '18', null, 0), check: 'failed' },
+    ], 1);
+    const paperExtraction = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '18. 合成草稿与模糊答题卡题。', '18', null, 0),
+      fragment(f.uploads, paper.assetId, 'student_work', 'WRONG readable paper scratch', '18', null, 1),
+    ], 2);
+
+    f.jobs.register('extract', (id, signal) => extractMaterial(f.store, {
+      extract: async () => ({ ...sheetExtraction, set: [sheetExtraction, paperExtraction] }),
+    }, id, signal, undefined, f.jobs));
+    await f.jobs.resume();
+    await expect.poll(() => JSON.stringify(f.db.prepare('SELECT state FROM material_job WHERE id=?').get(sheet.job.id)), { timeout: 5_000 }).toBe(JSON.stringify({ state: 'succeeded' }));
+
+    expect(f.db.prepare("SELECT count(*) n FROM material_job WHERE kind IN ('grade','answer')").get()).toEqual({ n: 0 });
+    const q18 = f.store.listQuestions().find(item => item.number === '18')!;
+    expect(intakeVerdict(q18, f.store)).toEqual({ verdict: 'confirm', preselected: false });
   });
 });

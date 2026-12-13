@@ -1,8 +1,9 @@
-import { assembledEffectiveStem, contextQuestions, effectivePageKindOf, isContextQuestion, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
+import { contextQuestions, effectivePageKindOf, isContextQuestion, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
 import type { CaptureHints, Fragment, QuestionBundle } from '../materials/contracts.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
 import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
 import { inclusionIntents } from '../materials/learning.js';
+import { assembledEffectiveStem } from '../materials/queries.js';
 import type { MaterialStore } from '../materials/store.js';
 import { stemFirstSentence } from './views/materials.js';
 import type { IntakeCandidate, IntakeGroup, IntakeQuestion } from './apiTypes.js';

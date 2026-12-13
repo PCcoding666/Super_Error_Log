@@ -1,4 +1,4 @@
-import { assembledEffectiveStem, decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet } from './answerSheet.js';
+import { decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet } from './answerSheet.js';
 import { decisiveTeacherMark, inclusionIntent, questionIntakeVerdict, syncMaterialLearning } from './learning.js';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
@@ -8,7 +8,7 @@ import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { answerEligibility, answersConflict, generateAnswerForBasis, selectedAnswerIds } from './answers.js';
-import { answerBasis, dependenciesCurrent, effectiveFragmentCheck, effectiveQuestionStem, gradeBasis, readQuestion, type MaterialBasis } from './queries.js';
+import { answerBasis, assembledEffectiveStem, dependenciesCurrent, effectiveFragmentCheck, gradeBasis, readQuestion, type MaterialBasis } from './queries.js';
 import { blocksProvisionalGrade, createMaterialActionProvider, validateMaterialGrade, type MaterialGradingProvider, type MaterialProviderOptions } from './provider.js';
 import { unsupportedSubject } from './subjects.js';
 import { runWithTrace } from '../observability/aiTrace.js';
@@ -29,7 +29,7 @@ function candidate(store:MaterialStore,id:string,chosen?:string):{reason:string}
  const scopes=new Set([...q.stem.filter(f=>f.role==='question'),...work].map(f=>f.subpart));
  if(answers.length&&![...scopes].every(scope=>answers.some(a=>a.subpart===null||a.subpart===scope)))return {reason:'所选答案未覆盖整题及本次作答的小问'};
  if(q.stem.filter(f=>f.role==='diagram').length+work.length>16||q.stem.length+work.length>32||[...q.stem,...work].reduce((n,f)=>n+f.text.length,0)+answers.reduce((n,a)=>n+a.text.length,0)>40000)return {reason:'题目和作答超过单次处理上限，请拆分材料'};
- const basis=gradeBasis(store,id,a.id,ids);return {basis,input:{questionId:id,attemptId:a.id,stem:effectiveQuestionStem(store,id),work,answers,original:basis,answerBasis:answerBasis(store,id)}};
+ const basis=gradeBasis(store,id,a.id,ids);return {basis,input:{questionId:id,attemptId:a.id,stem:assembledEffectiveStem(store,q),work,answers,original:basis,answerBasis:answerBasis(store,id)}};
 }
 export function requestGrades(store:MaterialStore,jobs:MaterialJobs,input:BatchRequest & {attemptByQuestion?:Record<string,string>}):BatchAction {
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(input.requestId))invalid('请求键必须是 UUID。');
@@ -107,7 +107,7 @@ function stemForIntake(question: QuestionBundle, store?: MaterialStore, allQuest
 
 export function questionHasStudentWork(question: QuestionBundle): boolean {
   return question.attempts.some(attempt =>
-    attempt.fragments.some(fragment => (fragment.role === 'student_work' || fragment.role === 'correction') && fragment.text.trim().length > 0),
+    attempt.fragments.some(fragment => fragment.role === 'student_work' || fragment.role === 'correction'),
   );
 }
 

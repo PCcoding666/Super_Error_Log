@@ -6,7 +6,7 @@ import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { runWithTrace, skipCurrentTrace } from '../observability/aiTrace.js';
-import { answerBasis, currentLink, dependenciesCurrent, effectiveFragmentCheck, readQuestion, type MaterialBasis } from './queries.js';
+import { answerBasis, assembledEffectiveStem, currentLink, dependenciesCurrent, effectiveFragmentCheck, readQuestion, type MaterialBasis } from './queries.js';
 import { createMaterialActionProvider, validateMaterialAnswer, type MaterialAnswerProvider, type MaterialProviderOptions } from './provider.js';
 const norm = (s: string) => s.replace(/\s+/gu, '');
 const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
@@ -275,7 +275,7 @@ export function requestAnswers(store: MaterialStore, jobs: MaterialJobs, input: 
             continue;
         }
         try {
-            const job = jobs.enqueue('answer', basis.id, input.requestId, basis.basisKey, { input: { questionId: basis.id, stem: requireQuestion(store, basis.id).stem }, dependencies: basis.dependencies, persistJob: job => save({ ...result, jobs: [...result.jobs, job] }) });
+            const job = jobs.enqueue('answer', basis.id, input.requestId, basis.basisKey, { input: { questionId: basis.id, stem: assembledEffectiveStem(store, requireQuestion(store, basis.id)) }, dependencies: basis.dependencies, persistJob: job => save({ ...result, jobs: [...result.jobs, job] }) });
             result.jobs.push(job);
         }
         catch (error) {

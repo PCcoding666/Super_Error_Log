@@ -1,5 +1,4 @@
 import type { CaptureHints, CapturePageKind, Fragment, QuestionBundle } from './contracts.js';
-import { effectiveQuestionStem } from './queries.js';
 import type { MaterialStore } from './store.js';
 
 /** A page the student tagged, or a page whose extracted roles make the kind obvious. */
@@ -174,44 +173,34 @@ export function decisiveMarks(store: MaterialStore, question: QuestionBundle): F
 }
 
 /**
- * Stem fragments with parent context stems prepended for paired sets (paper + answer sheet).
- * Keeps fragment order and deduplicates by fragmentId.
- */
-export function assembledEffectiveStem(store: MaterialStore, question: QuestionBundle, allQuestions?: readonly QuestionBundle[]): Fragment[] {
-  const own = effectiveQuestionStem(store, question.id);
-  if (!questionInPairedSet(store, question)) return own;
-  const parents = contextQuestions(question, allQuestions ?? store.listQuestions());
-  if (!parents.length) return own;
-  const seen = new Set<string>();
-  const combined: Fragment[] = [];
-  for (const fragment of [...parents.flatMap(parent => effectiveQuestionStem(store, parent.id)), ...own]) {
-    if (seen.has(fragment.fragmentId)) continue;
-    seen.add(fragment.fragmentId);
-    combined.push(fragment);
-  }
-  return combined;
-}
-
-/**
- * Attempt used for intake auto-grading. In a paired set where the paper has scratch work
- * and the answer sheet has the formal work, the unique answer-sheet attempt wins.
+ * Attempt used for intake auto-grading. Determine the authoritative attempt from ALL available
+ * attempts BEFORE checking readability: in a paired set where the paper has scratch work and the
+ * answer sheet has a formal attempt, answer-sheet precedence applies even when the sheet attempt
+ * is unreadable (so scratch work can never substitute for an unreadable formal answer).
  */
 export function decisiveIntakeAttempt(
   store: MaterialStore | undefined,
   question: QuestionBundle,
   readableWork: (fragment: Fragment) => boolean,
 ): QuestionBundle['attempts'][number] | null {
-  const attempts = question.attempts.filter(attempt =>
-    attempt.fragments.some(fragment => fragment.role === 'student_work' && readableWork(fragment)),
+  const withWork = question.attempts.filter(attempt =>
+    attempt.fragments.some(fragment => fragment.role === 'student_work'),
   );
-  if (attempts.length === 1) return attempts[0]!;
-  if (attempts.length > 1 && store && questionInPairedSet(store, question)) {
-    const sheetAttempts = attempts.filter(attempt =>
+  if (!withWork.length) return null;
+  let chosen: QuestionBundle['attempts'][number] | null = null;
+  if (store && questionInPairedSet(store, question)) {
+    const sheetAttempts = withWork.filter(attempt =>
       attempt.fragments.some(fragment => fragment.role === 'student_work' && effectivePageKindOf(store, fragment.assetId) === 'answer_sheet'),
     );
-    if (sheetAttempts.length === 1) return sheetAttempts[0]!;
+    if (sheetAttempts.length > 0) chosen = sheetAttempts.length === 1 ? sheetAttempts[0]! : null;
+    else chosen = withWork.length === 1 ? withWork[0]! : null;
+  } else {
+    chosen = withWork.length === 1 ? withWork[0]! : null;
   }
-  return null;
+  if (!chosen) return null;
+  const studentWork = chosen.fragments.filter(fragment => fragment.role === 'student_work');
+  if (!studentWork.length || studentWork.some(fragment => !readableWork(fragment))) return null;
+  return chosen;
 }
 
 export function assembledQuestionTexts(store: MaterialStore, question: QuestionBundle): string[] {

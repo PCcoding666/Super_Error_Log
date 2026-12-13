@@ -38,8 +38,9 @@ import { explainerAudio, explainerState, requestExplainer } from '../v2/explaine
 import { canDiscardV2Item, discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
-import { assembledEffectiveStem, assembledQuestionTexts } from '../materials/answerSheet.js';
+import { assembledQuestionTexts } from '../materials/answerSheet.js';
 import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
+import { assembledEffectiveStem } from '../materials/queries.js';
 import { excludeQuestions, includeQuestions, inclusionIntents, markedRight, materialIntakeSummary, notYetIncluded, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../materials/learning.js';
 import { ASSET_PAGE_SIZE, createdAtRangeSql, DayFilterError, instantInRange, parseAssetDayFilter, type AssetDayFilter } from '../materials/dayFilter.js';
 import { unsupportedSubject, UNSUPPORTED_SUBJECT_MESSAGE } from '../materials/subjects.js';
