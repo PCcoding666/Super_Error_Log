@@ -580,6 +580,44 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
 });
 
+test('参考答案与你写的：公式排版、原文逐字保留（#329）', async ({ page }) => {
+  await pair(page);
+  // 单跑（-g）时错题本是空的：自传一张偏红合成照片造题；整串跑时已有题，不额外加题（后面 spec 的数量断言不受影响）。
+  await expect(page.getByTestId('item-card').first().or(page.getByText('拍下试卷，选出想收进错题本的题。'))).toBeVisible();
+  let card = page.getByTestId('item-card').filter({ hasText: '对称轴' });
+  if (await card.count() === 0) {
+    const camera = page.locator('#home-capture-input:visible, #camera-input:visible').last();
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), camera.click()]);
+    await chooser.setFiles([await synthetic('#efb7b2')]);
+    await expect.poll(() => url(page)).toBe('/s/new');
+    await expect(page.locator('section.intake-photo[data-state="done"]').getByTestId('intake-question')).toHaveCount(3, { timeout: 40_000 });
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => url(page)).toMatch(/^\/s\/?$/);
+    card = page.getByTestId('item-card').filter({ hasText: '对称轴' });
+  }
+  await card.first().click();
+  await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
+  // 你写的（Unicode 公式）在记录弹层走排版路径，不再 <pre> 直显；原文可查看。
+  await page.getByTestId('item-work').click();
+  const trace = page.getByTestId('trace-sheet');
+  await expect(trace.locator('.answer-content math')).not.toHaveCount(0);
+  await trace.locator('.answer-original summary').click();
+  // 串跑时首道二次函数题的 n 不固定，断言与 n 无关的原文特征。
+  await expect(trace.locator('.answer-original pre')).toContainText('x = √');
+  await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
+  await expect(trace).toHaveClass(/overlay-hidden/);
+  // 解答弹层的参考答案：$…$ / $$…$$ 排成 MathML，排版内容里不得出现 $。
+  await page.getByTestId('item-answer').click();
+  const sheet = page.getByTestId('solution-sheet').filter({ visible: true });
+  const ref = sheet.locator('section.sheet-card').filter({ hasText: '照片里的参考答案' });
+  await expect(ref.locator('.answer-content math')).not.toHaveCount(0);
+  await expect(ref.locator('.answer-content')).not.toContainText('$');
+  await ref.locator('.answer-original summary').click();
+  await expect(ref.locator('.answer-original pre')).toContainText('$x = ');
+  await expect(ref.locator('.answer-original pre')).toContainText('$$x = \\frac{');
+  await page.getByTestId('solution-close').click();
+});
+
 // ---------- 安卓：「添加到桌面」的壳没有文件选择器 ----------
 const ANDROID_SHELL = 'Mozilla/5.0 (Linux; U; Android 14; zh-cn; 23013RK75C Build/UKQ1.230804.001) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/118.0.0.0 Mobile Safari/537.36 XiaoMi/MiuiBrowser/18.4.30';
 test.describe('安卓桌面图标壳', () => {
