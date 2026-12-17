@@ -279,11 +279,26 @@ describe('durable material scheduling', () => {
       ]);
       if (!recovered) throw transient();
     });
-    const ticket = f.jobs.enqueue('answer', f.question, randomUUID(), 'basis'); await settled(f.jobs, ticket.id, 'failed');
-    expect(f.jobs.execution(ticket.id).stages.b).toMatchObject({ state: 'succeeded', attempts: 1, result: 'validated b' });
-    expect(cDuringARetry!).toMatchObject({ state: 'failed', attempts: 1, nextAttemptAt: expect.any(Number) });
-    expect(f.jobs.execution(ticket.id).stages.c).toMatchObject({ state: 'succeeded', attempts: 2, result: 'c' });
-    recovered = true; f.jobs.retry(ticket.id, randomUUID()); await settled(f.jobs, ticket.id, 'succeeded');
+    // A retries at 30 ms. C fails at 15 ms, so its own retry is due at 45 ms.
+    // A busy runner can otherwise resume both timers after that second deadline.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      const start = Date.now();
+      const ticket = f.jobs.enqueue('answer', f.question, randomUUID(), 'basis');
+      await vi.advanceTimersByTimeAsync(30);
+      expect(f.jobs.execution(ticket.id).stages.b).toMatchObject({ state: 'succeeded', attempts: 1, result: 'validated b' });
+      expect(cDuringARetry).toMatchObject({ state: 'failed', attempts: 1, nextAttemptAt: start + 45 });
+      expect(cCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(15);
+      expect(f.jobs.get(ticket.id)?.state).toBe('failed');
+      expect(f.jobs.execution(ticket.id).stages.c).toMatchObject({ state: 'succeeded', attempts: 2, result: 'c' });
+      recovered = true;
+      f.jobs.retry(ticket.id, randomUUID());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.jobs.get(ticket.id)?.state).toBe('succeeded');
+    } finally {
+      vi.useRealTimers();
+    }
     expect({ aCalls, bCalls, cCalls }).toEqual({ aCalls: 2, bCalls: 1, cCalls: 2 });
   });
 
