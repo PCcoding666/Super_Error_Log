@@ -135,6 +135,25 @@ test('材料流程的多页一次提交，两张照片共用一个拍摄批次',
 
   // Choose 多页 and hand a file to 开始 (a real file label): it stages a tray, it does not upload yet.
   await openSheet(page);
+  // #252：CaptureModeSheet 原生抽屉抓手、28px 顶部圆角与 ≥44px 单页/多页按钮。
+  const sheetMeta = await page.evaluate(() => {
+    const sheet = document.querySelector('.capture-choice-sheet') as HTMLElement | null;
+    const grabber = document.querySelector('.capture-choice-sheet .sheet-grabber') as HTMLElement | null;
+    const single = document.querySelector('[data-testid="capture-mode-single"]') as HTMLElement | null;
+    const multi = document.querySelector('[data-testid="capture-mode-multi"]') as HTMLElement | null;
+    return {
+      topLeftRadius: sheet ? getComputedStyle(sheet).borderTopLeftRadius : '',
+      grabberWidth: grabber ? Math.round(grabber.getBoundingClientRect().width) : 0,
+      grabberHeight: grabber ? Math.round(grabber.getBoundingClientRect().height) : 0,
+      singleH: single ? single.getBoundingClientRect().height : 0,
+      multiH: multi ? multi.getBoundingClientRect().height : 0,
+    };
+  });
+  expect(sheetMeta.topLeftRadius).toBe('28px');
+  expect(sheetMeta.grabberWidth).toBe(36);
+  expect(sheetMeta.grabberHeight).toBe(5);
+  expect(sheetMeta.singleH).toBeGreaterThanOrEqual(44);
+  expect(sheetMeta.multiH).toBeGreaterThanOrEqual(44);
   await page.getByTestId('capture-mode-multi').click();
   await page.screenshot({ path: shot('browser-test-mode-chooser-mobile') });
   await sheetInput(page).setInputFiles(await jpeg());
@@ -147,6 +166,43 @@ test('材料流程的多页一次提交，两张照片共用一个拍摄批次',
   // Camera and album append to the open set through the dock entry.
   await entryInput(page).setInputFiles(await jpeg());
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
+  // #252：多页托盘内按钮全部 ≥44×44px 且邻接按钮互不重叠。
+  const trayHitCheck = await page.evaluate(() => {
+    const boxOf = (el: Element | null) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const overlaps = (a: NonNullable<ReturnType<typeof boxOf>>, b: NonNullable<ReturnType<typeof boxOf>>) =>
+      Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 &&
+      Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+    const discard = boxOf(document.querySelector('[data-testid="capture-set-discard"]'));
+    const done = boxOf(document.querySelector('[data-testid="capture-set-done"]'));
+    const del = boxOf(document.querySelector('[data-testid="capture-page-delete"]'));
+    const kinds = [...document.querySelectorAll('.capture-film li:first-child .capture-kinds button')].map(el => boxOf(el));
+    const kindPair = kinds.length === 2 && kinds[0] && kinds[1] ? { k0: kinds[0], k1: kinds[1], overlaps: overlaps(kinds[0], kinds[1]) } : null;
+    return {
+      discard,
+      done,
+      del,
+      kindPair,
+      headOverlaps: !!(discard && done && overlaps(discard, done)),
+      delOverlapsKinds: !!(del && kinds[0] && kinds[1] && (overlaps(del, kinds[0]) || overlaps(del, kinds[1]))),
+    };
+  });
+  expect(trayHitCheck.discard?.width).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.discard?.height).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.done?.width).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.done?.height).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.del?.width).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.del?.height).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.kindPair?.k0.width).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.kindPair?.k0.height).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.kindPair?.k1.width).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.kindPair?.k1.height).toBeGreaterThanOrEqual(44);
+  expect(trayHitCheck.headOverlaps).toBe(false);
+  expect(trayHitCheck.kindPair?.overlaps).toBe(false);
+  expect(trayHitCheck.delOverlapsKinds).toBe(false);
   await page.screenshot({ path: shot('browser-test-multipage-tray-mobile') });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.screenshot({ path: shot('browser-test-multipage-tray-desktop') });
