@@ -77,7 +77,7 @@ for (const recoverHistory of [false, true]) {
         hasChevron: !!el.querySelector('.intake-earlier-chevron'),
       }));
       expect(earlierStyle.height).toBeGreaterThanOrEqual(44);
-      expect(earlierStyle.radius).toBe('16px');
+      expect(earlierStyle.radius).toBe('24px');
       expect(earlierStyle.hasChevron).toBe(true);
       await expect(history.getByTestId('pick-checkbox')).toHaveCount(1);
       const expected = [await row(page, 'SECOND').getAttribute('data-candidate-id')];

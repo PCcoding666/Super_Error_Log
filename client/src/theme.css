@@ -49,19 +49,25 @@
 .bottom-space { height: 240px; }
 .bottom-space.tall { height: 420px; }
 .intake-space { height: 320px; }
-.problem { margin: 16px 20px; padding: 14px 16px; background: var(--ion-item-background); border-radius: 16px; }
+.problem { margin: 16px 20px; padding: 14px 16px; background: var(--ion-item-background); border-radius: 24px; }
 
 /* ---------- 错题本（根） ---------- */
 .home-top { position: sticky; top: 0; z-index: 10; display: flex; justify-content: flex-end; padding: max(12px, env(safe-area-inset-top)) 20px 0; pointer-events: none; }
-.capsule { pointer-events: auto; display: flex; background: var(--ion-item-background); border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08), 0 0 0 0.5px rgba(0, 0, 0, .06); }
+.capsule { pointer-events: auto; display: flex; align-items: center; height: 44px; background: var(--ion-item-background); border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08), 0 0 0 0.5px rgba(0, 0, 0, .06); }
+.capsule.is-glass { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+.home-glass-capsule { height: 44px; min-height: 44px; padding: 0; border-width: 0; }
+.home-glass-icon { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--ion-text-color); }
+.home-glass-icon ion-icon, .home-glass-search ion-icon { font-size: 22px; pointer-events: none; }
+.home-glass-search { width: 52px; height: 52px; min-width: 52px; min-height: 52px; padding: 0; border-radius: 999px; color: var(--ion-text-color); }
 .capsule ion-button { --padding-start: 10px; --padding-end: 10px; margin: 0; height: 44px; --color: var(--ion-text-color); }
 .capsule ion-icon { font-size: 22px; }
 @media (prefers-color-scheme: dark) {
   .capsule { background: #2c2c2e; box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
+  .capsule.is-glass { background: transparent; box-shadow: none; }
 }
-.home-title { display: inline-flex; align-items: center; gap: 2px; margin: 26px 20px 2px; padding: 0; border: 0; background: none; font: inherit; font-size: 40px; font-weight: 700; letter-spacing: -.6px; color: var(--ion-text-color); }
+.home-title { display: inline-flex; align-items: center; gap: 2px; margin: 26px 20px 2px; padding: 0; border: 0; background: none; font: inherit; font-size: 40px; font-weight: 700; letter-spacing: -0.025em; color: var(--ion-text-color); }
 .home-title ion-icon { font-size: 18px; color: var(--sel-muted); margin-top: 8px; }
-.home-subtitle { margin: 0 20px 6px; color: var(--sel-muted); font-size: 15px; }
+.home-subtitle { margin: 0 20px 6px; color: var(--sel-muted); font-size: 15px; font-variant-numeric: tabular-nums; }
 .active-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0 20px 4px; max-width: calc(100% - 40px); }
 .active-filter-chip { appearance: none; display: inline-flex; align-items: center; min-height: 44px; max-width: 100%; padding: 5px 0; border: 0; background: transparent; font: inherit; cursor: pointer; }
 .active-filter-pill { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 34px; padding: 6px 10px 6px 12px; border-radius: 999px; background: rgba(var(--ion-color-primary-rgb), 0.12); color: #0051b3; font-size: 13px; font-weight: 600; line-height: 1.25; }
@@ -95,23 +101,24 @@
 .home-top .home-search.search-premount { display: none; }
 .home-top .capsule-hidden { display: none; }
 @media (prefers-color-scheme: dark) { .home-top .home-search { --background: #1c1c1e; } }
-ion-list.intake-hint.list-inset { margin-top: 12px; border-radius: 16px; overflow: hidden; }
+ion-list.list-inset.list-ios, ion-list.list-inset { border-radius: 24px; overflow: hidden; }
+ion-list.intake-hint.list-inset { margin-top: 12px; border-radius: 24px; overflow: hidden; }
 .group-label { margin: 22px calc(32px + var(--ion-safe-area-left, 0px)) 6px; font-size: 13px; font-weight: 600; color: var(--sel-muted); padding: 0; min-height: 0; }
 /* 设置页、错题本与详情页分组小标题统一与 Inset 卡片内部正文左边缘对齐（16px 卡片外边距 + 16px 行内边距 = 32px，含安全区）。 */
 ion-list-header.group-label { --background: transparent; margin: 22px calc(32px + var(--ion-safe-area-left, 0px)) 6px; padding: 0; padding-inline-start: 0; padding-inline-end: 0; width: auto; min-height: 0; }
-ion-list.notebook-list.list-inset { background: var(--ion-item-background); margin-top: 0; margin-bottom: 0; border-radius: 16px; overflow: hidden; padding: 0; }
+ion-list.notebook-list.list-inset { background: var(--ion-item-background); margin-top: 0; margin-bottom: 0; border-radius: 24px; overflow: hidden; padding: 0; }
 .notebook-list ion-item.notebook-row { --background: var(--ion-item-background); --padding-start: 16px; --inner-padding-end: 12px; --min-height: 64px; --border-color: var(--sel-line); }
 /* #294: 题干是主信息（17px 中等字重、两行截断），章节降为辅助索引。行高、两行最大高度用 em 随字号缩放，
    加 overflow 兜底，大字号下也不露半行。 */
 .notebook-row .row-excerpt { display: -webkit-box !important; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden !important; max-height: calc(2 * 1.4em); font-size: 1.0625rem; font-weight: 500; line-height: 1.4; color: var(--ion-text-color); margin: 4px 0; white-space: normal; overflow-wrap: anywhere; text-overflow: ellipsis; }
 .notebook-row .row-chapter { display: block; font-size: .875rem; font-weight: 400; line-height: 1.35; color: var(--sel-muted); margin: 0 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .notebook-grid { columns: 2; column-gap: 14px; padding: 0 16px; }
-.notebook-card { break-inside: avoid; margin-bottom: 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; padding: 16px; min-height: 170px; border: 0; border-radius: 22px; background: var(--ion-item-background); color: var(--ion-text-color); text-align: left; font: inherit; position: relative; cursor: pointer; }
+.notebook-card { break-inside: avoid; margin-bottom: 14px; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; width: 100%; padding: 16px; min-height: 170px; border: 0; border-radius: 24px; background: var(--ion-item-background); color: var(--ion-text-color); text-align: left; font: inherit; position: relative; cursor: pointer; }
 .notebook-card:active { filter: brightness(.96); }
 .notebook-card { box-shadow: 0 1px 3px rgba(0, 0, 0, .04), 0 0 0 0.5px rgba(0, 0, 0, .06); }
 @media (prefers-color-scheme: dark) { .notebook-card { box-shadow: 0 1px 3px rgba(0, 0, 0, .24), 0 0 0 0.5px rgba(255, 255, 255, .08); } }
-.notebook-card .card-date { color: var(--sel-muted); font-size: 13px; }
-.notebook-card .card-crop { width: 100%; height: 72px; object-fit: cover; border-radius: 10px; background: #e5e5ea; }
+.notebook-card .card-date { color: var(--sel-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.notebook-card .card-crop { width: 100%; height: 72px; object-fit: cover; border-radius: 12px; background: #e5e5ea; }
 .notebook-card b { font-size: 19px; font-weight: 700; line-height: 1.25; }
 .notebook-card .card-excerpt { color: var(--sel-muted); font-size: 14px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .notebook-card.picked { outline: 2px solid var(--ion-color-primary); }
@@ -220,22 +227,22 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
   ion-fab-button.corner-search { --background: #2c2c2e; --background-activated: #3a3a3c; --background-hover: #3a3a3c; --box-shadow: 0 4px 16px rgba(0, 0, 0, .38), 0 0 0 0.5px rgba(255, 255, 255, .14); }
 }
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  .capsule, .capture-mode-chip { background: rgba(255, 255, 255, .78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
+  .capsule:not(.is-glass), .capture-mode-chip { background: rgba(255, 255, 255, .78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
   .capture-mode-chip { box-shadow: 0 2px 10px rgba(0, 0, 0, .06), 0 0 0 0.5px rgba(0, 0, 0, .06); }
   ion-fab-button.corner-search { --background: rgba(255, 255, 255, .78); }
   ion-fab-button.corner-search::part(native) { -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border: 0.5px solid rgba(0, 0, 0, .06); }
   @media (prefers-color-scheme: dark) {
-    .capsule, .capture-mode-chip { background: rgba(44, 44, 46, .78); box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
+    .capsule:not(.is-glass), .capture-mode-chip { background: rgba(44, 44, 46, .78); box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
     ion-fab-button.corner-search { --background: rgba(44, 44, 46, .78); }
     ion-fab-button.corner-search::part(native) { border: 0.5px solid rgba(255, 255, 255, .14); }
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .capsule, .capture-mode-chip { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .capsule:not(.is-glass), .capture-mode-chip { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
   ion-fab-button.corner-search { --background: #ffffff; }
   ion-fab-button.corner-search::part(native) { -webkit-backdrop-filter: none; backdrop-filter: none; }
   @media (prefers-color-scheme: dark) {
-    .capsule, .capture-mode-chip { background: #2c2c2e; }
+    .capsule:not(.is-glass), .capture-mode-chip { background: #2c2c2e; }
     ion-fab-button.corner-search { --background: #2c2c2e; }
   }
 }
@@ -255,7 +262,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-day-empty b { display: block; font-size: 17px; margin-bottom: 4px; }
 .intake-day-empty p { margin: 0; color: var(--sel-muted); }
 .intake-pager { display: flex; justify-content: flex-end; gap: 4px; margin: 0 12px 8px; }
-.intake-top h1 { font-size: 34px; font-weight: 700; margin: 24px 0 2px; }
+.intake-top h1 { font-size: 34px; font-weight: 700; letter-spacing: -0.025em; margin: 24px 0 2px; }
 .intake-top p { margin: 0 0 12px; font-size: 15px; }
 .intake-thumb { display: block; width: 40px; height: 52px; border-radius: 6px; overflow: hidden; background: #e5e5ea; }
 .intake-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -354,7 +361,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 }
 .intake-note p { font-size: 14px; color: var(--sel-muted); }
 .intake-earlier { margin: 12px 16px; color: var(--sel-muted); }
-.intake-earlier summary { list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 12px 16px; border-radius: 16px; background: var(--ion-item-background); color: var(--ion-text-color); font-size: 15px; font-weight: 600; cursor: pointer; }
+.intake-earlier summary { list-style: none; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 12px 16px; border-radius: 24px; background: var(--ion-item-background); color: var(--ion-text-color); font-size: 15px; font-weight: 600; cursor: pointer; }
 .intake-earlier summary::-webkit-details-marker { display: none; }
 .intake-earlier-chevron { font-size: 18px; color: var(--sel-muted); transition: transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1); flex: 0 0 auto; }
 .intake-earlier[open] .intake-earlier-chevron { transform: rotate(90deg); }
@@ -399,9 +406,9 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .ios-nav-header.is-scrolled ion-toolbar { --background: var(--ion-background-color); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
-.item-title { font-size: 28px; font-weight: 700; margin: 8px 20px 2px; }
-.item-subtitle { margin: 0 20px 14px; color: var(--sel-muted); font-size: 15px; }
-.item-photo { display: block; width: calc(100% - 40px); margin: 0 20px 8px; padding: 0; border: 0; border-radius: 16px; overflow: hidden; background: var(--ion-item-background); }
+.item-title { font-size: 28px; font-weight: 700; letter-spacing: -0.025em; margin: 8px 20px 2px; }
+.item-subtitle { margin: 0 20px 14px; color: var(--sel-muted); font-size: 15px; font-variant-numeric: tabular-nums; }
+.item-photo { display: block; width: calc(100% - 40px); margin: 0 20px 8px; padding: 0; border: 0; border-radius: 24px; overflow: hidden; background: var(--ion-item-background); }
 .item-photo img { display: block; width: 100%; height: auto; }
 /* #303 失败/加载中保留稳定占位：未加载过预留 4∶3（有已知宽高比则沿用），无破图图标。 */
 .item-photo-frame { position: relative; width: 100%; background: rgba(120, 120, 128, 0.08); }
@@ -411,9 +418,9 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .item-photo-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .item-photo-actions ion-button { margin: 0; }
 .item-photo-note { margin: 0 20px 14px; color: var(--sel-muted); font-size: 13px; }
-.item-stem { margin: 0 20px; padding: 18px 20px; background: var(--ion-item-background); border-radius: 16px; font-size: 20px; line-height: 1.5; }
+.item-stem { margin: 0 20px; padding: 18px 20px; background: var(--ion-item-background); border-radius: 24px; font-size: 20px; line-height: 1.5; }
 /* #295 可靠的文字题把整页原卷作为题干内的一行入口。缩略图保留全页比例。 */
-.item-source { margin: 0 20px; border-radius: 16px; background: var(--ion-item-background); overflow: hidden; }
+.item-source { margin: 0 20px; border-radius: 24px; background: var(--ion-item-background); overflow: hidden; }
 .item-source .item-stem { margin: 0; }
 .item-photo-thumb { display: flex; align-items: center; gap: 12px; width: 100%; margin: 0; padding: 10px 20px; border-radius: 0; border-top: .5px solid var(--sel-line); color: var(--ion-text-color); text-align: start; font-size: 16px; line-height: 1.35; }
 .item-photo-thumb-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: start; cursor: pointer; }
@@ -524,7 +531,7 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 .solution-modal .solution { padding: 14px 16px 28px; }
 .candidate-detail-modal .candidate-detail { padding: 14px 16px 28px; }
 .candidate-detail-modal .candidate-detail h2 { margin: 0 4px 12px; font-size: 22px; font-weight: 700; }
-.sheet-card { background: #ffffff; border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 0 0 0.5px rgba(0, 0, 0, .05); }
+.sheet-card { background: #ffffff; border-radius: 24px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04), 0 0 0 0.5px rgba(0, 0, 0, .05); }
 .solution-modal section.sheet-card { margin-bottom: 12px; }
 .sheet-card h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--sel-muted); }
 .sheet-card > *:last-child { margin-bottom: 0; }
@@ -622,8 +629,19 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 }
 
 /* ---------- 设置 ---------- */
-.page-title { font-size: 34px; font-weight: 700; margin: 8px 20px 16px; }
+.page-title { font-size: 34px; font-weight: 700; letter-spacing: -0.025em; margin: 8px 20px 16px; }
 .version { text-align: center; color: var(--sel-muted); font-size: 13px; margin: 28px 0; }
+
+/* iOS 26 连续超椭圆曲率（不支持 corner-shape 的内核保持 24px 圆角不变） */
+@supports (corner-shape: squircle) {
+  ion-list.list-inset.list-ios, ion-list.list-inset, ion-list.notebook-list.list-inset, ion-list.intake-hint.list-inset,
+  .notebook-card, .item-stem, .item-source, .item-photo, .sheet-card, .problem,
+  .intake-earlier summary, .capture-choice-sheet, .capture-tray,
+  .pick-button, .active-filter-pill, .capture-done, .capture-mode-chip,
+  ion-button.voice-pill, ion-button.stem-edit-pill {
+    corner-shape: squircle;
+  }
+}
 
 /* ---------- 学段 ---------- */
 .stage-gate-body { padding: 120px 28px 0; text-align: center; }

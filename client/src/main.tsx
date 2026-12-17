@@ -6,6 +6,7 @@ import '@ionic/react/css/normalize.css';
 import '@ionic/react/css/structure.css';
 import '@ionic/react/css/typography.css';
 import '@ionic/react/css/palettes/dark.system.css';
+import './tailwind.css';
 import './theme.css';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
