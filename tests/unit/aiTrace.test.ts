@@ -73,7 +73,7 @@ describe('ai-trace.db & sel_ai_trace', () => {
       ruleDetail: '坐标越界',
       errorCode: 'invalid_json',
       httpStatus: 200,
-    }, dir);
+    }, dir, Date.parse('2026-12-08T10:10:00.000Z'));
 
     expect(traceIdOf(traceId)).toBe(traceId);
     const filename = path.join(dir, AI_TRACE_FILE);
@@ -129,7 +129,7 @@ describe('ai-trace.db & sel_ai_trace', () => {
       entityType: 'item',
       entityId: 'itm_aaaa1111bbbb2222',
       ruleCode: 'explain.invalid_figure',
-    }, dir);
+    }, dir, Date.parse('2026-12-08T10:10:00.000Z'));
     recordAiTrace({
       id: 'tr_blk00002',
       startedAt: '2026-12-08T10:05:00.000Z',
@@ -140,7 +140,7 @@ describe('ai-trace.db & sel_ai_trace', () => {
       entityId: 'itm_aaaa1111bbbb2222',
       ruleCode: 'insight.hourly_rate_limited',
       ruleDetail: '6/6 in 60m',
-    }, dir);
+    }, dir, Date.parse('2026-12-08T10:10:00.000Z'));
 
     const badge = latestTraceForEntity(dir, 'item', 'itm_aaaa1111bbbb2222', ['insight']);
     expect(badge).toEqual({
@@ -287,7 +287,7 @@ describe('ai-trace.db & sel_ai_trace', () => {
         { stage: 'explain', model: 'm1', durationMs: 60, outcome: 'model_failed', usageId: 'usage_first', upstreamRid: 'req_first' },
         { stage: 'explain', model: 'm2', durationMs: 60, outcome: 'succeeded', usageId: 'usage_final', upstreamRid: 'req_final' },
       ],
-    }, dir);
+    }, dir, Date.parse('2026-12-09T09:10:00.000Z'));
     recordAiTrace({
       id: 'tr_steps002',
       startedAt: '2026-12-09T09:01:00.000Z',
@@ -299,7 +299,7 @@ describe('ai-trace.db & sel_ai_trace', () => {
       steps: [
         { stage: 'explain', model: 'm1', durationMs: 50, outcome: 'succeeded', usageId: 'usageXfirst', upstreamRid: 'reqXfirst' },
       ],
-    }, dir);
+    }, dir, Date.parse('2026-12-09T09:10:00.000Z'));
 
     expect(listTraces(dir, { q: 'req_first' }).map(r => r.id)).toEqual([firstId]);
     expect(listTraces(dir, { q: 'usage_first' }).map(r => r.id)).toEqual([firstId]);
