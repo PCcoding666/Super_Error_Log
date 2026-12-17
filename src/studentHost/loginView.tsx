@@ -79,10 +79,10 @@ export function LoginPage(props: { error?: string | null; blocked?: AttemptBlock
     >
       <h1 data-testid="login-title">输入邀请码</h1>
       {props.prefill ? (
-        <p className="lead" data-testid="prefill-lead">邀请码已经从链接里填好了，点下面的「进入我的错题本」就行。
-          {props.switching ? '这台手机现在登录着一个账号；进入后会换成这个邀请码的错题本，原来的账号在这台手机上退出。' : ''}</p>
+        <p className="lead" data-testid="prefill-lead">邀请码已经从链接里填好了，点「进入我的错题本」即可。
+          {props.switching ? '进入后会换成这个邀请码的错题本，原来的账号在这台手机上退出。' : ''}</p>
       ) : (
-        <p className="lead">每个学生有自己的邀请码。输入以后，这台手机看到的就是你自己的错题本。</p>
+        <p className="lead">输入 12 位专属邀请码即可打开你的错题本。</p>
       )}
       <InAppBrowserNotice show={props.inAppBrowser === true} where="login" copyUrl={props.copyUrl} />
       {props.prefillInvalid ? <p className="hint tone-orange" role="status" data-testid="prefill-invalid">链接里带的邀请码不完整，请对照老师给的 12 位码手动输入。</p> : null}
@@ -109,11 +109,18 @@ export function LoginPage(props: { error?: string | null; blocked?: AttemptBlock
             data-testid="invite-code-input"
           />
         </form>
-        <p className="hint">短横线和空格不用管，大小写都可以。邀请码 60 天内可重复登录；登录后经常用的话不用每次输。请妥善保存，不要发给别人。</p>
+        <p className="hint">不区分大小写，可自动识别空格或短横线。</p>
       </section>
       <p className="login-register-row"><a href="/s/register" className="btn">首次使用，注册账号</a></p>
       <p className="login-recover-row"><a href="/s/recover" className="text-link" data-testid="recover-link">忘了邀请码？找回</a></p>
-      <p className="hint login-recover-hint">用注册时的姓名、手机号和找回码换一个新邀请码，学习记录都在。没设过找回码的老账号，请老师或管理员帮你找回。</p>
+      <details className="ios-disclosure login-help-disclosure" data-testid="login-help-disclosure">
+        <summary>更多登录与找回说明</summary>
+        <ul>
+          <li>邀请码 60 天内可重复登录，请妥善保存勿发给别人。</li>
+          <li>没设过找回码的老账号，请联系老师或管理员找回。</li>
+        </ul>
+      </details>
+      <p className="hint login-recover-hint">凭姓名、手机号与 4 位找回码可自助换新码。</p>
     </Page>
   );
 }
@@ -198,7 +205,7 @@ function PinInput(props: { id: string; label: string; hint?: string; placeholder
 }
 
 /**
- * 注册：Name、手机号、找回码。校验规则不变；页面上不再写占位和字段说明。
+ * 注册：姓名、手机号、找回码。校验规则不变。
  * 网关打开班级注册码时另要注册码。
  */
 export function RegistrationPage(props: { error?: string; duplicate?: boolean; blocked?: AttemptBlock; inAppBrowser?: boolean; values?: RegistrationFormValues; requireCode?: boolean; fieldErrors?: Partial<Record<RegistrationField, string>> }): ReactNode {
@@ -207,9 +214,10 @@ export function RegistrationPage(props: { error?: string; duplicate?: boolean; b
   const focus = firstField(errors);
   const bar = registerBar(errors);
   return (
-    <Page title="注册账号" back={{ href: '/s/', label: '邀请码登录' }} showSettings={false}
+    <Page title="注册账号" back={{ href: '/s/', label: '邀请码登录' }} showSettings={false} bodyClass="login-page register-page"
       bar={{ ...bar, primary: { title: '注册并生成邀请码', key: 'register', form: 'register-form' }, secondary: [] }}>
       <h1>注册账号</h1>
+      <p className="lead">填好信息，立即生成你的 12 位专属邀请码。</p>
       <InAppBrowserNotice show={props.inAppBrowser === true} where="register" />
       {props.blocked
         ? <Problem title="提交太频繁了" detail={throttleText(props.blocked, props.requireCode ? '这个码' : '这个网络')} />
@@ -225,23 +233,23 @@ export function RegistrationPage(props: { error?: string; duplicate?: boolean; b
               autoFocus={focus === 'regcode'} data-invalid-message="请填写老师发的注册码。" data-caption="请先填对注册码" />
             <FieldAlert id="register-code" message={errors?.regcode} />
           </> : null}
-          <label htmlFor="register-name" className="field-label">Name</label>
-          <input id="register-name" name="name" type="text" autoComplete="name" maxLength={60} required defaultValue={values.name ?? ''}
+          <label htmlFor="register-name" className="field-label">姓名</label>
+          <input id="register-name" name="name" type="text" autoComplete="name" maxLength={60} placeholder="学生姓名或化名" required defaultValue={values.name ?? ''}
             aria-invalid={errors?.name ? true : undefined} aria-describedby={errors?.name ? 'register-name-error' : undefined}
             autoFocus={focus === 'name'} data-invalid-message={NAME_MESSAGE} data-caption="请先填写姓名" />
           <FieldAlert id="register-name" message={errors?.name} />
           <label htmlFor="register-phone" className="field-label">手机号</label>
-          <input id="register-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" maxLength={40} required defaultValue={values.phone ?? ''}
+          <input id="register-phone" name="phone" type="tel" inputMode="tel" autoComplete="tel" maxLength={40} placeholder="仅用于找回账号" required defaultValue={values.phone ?? ''}
             aria-invalid={errors?.phone ? true : undefined}
             aria-describedby={errors?.phone ? 'register-phone-error' : undefined}
             autoFocus={focus === 'phone'} data-invalid-message={PHONE_MESSAGE} data-caption="请先填对手机号" />
           <FieldAlert id="register-phone" message={errors?.phone} />
-          <PinInput id="register-pin" label="找回码" placeholder=""
+          <PinInput id="register-pin" label="找回码" placeholder="4 位数字（用于找回）"
             error={errors?.pin} autoFocus={focus === 'pin'} message={RECOVERY_PIN_SET_MESSAGE} caption="请先设好 4 位找回码" />
         </form>
       </section>
-      <p>找回码跟手机号仅用于找回账户</p>
-      <p><a href="/s/" className="text-link" data-testid="login-link">已有邀请码，直接登录</a></p>
+      <p className="hint register-privacy-note">找回码跟手机号仅用于找回账户。</p>
+      <p className="login-recover-row"><a href="/s/" className="text-link" data-testid="login-link">已有邀请码，直接登录</a></p>
     </Page>
   );
 }
@@ -250,10 +258,10 @@ export function RegistrationPage(props: { error?: string; duplicate?: boolean; b
 export function RecoveryPage(props: { error?: string; blocked?: AttemptBlock; inAppBrowser?: boolean; values?: { name?: string; phone?: string } }): ReactNode {
   const values = props.values ?? {};
   return (
-    <Page title="找回邀请码" back={{ href: '/s/', label: '邀请码登录' }} showSettings={false}
+    <Page title="找回邀请码" back={{ href: '/s/', label: '邀请码登录' }} showSettings={false} bodyClass="login-page recover-page"
       bar={{ caption: '找回后旧邀请码作废，学习记录都在', primary: { title: '找回邀请码', key: 'recover', form: 'recover-form' }, secondary: [] }}>
       <h1>找回邀请码</h1>
-      <p className="lead">填注册时的姓名、手机号和找回码，换一个新的邀请码。</p>
+      <p className="lead">用注册时的姓名、手机号和找回码换一个新邀请码。</p>
       <InAppBrowserNotice show={props.inAppBrowser === true} where="register" />
       {props.blocked
         ? <Problem title="试得太频繁了" detail={throttleText(props.blocked, '这个网络')} />
