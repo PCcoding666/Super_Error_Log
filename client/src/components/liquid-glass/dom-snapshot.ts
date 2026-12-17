@@ -401,8 +401,8 @@ function fillGradient(ctx: CanvasRenderingContext2D, gradient: Gradient, w: numb
   const pick = gradient.extent.startsWith('closest') ? Math.min : Math.max
   let rx = pick(...dx)
   let ry = pick(...dy)
-  if (gradient.size[0]) {
-    rx = lengthOf(gradient.size[0], w)
+  if (gradient.size.length) {
+    rx = lengthOf(gradient.size[0]!, w)
     ry = gradient.size[1] ? lengthOf(gradient.size[1], h) : rx
   } else if (gradient.circle) rx = ry = gradient.extent.endsWith('corner') ? Math.hypot(rx, ry) : pick(rx, ry)
   else if (gradient.extent.endsWith('corner')) {

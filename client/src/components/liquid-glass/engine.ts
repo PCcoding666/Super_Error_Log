@@ -3127,6 +3127,10 @@ function createEngine(): GlassEngine | null {
 
   let cold = true
   let warming: WebGLSync | null = null
+  const releaseWarmup = () => {
+    if (warming) gl.deleteSync(warming)
+    warming = null
+  }
   let raf = 0
   let last = 0
   const frame = (now: number) => {
@@ -3137,8 +3141,7 @@ function createEngine(): GlassEngine | null {
         if (views.size) wake()
         return
       }
-      gl.deleteSync(warming)
-      warming = null
+      releaseWarmup()
     }
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60
     last = now
@@ -3534,6 +3537,7 @@ function createEngine(): GlassEngine | null {
   window.addEventListener('resize', invalidateAll, { passive: true })
   glCanvas.addEventListener('webglcontextlost', () => {
     dead = true
+    releaseWarmup()
     for (const v of views) {
       v.lost()
       v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
@@ -3558,6 +3562,10 @@ function createEngine(): GlassEngine | null {
     },
     remove: (v) => {
       views.delete(v)
+      if (!views.size && warming) {
+        releaseWarmup()
+        cold = true
+      }
       lights.delete(v)
       flashes.delete(v)
       // The glass that melted into it lets go.
