@@ -299,6 +299,9 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   await page.getByTestId('item-card').first().click();
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
   // 改题干：改完页面上换成新文字，解答按新内容重新排队、很快又好了。
+  // #251：详情页 stem-edit 为圆角 Tinted 胶囊且触控高度 >= 44px。
+  const stemEditBox = await page.getByTestId('stem-edit').boundingBox();
+  expect(stemEditBox?.height ?? 0).toBeGreaterThanOrEqual(44);
   await page.getByTestId('stem-edit').click();
   const input = page.locator('ion-modal[data-testid="text-edit"] textarea');
   await expect(input).not.toHaveValue('');
@@ -340,11 +343,17 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   const typed = `${existingNote}\n明天试另一种解法。`;
   await note.fill(typed);
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
-  // 模拟麦克风录音经合成服务转写，追加到已有文字末尾。
-  await page.getByTestId('voice-button').click();
-  await expect(page.getByTestId('voice-button')).toContainText('说完了');
+  // 模拟麦克风录音经合成服务转写，追加到已有文字末尾。#251：Tinted Pill 胶囊 + 录音态变红 + >= 44px 热区。
+  const voiceBtn = page.getByTestId('voice-button');
+  const voiceBox = await voiceBtn.boundingBox();
+  expect(voiceBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await expect.poll(() => voiceBtn.evaluate(el => getComputedStyle(el.shadowRoot!.querySelector('.button-native')!).borderRadius)).toBe('999px');
+  await voiceBtn.click();
+  await expect(voiceBtn).toContainText('说完了');
+  await expect(voiceBtn).toHaveClass(/is-recording/);
+  await expect.poll(() => voiceBtn.evaluate(el => getComputedStyle(el.shadowRoot!.querySelector('.button-native')!).backgroundColor)).toBe('rgb(255, 59, 48)');
   await page.waitForTimeout(1200);
-  await page.getByTestId('voice-button').click();
+  await voiceBtn.click();
   const combined = `${typed}\n${MOCK_TRANSCRIPT}`;
   await expect(note).toHaveValue(combined, { timeout: 20_000 });
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
@@ -450,7 +459,17 @@ test('设置页显示学段和添加到主屏幕，刷新后仍是单页应用',
   await expect(page.getByTestId('student-grade')).toBeVisible();
   await expect(page.getByText('练习', { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('settings-install')).toHaveAttribute('href', '/s/install');
-  await expect(page.getByTestId('student-grade')).toBeVisible();
+  // #251：设置页分组标题与下方 Inset 卡片内部文字严格左对齐（<= 2px）。
+  const settingsAlignDelta = await page.evaluate(() => {
+    const active = [...document.querySelectorAll('.ion-page:not(.ion-page-hidden)')].pop()!;
+    const headers = [...active.querySelectorAll('ion-list-header.group-label')] as HTMLElement[];
+    const appHeader = headers.find(h => h.textContent?.trim() === '应用') ?? headers[0];
+    const installLabel = active.querySelector('[data-testid="settings-install"] ion-label') as HTMLElement | null;
+    if (!appHeader || !installLabel) return -1;
+    return Math.abs(Math.round(appHeader.getBoundingClientRect().left - installLabel.getBoundingClientRect().left));
+  });
+  expect(settingsAlignDelta).toBeGreaterThanOrEqual(0);
+  expect(settingsAlignDelta).toBeLessThanOrEqual(2);
   await page.reload();
   await expect(page.getByTestId('student-grade')).toBeVisible();
   await page.goto(`${WEB}/s/new`);
