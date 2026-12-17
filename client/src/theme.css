@@ -96,10 +96,9 @@
 .home-top .capsule-hidden { display: none; }
 @media (prefers-color-scheme: dark) { .home-top .home-search { --background: #1c1c1e; } }
 ion-list.intake-hint.list-inset { margin-top: 12px; border-radius: 16px; overflow: hidden; }
-.group-label { margin: 24px calc(32px + var(--ion-safe-area-left, 0px)) 6px; font-size: 14px; font-weight: 600; color: var(--sel-muted); padding: 0; min-height: 0; }
-/* 设置页的分组标题和下面卡片里的文字左对齐：inset 列表外边距 16px + 行内边距 16px；
-   行内边距含横屏时的安全区，这里也带上。 */
-ion-list-header.group-label { --background: transparent; margin-left: calc(32px + var(--ion-safe-area-left, 0px)); }
+.group-label { margin: 22px calc(32px + var(--ion-safe-area-left, 0px)) 6px; font-size: 13px; font-weight: 600; color: var(--sel-muted); padding: 0; min-height: 0; }
+/* 设置页、错题本与详情页分组小标题统一与 Inset 卡片内部正文左边缘对齐（16px 卡片外边距 + 16px 行内边距 = 32px，含安全区）。 */
+ion-list-header.group-label { --background: transparent; margin: 22px calc(32px + var(--ion-safe-area-left, 0px)) 6px; padding: 0; padding-inline-start: 0; padding-inline-end: 0; width: auto; min-height: 0; }
 ion-list.notebook-list.list-inset { background: var(--ion-item-background); margin-top: 0; margin-bottom: 0; border-radius: 16px; overflow: hidden; padding: 0; }
 .notebook-list ion-item.notebook-row { --background: var(--ion-item-background); --padding-start: 16px; --inner-padding-end: 12px; --min-height: 64px; --border-color: var(--sel-line); }
 /* #294: 题干是主信息（17px 中等字重、两行截断），章节降为辅助索引。行高、两行最大高度用 em 随字号缩放，
@@ -432,17 +431,33 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .photo-viewer-retry { --border-color: rgba(255, 255, 255, 0.6); --color: #fff; }
 .item-hint { margin: 8px 20px 0; font-size: 14px; }
 .item-rows { margin-top: 14px; }
-.item-section-title { margin: 22px 36px 6px; font-size: 13px; font-weight: 400; color: var(--sel-muted); }
+.item-section-title { margin: 22px calc(32px + var(--ion-safe-area-left, 0px)) 6px; font-size: 13px; font-weight: 600; color: var(--sel-muted); }
 .item-section { margin-top: 0; }
 .item-chapter-name { font-size: 17px; font-weight: 600; color: var(--ion-text-color); }
 .item-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .item-tag { padding: 3px 10px; border-radius: 999px; background: rgba(120, 120, 128, 0.12); font-size: 14px; color: var(--ion-text-color); }
 .item-field-label { margin: 0 0 4px; font-size: 13px; }
 .item-judgment-text { white-space: pre-wrap; line-height: 1.6; overflow-wrap: anywhere; }
-.item-stem-actions { display: flex; justify-content: flex-end; margin: 6px -12px -12px 0; }
-.item-stem-actions ion-button { font-size: 14px; }
-.item-remark-actions { display: flex; align-items: center; gap: 12px; margin: 6px 32px 0; min-height: 32px; font-size: 13px; }
+.item-warning-banner { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; padding: 9px 12px; border-radius: 12px; background: rgba(255, 149, 0, 0.12); border: 0.5px solid rgba(255, 149, 0, 0.24); color: #974b06; font-size: 13px; line-height: 1.45; }
+.item-warning-banner.item-photo-warning { margin: 0 20px 12px; }
+.item-warning-banner ion-icon { flex: none; font-size: 16px; margin-top: 1px; color: #d97706; }
+.item-stem-actions { display: flex; justify-content: flex-end; margin: 10px -4px -8px 0; }
+ion-button.stem-edit-pill { --border-radius: 999px; --background: rgba(var(--ion-color-primary-rgb), 0.1); --background-activated: rgba(var(--ion-color-primary-rgb), 0.18); --color: var(--ion-color-primary); --padding-start: 12px; --padding-end: 14px; --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-size: 13px; font-weight: 600; }
+ion-button.stem-edit-pill::part(native) { min-height: 34px; height: 34px; border-radius: 999px; }
+ion-button.stem-edit-pill ion-icon { font-size: 15px; margin-inline-end: 4px; }
+.item-remark-actions { display: flex; align-items: center; gap: 12px; margin: 6px 32px 0; min-height: 44px; font-size: 13px; }
 .item-remark-actions .remark-retry { margin: 0; min-height: 24px; font-size: 13px; --padding-start: 4px; --padding-end: 4px; }
+ion-button.voice-pill { --border-radius: 999px; --background: rgba(var(--ion-color-primary-rgb), 0.12); --background-activated: rgba(var(--ion-color-primary-rgb), 0.2); --color: var(--ion-color-primary); --padding-start: 14px; --padding-end: 16px; --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+ion-button.voice-pill::part(native) { min-height: 36px; height: 36px; border-radius: 999px; }
+ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activated: #e0342a; --color: #ffffff; animation: voice-pulse 1.4s ease-in-out infinite; }
+@keyframes voice-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.28); } 50% { box-shadow: 0 0 0 6px rgba(255, 59, 48, 0); } }
+@media (prefers-color-scheme: dark) {
+  .item-warning-banner { background: rgba(255, 159, 10, 0.18); border-color: rgba(255, 159, 10, 0.3); color: #ffb340; }
+  .item-warning-banner ion-icon { color: #ff9f0a; }
+  ion-button.stem-edit-pill { --background: rgba(10, 132, 255, 0.18); --background-activated: rgba(10, 132, 255, 0.28); }
+  ion-button.voice-pill { --background: rgba(10, 132, 255, 0.2); --background-activated: rgba(10, 132, 255, 0.3); }
+  ion-button.voice-pill.is-recording { --background: #ff453a; --background-activated: #e03d33; --color: #ffffff; }
+}
 .trace-entry { display: flex; align-items: flex-start; gap: 4px; }
 .trace-entry pre { flex: 1; }
 .trace-entry ion-button { flex: none; margin-top: -4px; }
@@ -589,6 +604,7 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
   .notebook-card, .pick-button, .capture-mode-bar button, .capture-done, .capture-discard { transition: none; }
   .notebook-card:active, .pick-button:active, .capture-mode-bar button:active, .capture-done:active, .capture-discard:active { transform: none; }
   .ios-nav-header .ios-nav-title, .intake-floating-header { transition: none; }
+  ion-button.voice-pill.is-recording { animation: none; }
 }
 
 /* ---------- 设置 ---------- */

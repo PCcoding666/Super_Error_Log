@@ -2,7 +2,7 @@ import {
   IonActionSheet, IonBackButton, IonButton, IonButtons, IonContent, IonHeader, IonIcon, IonInput, IonItem, IonLabel, IonList, IonModal, IonPage, IonPopover, IonSelect, IonSelectOption,
   IonSkeletonText, IonSpinner, IonTextarea, IonTitle, IonToast, IonToolbar,
 } from '@ionic/react';
-import { cameraOutline, chevronBack, ellipsisHorizontal } from 'ionicons/icons';
+import { alertCircleOutline, cameraOutline, chevronBack, createOutline, ellipsisHorizontal } from 'ionicons/icons';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ItemPhotoPreview, ItemPhotoThumb, PhotoViewerBody } from '../components/ItemImages';
@@ -227,7 +227,14 @@ export function ItemPage(): ReactNode {
   const missingText = photos.length ? '还没有可读的识别文字，请打开原图查看。' : '还没有可读的识别文字。';
   const stemBlock = data ? <div className="item-stem" data-testid="question-text">
     <StemText text={data.questionText.trim() ? data.questionText : missingText} />
-    {data.editable ? <div className="item-stem-actions"><IonButton size="small" fill="clear" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">识别错了？改</IonButton></div> : null}
+    {data.editable ? (
+      <div className="item-stem-actions">
+        <IonButton size="small" fill="clear" className="stem-edit-pill" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">
+          <IonIcon slot="start" icon={createOutline} aria-hidden="true" />
+          识别错了？改
+        </IonButton>
+      </div>
+    ) : null}
   </div> : null;
   const photoButtons = photos.map((image, index) => {
     const number = photos.length > 1 ? `第 ${index + 1} 张` : '';
@@ -281,7 +288,12 @@ export function ItemPage(): ReactNode {
       {data && item ? <>
         <h1 className="item-title" ref={setTitleEl}>{item.chapter}</h1>
         <p className="item-subtitle" data-testid="item-category">{[item.shortId, item.grade, item.subject].filter(Boolean).join(' · ')}</p>
-        {data.badge === 'low' ? <p className="item-hint item-photo-warning tone-orange">{photos.length ? '字可能认错了，以照片为准。' : '识别结果可能不准确。'}</p> : null}
+        {data.badge === 'low' ? (
+          <div className="item-warning-banner item-photo-warning" role="note" data-testid="item-low-confidence-banner">
+            <IonIcon icon={alertCircleOutline} aria-hidden="true" />
+            <span>{photos.length ? '字可能认错了，以照片为准。' : '识别结果可能不准确。'}</span>
+          </div>
+        ) : null}
         {stemFirst && photos.length ? <div className="item-source" data-testid="item-source">
           {stemBlock}
           {photoButtons}
