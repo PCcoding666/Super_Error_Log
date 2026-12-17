@@ -366,7 +366,7 @@ export function HomePage(): ReactNode {
         }}>
         <div className={`capsule${searchVisible ? ' capsule-hidden' : ''}${glassEnabled ? ' is-glass' : ''}`} ref={capsuleEl}
           onPointerDownCapture={guardCancelTap} onClickCapture={guardCancelTap}>
-          {glassEnabled ? <GlassButtonGroup material="clear" size="lg" aria-label="错题本工具" className="home-glass-capsule">
+          {glassEnabled ? <GlassButtonGroup material="clear" deferGlass={first} size="lg" aria-label="错题本工具" className="home-glass-capsule">
             <GlassButtonGroupItem aria-label="视图与筛选" data-testid="notebook-filters" className="home-glass-icon" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={optionsOutline} /></GlassButtonGroupItem>
             <GlassButtonGroupItem aria-label="设置" data-testid="settings-link" className="home-glass-icon" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} /></GlassButtonGroupItem>
           </GlassButtonGroup> : <>
@@ -447,7 +447,7 @@ export function HomePage(): ReactNode {
         {/* #291: 托盘开着时「新增」占住左下角，搜索浮钮连同焦点入口一起让位（条件渲染，不是 CSS 隐藏），托盘收起后恢复。搜索条与筛选条件不受影响。 */}
         {capture.pages.length === 0 ? <IonFab vertical="bottom" horizontal="start" slot="fixed">
           {glassEnabled
-            ? <GlassButton material="clear" size="lg" pull={false} className="corner corner-search home-glass-search" aria-label="搜索" data-testid="corner-search" onClick={openSearch}><IonIcon icon={searchOutline} /></GlassButton>
+            ? <GlassButton material="clear" deferGlass={first} size="lg" pull={false} className="corner corner-search home-glass-search" aria-label="搜索" data-testid="corner-search" onClick={openSearch}><IonIcon icon={searchOutline} /></GlassButton>
             : <IonFabButton size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={openSearch}><IonIcon icon={searchOutline} /></IonFabButton>}
         </IonFab> : null}
         <CaptureDock placement="corner" showAdd={!freshEmpty} />

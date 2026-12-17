@@ -1921,7 +1921,7 @@ function createEngine(): GlassEngine | null {
   }
   const unlike = (a: Uint8ClampedArray, b: Uint8ClampedArray) => {
     if (a.length !== b.length) return true
-    for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > GLANCE_APART) return true
+    for (let i = 0; i < a.length; i++) if (Math.abs(a[i]! - b[i]!) > GLANCE_APART) return true
     return false
   }
   /**
@@ -2079,15 +2079,17 @@ function createEngine(): GlassEngine | null {
   const send = () => {
     for (let i = 0; i < names.length; i++) {
       const at = i * 4
-      const a = sent[at]
-      const b = sent[at + 1]
-      const c = sent[at + 2]
-      const d = sent[at + 3]
-      let h = held.get(names[i])
+      // set() appends exactly four values for each uniform name.
+      const name = names[i]!
+      const a = sent[at]!
+      const b = sent[at + 1]!
+      const c = sent[at + 2]!
+      const d = sent[at + 3]!
+      let h = held.get(name)
       if (h && h[0] === a && h[1] === b && h[2] === c && h[3] === d) continue
-      if (!h) held.set(names[i], (h = [a, b, c, d]))
+      if (!h) held.set(name, (h = [a, b, c, d]))
       else [h[0], h[1], h[2], h[3]] = [a, b, c, d]
-      const to = u(names[i])
+      const to = u(name)
       if (sizes[i] === 1) gl.uniform1f(to, a)
       else if (sizes[i] === 2) gl.uniform2f(to, a, b)
       else if (sizes[i] === 3) gl.uniform3f(to, a, b, c)
@@ -2123,7 +2125,7 @@ function createEngine(): GlassEngine | null {
     probe.clearRect(0, 0, 1, 1)
     probe.fillStyle = computed
     probe.fillRect(0, 0, 1, 1)
-    const [r, g, b, a] = probe.getImageData(0, 0, 1, 1).data
+    const [r = 0, g = 0, b = 0, a = 0] = probe.getImageData(0, 0, 1, 1).data
     if (fixed) {
       if (resolved.size > 400) resolved.clear()
       resolved.set(css, [r / 255, g / 255, b / 255, a / 255])
@@ -2425,7 +2427,7 @@ function createEngine(): GlassEngine | null {
   )
   const NEAR_PAIR = Array.from({ length: NEAR }, (_, i) => `uNearPair[${i}]`)
   /** Per neighbour: its vec4s, then whether its canvas lies over this one's and how joined the two are. */
-  const NEAR_VALUES = NEAR_NAMES[0].length * 4 + 2
+  const NEAR_VALUES = NEAR_NAMES[0]!.length * 4 + 2
   /** How much a lens mirrors of its surroundings (see `mirror` in `draw`): only clear glass does. */
   const mirrorOf = (m: GlassLens) => (m.refraction ? m.strength * Math.max(0, m.tune?.mirror ?? 1) * clamp((1 - m.refraction.frost) / 0.4) : 0)
   /** How far into the glass the mirrored band goes, how far the rim looks, and how soft the picture is (CSS px; see uMirror.z, uReach and uSoft). */
@@ -2583,7 +2585,7 @@ function createEngine(): GlassEngine | null {
       const from = Math.max(0, Math.floor(clamp(lo * dpr, 0, size) - reach))
       const to = Math.min(size, Math.ceil(clamp(hi * dpr, 0, size) + reach))
       const length = Math.min(size, Math.ceil((to - from) / PART.grain) * PART.grain)
-      return [Math.max(0, Math.min(from, size - length)), length]
+      return [Math.max(0, Math.min(from, size - length)), length] as const
     }
     const [x, w] = span(m.cx + Math.min(0, s * (m.bodyX - hx)) - push, m.cx + Math.max(0, s * (m.bodyX + hx)) + push, devW)
     const [y, h] = span(m.cy - s * hy - push, m.cy + s * hy + push, devH)
@@ -2641,6 +2643,10 @@ function createEngine(): GlassEngine | null {
    * `lightOnly`: only the light moved; the page's picture is kept too while the pointer is not near (POINTER_NEAR).
    */
   const draw = (v: GlassView, refresh: boolean, repaint: boolean, read?: GlassLens | null, kept = false, lightOnly = false) => {
+    if (warming) {
+      v.dirty = true
+      return
+    }
     const m = read !== undefined ? read : v.lens(refresh)
     let on = shown.get(v)
     if (!on) shown.set(v, (on = { sent: [], box: '' }))
@@ -2885,7 +2891,7 @@ function createEngine(): GlassEngine | null {
     const field = (corner: number) => Math.min(Math.max(corner, band), Math.max(0, (Math.min(m.hx, m.hy) - 0.5) / unit))
     set('uFieldRadius', field(radius))
     // Each corner's own radius, where the lens gives one; the body's radius in all four otherwise.
-    const [tl, tr, br, bl] = m.corners ? m.corners.map((corner) => Math.max(0, Math.min(corner, m.hx - 0.5, m.hy - 0.5) / unit)) : [radius, radius, radius, radius]
+    const [tl = radius, tr = radius, br = radius, bl = radius] = m.corners?.map((corner) => Math.max(0, Math.min(corner, m.hx - 0.5, m.hy - 0.5) / unit)) ?? []
     set('uCorners', tl, tr, br, bl)
     set('uFieldCorners', field(tl), field(tr), field(br), field(bl))
     set('uBodyX', m.bodyX / unit)
@@ -2893,7 +2899,10 @@ function createEngine(): GlassEngine | null {
     const drops = m.droplets
     const dropCount = drops ? Math.min(DROP_NAMES.length, drops.length) : 0
     set('uDropCount', dropCount)
-    for (let i = 0; i < dropCount; i++) set(DROP_NAMES[i], drops![i].x / unit, drops![i].y / unit, drops![i].r / unit, drops![i].k / unit)
+    if (drops) for (let i = 0; i < dropCount; i++) {
+      const drop = drops[i]!
+      set(DROP_NAMES[i]!, drop.x / unit, drop.y / unit, drop.r / unit, drop.k / unit)
+    }
     const blob = m.blob
     set('uBlob', (blob?.x ?? 0) / unit, (blob?.y ?? 0) / unit, (blob?.hx ?? 0) / unit, (blob?.hy ?? 0) / unit)
     set('uBlobShape', (blob?.r ?? 0) / unit, (blob?.k ?? 0) / unit)
@@ -2990,13 +2999,13 @@ function createEngine(): GlassEngine | null {
     const count = near ? Math.min(NEAR, near.length / NEAR_VALUES) : 0
     set('uNearCount', count)
     if (count) set('uNearFade', Math.max(0.01, COHESION.lightFade))
-    for (let i = 0; i < count; i++) {
-      const names = NEAR_NAMES[i]
+    if (near) for (let i = 0; i < count; i++) {
+      const names = NEAR_NAMES[i]!
       for (let j = 0; j < names.length; j++) {
         const at = i * NEAR_VALUES + j * 4
-        set(names[j], near![at], near![at + 1], near![at + 2], near![at + 3])
+        set(names[j]!, near[at]!, near[at + 1]!, near[at + 2]!, near[at + 3]!)
       }
-      set(NEAR_PAIR[i], near![i * NEAR_VALUES + NEAR_VALUES - 2], near![i * NEAR_VALUES + NEAR_VALUES - 1])
+      set(NEAR_PAIR[i]!, near[i * NEAR_VALUES + NEAR_VALUES - 2]!, near[i * NEAR_VALUES + NEAR_VALUES - 1]!)
     }
     // The same layers and the same uniforms as the frame on the canvas: nothing to draw.
     if (fresh && on.sent.length === sent.length && sent.every((value, i) => value === on.sent[i])) return
@@ -3067,6 +3076,20 @@ function createEngine(): GlassEngine | null {
       gl.scissor(only.x, devH - only.y - only.h, only.w, only.h)
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    // Copying the very first frame to 2D waits for the driver's shader compilation.
+    // Leave the CSS controls interactive until the GPU has finished that first draw.
+    if (cold) {
+      cold = false
+      warming = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      if (warming) {
+        if (only) gl.disable(gl.SCISSOR_TEST)
+        gl.flush()
+        on.sent.length = 0
+        v.dirty = true
+        wake()
+        return
+      }
+    }
     v.ctx.clearRect(0, 0, devW, devH)
     if (only) {
       gl.disable(gl.SCISSOR_TEST)
@@ -3102,11 +3125,21 @@ function createEngine(): GlassEngine | null {
     requestAnimationFrame(coast)
   }
 
+  let cold = true
+  let warming: WebGLSync | null = null
   let raf = 0
   let last = 0
   const frame = (now: number) => {
     raf = 0
     if (dead) return
+    if (warming) {
+      if (gl.clientWaitSync(warming, 0, 0) === gl.TIMEOUT_EXPIRED) {
+        if (views.size) wake()
+        return
+      }
+      gl.deleteSync(warming)
+      warming = null
+    }
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60
     last = now
     const still = reduced.matches

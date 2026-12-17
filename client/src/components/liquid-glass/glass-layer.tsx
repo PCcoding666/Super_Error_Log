@@ -564,6 +564,10 @@ export function GlassLayer({
     if (!canvas || !host || !ctx || !engine) return
 
     const clear = material === 'clear'
+    // Ionic mounts the page under an absolutely positioned ion-app. Its zero-height
+    // React wrapper is culled by drawDom, so sample the visible content directly.
+    const content = clear ? host.closest('ion-content') : null
+    const root = (backdrop ? host.closest(backdrop) : null) ?? content ?? document.body
     let w = 0
     let h = 0
     let hasDroplet = false
@@ -643,7 +647,7 @@ export function GlassLayer({
       const key = `${dx.toFixed(1)}|${size.toFixed(3)}|${out.toFixed(3)}`
       if (rode[i] === key) return
       rode[i] = key
-      const style = buds[i].el.style
+      const style = buds[i]!.el.style
       style.setProperty('--glass-drop-x', `${dx.toFixed(1)}px`)
       style.setProperty('--glass-drop-size', size.toFixed(3))
       style.setProperty('--glass-drop-out', out.toFixed(3))
@@ -770,7 +774,7 @@ export function GlassLayer({
           hasDroplet = marked.length > 0
           // More than one is a row (BUD): each rests where its own element is laid out, the nearest first.
           // (Or the one that stands outside the host, over it or beside it: a row of one, let out of that end of the body.)
-          const lone = marked.length === 1 ? marked[0].dataset.glassDrop : ''
+          const lone = marked.length === 1 ? marked[0]!.dataset.glassDrop : ''
           const over = lone === 'above' || lone === 'beside'
           buds =
             marked.length > 1 || over
@@ -781,9 +785,10 @@ export function GlassLayer({
               : []
           // The body ends as far before the first droplet as the droplets are from each other.
           rode.length = 0
-          budPull = buds.length > 1 ? Math.max(0, w / 2 - (buds[0].x - buds[0].r - Math.max(0, buds[1].x - buds[1].r - buds[0].x - buds[0].r))) : 0
-          budRise = lone === 'above' ? Math.max(0, -h / 2 - (buds[0].y - buds[0].r)) : 0
-          budSide = lone !== 'beside' ? 0 : buds[0].x < 0 ? -Math.max(0, -w / 2 - (buds[0].x - buds[0].r)) : Math.max(0, buds[0].x + buds[0].r - w / 2)
+          const [first, second] = buds
+          budPull = first && second ? Math.max(0, w / 2 - (first.x - first.r - Math.max(0, second.x - second.r - first.x - first.r))) : 0
+          budRise = first && lone === 'above' ? Math.max(0, -h / 2 - (first.y - first.r)) : 0
+          budSide = !first || lone !== 'beside' ? 0 : first.x < 0 ? -Math.max(0, -w / 2 - (first.x - first.r)) : Math.max(0, first.x + first.r - w / 2)
           // Springs step before shapes are read: one more frame lets the droplet start moving.
           if (hasDroplet !== had) engine.wake()
           const s = engine.resolveColor(surfaceColorOf(host.parentElement))
@@ -830,7 +835,7 @@ export function GlassLayer({
             unpaintable = cannot || (fill[3] < 0.02 && !nextBorder)
             const now = sampled ? mixRgb(color[0], color[1], colorT) : next
             const nowBorder = sampled && border ? mixRgb(border[0], border[1], colorT) : (nextBorder ?? next)
-            const changed = sampled && (now.some((v, i) => Math.abs(v - next[i]) > 0.004) || !!border !== !!nextBorder)
+            const changed = sampled && (now.some((v, i) => Math.abs(v - next[i]!) > 0.004) || !!border !== !!nextBorder)
             color = [now, next]
             border = nextBorder ? [nowBorder, nextBorder] : null
             colorT = changed ? 0 : 1
@@ -869,7 +874,7 @@ export function GlassLayer({
         // The canvas keeps 8px beside the glass and 10px above it, and more whenever the glass
         // swells past that (a push while it is already swollen): its end is never cut off.
         // A row's droplets rest inside the host; the canvas keeps room for the furthest one's swing past its place.
-        const swing = row ? Math.ceil((buds[buds.length - 1].x - (w / 2 - budPull)) * BUD.overshoot) + 2 : 0
+        const swing = row ? Math.ceil((buds[buds.length - 1]!.x - (w / 2 - budPull)) * BUD.overshoot) + 2 : 0
         const reach = Math.max((w / 2) * k + grow * growX.x, !row && t > 0.001 ? dropX + hy : 0)
         // A pull stretches the host. That stretch is undone on this canvas and drawn by the glass
         // itself: it stays a pill with round ends, as long and as thin as the pull makes it, and
@@ -937,7 +942,7 @@ export function GlassLayer({
           : buds.flatMap((b, i) => {
               const d = Math.min(budSprings[i]?.x ?? 0, 1 + BUD.overshoot)
               const size = lerp(BUD.seed, 1, smooth(0, Math.min(1, BUD.grown + i * BUD.grownStep), d))
-              const x = lerp(lerp(buds[0].x, b.x, clamp(BUD.from)), b.x, d)
+              const x = lerp(lerp(buds[0]!.x, b.x, clamp(BUD.from)), b.x, d)
               ride(i, x - b.x, size, clamp(d))
               if (d <= 0.001) return []
               const soft = sh * BUD.softness * smooth(0, 0.15, d) * (1 - smooth(0.8, 1, d))
@@ -1006,7 +1011,7 @@ export function GlassLayer({
             paint: (around, reach) => {
               const r = host.getBoundingClientRect()
               const box = { left: r.left + (r.width - w) / 2 - padX, top: r.top + (r.height - h) / 2 - padTop, width: w + 2 * padX + spare, height: h + padTop + padBottom }
-              drawAround(around, (backdrop ? host.closest(backdrop) : null) ?? document.body, box, reach, {
+              drawAround(around, root, box, reach, {
                 skip: (el) => el === host || el.hasAttribute('data-glass-skip') || (!!except && el.matches(except)),
                 onStale: dirty,
               })
@@ -1021,7 +1026,6 @@ export function GlassLayer({
                   page.fill = fill
                   back.fillStyle = fill
                   back.fillRect(-padX, -padTop, w + 2 * padX + spare, h + padTop + padBottom)
-                  const root = (backdrop ? host.closest(backdrop) : null) ?? document.body
                   const r = host.getBoundingClientRect()
                   const lx = r.left + (r.width - w) / 2
                   const ly = r.top + (r.height - h) / 2
@@ -1259,6 +1263,7 @@ export function GlassLayer({
     target.addEventListener('pointerenter', onEnter)
     target.addEventListener('pointerleave', onLeave)
     const io = new IntersectionObserver(([entry]) => {
+      if (!entry) return
       view.visible = entry.isIntersecting
       dirty()
     })
@@ -1295,9 +1300,40 @@ export function GlassLayer({
       engine.wake()
     }
     if (clear) addEventListener('scroll', onScroll, { passive: true, capture: true })
+    // Native scroll inside ion-content's shadow root never reaches window. The
+    // sticky toolbar and fixed search stay put, so their viewport keys also stay
+    // the same. Invalidate both pictures and let the engine batch the repaints.
+    const scrollAbort = content && new AbortController()
+    let scrollTimer = 0
+    if (content && scrollAbort) {
+      const repaintBackdrop = () => {
+        page.stale = true
+        view.repaint = true
+        engine.wake()
+      }
+      const onContentScroll = () => {
+        // Limit DOM snapshots during a fling. Always take the final position,
+        // including the rim's reflection, even for a single short scroll.
+        view.around = 'moving'
+        if (performance.now() - page.at >= SETTLE.after) repaintBackdrop()
+        clearTimeout(scrollTimer)
+        scrollTimer = window.setTimeout(() => {
+          view.around = 'changed'
+          repaintBackdrop()
+        }, SETTLE.after)
+      }
+      void content.getScrollElement().then((scroller) => {
+        scroller.addEventListener('scroll', onContentScroll, { passive: true, signal: scrollAbort.signal })
+      }, () => {
+        // Ionic may disconnect before its shadow content has finished mounting.
+        if (!scrollAbort.signal.aborted) content.shadowRoot?.addEventListener('scroll', onContentScroll, { capture: true, passive: true, signal: scrollAbort.signal })
+      })
+    }
     engine.add(view)
 
     return () => {
+      scrollAbort?.abort()
+      clearTimeout(scrollTimer)
       engine.remove(view)
       clearTimeout(page.timer)
       ctx.clearRect(0, 0, canvas.width, canvas.height)

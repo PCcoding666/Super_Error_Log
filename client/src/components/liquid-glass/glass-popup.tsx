@@ -1142,8 +1142,8 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
         // (A morph landed past the surface and came back: that swell is undone too, only its rest is skipped.)
         const rested = (f: (typeof rec)[number]) =>
           morphs ? Math.abs(f.open - 1) < 0.012 && Math.abs(f.cross - 1) < 0.012 && f.calm > 0.95 && Math.abs(f.rc) < 0.01 && f.drop > 0.995 : f.open >= 0.995 && f.bridge <= 0.02 && f.reveal >= shown
-        while (i > 0 && rested(rec[i])) i--
-        rewind = rec[Math.min(i + 1, rec.length - 1)].t
+        while (i > 0 && rested(rec[i]!)) i--
+        rewind = rec[Math.min(i + 1, rec.length - 1)]!.t
       }
       if (goal && rewind !== null) {
         // Reopened on the way back: the opening carries on from this very frame.
@@ -1168,9 +1168,10 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
           return (moving = rebounding)
         }
         let j = rec.length - 2
-        while (j > 0 && rec[j].t > rewind) j--
-        const f0 = rec[j]
-        const f1 = rec[j + 1]
+        // Rewind starts only with at least two frames and j stops at the earlier one.
+        while (j > 0 && rec[j]!.t > rewind) j--
+        const f0 = rec[j]!
+        const f1 = rec[j + 1]!
         const u = clamp((rewind - f0.t) / Math.max(f1.t - f0.t, 1e-4))
         open.x = lerp(f0.open, f1.open, u)
         bridge.x = lerp(f0.bridge, f1.bridge, u)
@@ -1452,6 +1453,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     el.addEventListener('pointerenter', onEnter)
     el.addEventListener('pointerleave', onLeave)
     const io = new IntersectionObserver(([entry]) => {
+      if (!entry) return
       view.visible = entry.isIntersecting
       dirty()
     })
@@ -1630,6 +1632,7 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     const ro = new ResizeObserver(dirty)
     ro.observe(el)
     const io = new IntersectionObserver(([entry]) => {
+      if (!entry) return
       view.visible = entry.isIntersecting
       dirty()
     })

@@ -239,7 +239,7 @@ function parseStops(args: string[], currentColor: string): Stop[] | null {
   for (const arg of args) {
     const tokens = splitTop(arg, ' ')
     const positions: string[] = []
-    while (tokens.length && /^-?[\d.]+(%|px)$/.test(tokens[tokens.length - 1])) positions.unshift(tokens.pop() as string)
+    while (tokens.length && /^-?[\d.]+(%|px)$/.test(tokens[tokens.length - 1]!)) positions.unshift(tokens.pop() as string)
     if (!tokens.length) continue // a colour hint (a position alone) is skipped
     const color = tokens.join(' ').replace(/currentcolor/gi, currentColor)
     if (!positions.length) stops.push({ color, at: null, px: false })
@@ -251,11 +251,11 @@ function parseStops(args: string[], currentColor: string): Stop[] | null {
 /** One layer of a computed `background-image`; null for what is not supported (conic gradients, image-set…). */
 function parseImage(text: string, currentColor: string): BackgroundImage | null {
   const url = /^url\((['"]?)(.*)\1\)$/.exec(text)
-  if (url) return { kind: 'url', src: url[2] }
+  if (url) return { kind: 'url', src: url[2]! }
   const gradient = /^(repeating-)?(linear|radial)-gradient\(([\s\S]*)\)$/.exec(text)
   if (!gradient) return null
   const repeating = !!gradient[1]
-  const args = splitTop(gradient[3], ',')
+  const args = splitTop(gradient[3]!, ',')
   // The first argument is the direction or the shape, unless it is already a colour.
   // "in oklab" (the interpolation space) is dropped: canvas always blends in sRGB.
   const first = args[0] ?? ''
@@ -351,8 +351,11 @@ function rampOf(stops: Stop[], length: number, repeating: boolean, reach = 1) {
     if (toAfter) list.push([p, clearOf(after.color)])
     if (!fromBefore && !toAfter) list.push([p, stop.color])
   })
-  let from = list[0][0]
-  let to = list[list.length - 1][0]
+  const start = list[0]
+  const end = list.at(-1)
+  if (!start || !end) return null
+  let from = start[0]
+  let to = end[0]
   const period = to - from
   if (repeating && period > 1e-4) {
     const first = Math.floor(-from / period)
@@ -398,7 +401,7 @@ function fillGradient(ctx: CanvasRenderingContext2D, gradient: Gradient, w: numb
   const pick = gradient.extent.startsWith('closest') ? Math.min : Math.max
   let rx = pick(...dx)
   let ry = pick(...dy)
-  if (gradient.size.length) {
+  if (gradient.size[0]) {
     rx = lengthOf(gradient.size[0], w)
     ry = gradient.size[1] ? lengthOf(gradient.size[1], h) : rx
   } else if (gradient.circle) rx = ry = gradient.extent.endsWith('corner') ? Math.hypot(rx, ry) : pick(rx, ry)
@@ -535,7 +538,8 @@ function drawText(
     if (i === lines.length - 1) line = words.slice(next).join(' ')
     else {
       while (next < words.length) {
-        const candidate = line ? `${line} ${words[next]}` : words[next]
+        const word = words[next]!
+        const candidate = line ? `${line} ${word}` : word
         if (line && ctx.measureText(candidate).width > rect.width + 1) break
         line = candidate
         next++
@@ -744,17 +748,17 @@ function clipShape(value: string, box: Box): Path2D | null {
   }
   const inset = /^inset\((.*)\)$/s.exec(value)
   if (!inset) return null
-  const [sides, round = ''] = inset[1].split(/\s+round\s+/)
+  const [sides = '', round = ''] = inset[1]!.split(/\s+round\s+/)
   const length = (token: string, of: number) => (token.endsWith('%') ? (parseFloat(token) / 100) * of : parseFloat(token) || 0)
-  const t = sides.trim().split(/\s+/)
-  const top = length(t[0], box.h)
-  const right = length(t[1] ?? t[0], box.w)
-  const bottom = length(t[2] ?? t[0], box.h)
-  const left = length(t[3] ?? t[1] ?? t[0], box.w)
+  const [t = '', r = t, b = t, l = r] = sides.trim().split(/\s+/)
+  const top = length(t, box.h)
+  const right = length(r, box.w)
+  const bottom = length(b, box.h)
+  const left = length(l, box.w)
   const w = Math.max(0, box.w - left - right)
   const h = Math.max(0, box.h - top - bottom)
   const shape = new Path2D()
-  shape.roundRect(box.x + left, box.y + top, w, h, Math.min(round ? length(round.trim().split(/\s+/)[0], Math.min(w, h)) : 0, w / 2, h / 2))
+  shape.roundRect(box.x + left, box.y + top, w, h, Math.min(round ? length(round.trim().split(/\s+/)[0]!, Math.min(w, h)) : 0, w / 2, h / 2))
   return shape
 }
 
@@ -909,8 +913,9 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
     // Each side has its own width, style and colour: a divider is a box with one side.
     // (Most boxes have no border: one read of the four widths together says so.)
     if (style.borderWidth !== '0px') {
-      const sides = SIDES.map((side) => ({ width: parseFloat(style[`border${side}Width`]) || 0, line: style[`border${side}Style`], color: style[`border${side}Color`] }))
-      const [top, right, bottom, left] = sides.map((side) => side.width)
+      const readSide = (side: (typeof SIDES)[number]) => ({ width: parseFloat(style[`border${side}Width`]) || 0, line: style[`border${side}Style`], color: style[`border${side}Color`] })
+      const sides = [readSide('Top'), readSide('Right'), readSide('Bottom'), readSide('Left')] as const
+      const [{ width: top }, { width: right }, { width: bottom }, { width: left }] = sides
       const even = sides.every((side) => side.width === top && side.line === sides[0].line && side.color === sides[0].color)
       // The corners of the box and of what its border surrounds, clockwise from the top left.
       const outer: Point[] = [[box.x, box.y], [box.x + box.w, box.y], [box.x + box.w, box.y + box.h], [box.x, box.y + box.h]]
@@ -925,7 +930,7 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
           // A side of its own is a line down the middle of its band, longer than the band, cut where
           // the band ends: on a mitre where it meets a neighbour, square where it has none. The cut is
           // the band stretched to three times its depth, so that it takes nothing off the line's long edges.
-          const [a, b, c, d] = [outer[i], outer[(i + 1) % 4], inner[(i + 1) % 4], inner[i]]
+          const [a, b, c, d] = [outer[i]!, outer[(i + 1) % 4]!, inner[(i + 1) % 4]!, inner[i]!]
           if (isRounded(rounded())) {
             ctx.roundRect(box.x, box.y, box.w, box.h, rounded())
             ctx.clip()
@@ -1017,12 +1022,12 @@ export function drawDom(ctx: CanvasRenderingContext2D, root: Element, options: D
     if (clips) ctx.restore()
   }
   walk(root, 1)
-  for (let i = 0; i < deferred.length; i++) {
+  for (const { element, opacity } of deferred) {
     if (pinnedIn) {
-      const rect = deferred[i].element.getBoundingClientRect()
+      const rect = element.getBoundingClientRect()
       if (!(rect.right > pinnedIn.left && rect.left < pinnedIn.right && rect.bottom > pinnedIn.top && rect.top < pinnedIn.bottom)) continue
     }
-    walk(deferred[i].element, deferred[i].opacity, true)
+    walk(element, opacity, true)
   }
   ctx.globalAlpha = 1
 }

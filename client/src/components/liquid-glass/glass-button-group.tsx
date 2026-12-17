@@ -64,6 +64,8 @@ export type GlassButtonGroupProps = {
   size?: GlassButtonGroupSize
   /** Glass look. Default `tinted`: white, or the colour of your own `bg-*` class. `clear` bends the page behind it. */
   material?: GlassMaterial
+  /** Keep the same toolbar and CSS fallback while the page loads. */
+  deferGlass?: boolean
   /** Clear glass: how much tint covers the backdrop (0–1). */
   tint?: number
   /** Stops every item from being used. They stay reachable with the arrow keys, so the group keeps its tab stop. */
@@ -160,6 +162,7 @@ export function GlassButtonGroup({
   orientation = 'horizontal',
   size = 'md',
   material = 'tinted',
+  deferGlass = false,
   tint,
   disabled,
   loop,
@@ -194,7 +197,7 @@ export function GlassButtonGroup({
       {...rest}
     >
       {/* The glass layer must be the host's first child. */}
-      {popup ? <GlassPopupAnchor popup={popup} /> : <GlassLayer material={material} tint={tint} optics={vertical ? STACKED : undefined} />}
+      {popup ? <GlassPopupAnchor popup={popup} /> : <GlassLayer material={material} tint={tint} disabled={deferGlass} optics={vertical ? STACKED : undefined} />}
       <GroupContext.Provider value={{ size, vertical }}>{children}</GroupContext.Provider>
     </Frame>
   )
