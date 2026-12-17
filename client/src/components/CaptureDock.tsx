@@ -1,5 +1,5 @@
 import { IonIcon, useIonViewWillEnter, useIonViewWillLeave } from '@ionic/react';
-import { camera } from 'ionicons/icons';
+import { camera, documentOutline, documentsOutline } from 'ionicons/icons';
 import { useNavigate } from 'react-router-dom';
 import { flushSync } from 'react-dom';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -107,13 +107,16 @@ export function CaptureModeSheet(): ReactNode {
     onClick={() => { if (!picking) captureSheet.hide(); }}
   >
     <div className="capture-choice-sheet" onClick={event => event.stopPropagation()}>
-      {picking ? null : <div className="capture-sheet-copy">
-        <div className="capture-mode-bar" role="radiogroup" aria-label="拍摄模式" data-testid="capture-mode-bar">
-          <button type="button" role="radio" aria-checked={draft === 'single'} data-testid="capture-mode-single" onClick={() => setDraft('single')}>单页</button>
-          <button type="button" role="radio" aria-checked={draft === 'multi'} data-testid="capture-mode-multi" onClick={() => setDraft('multi')}>多页</button>
+      {picking ? null : <>
+        <div className="sheet-grabber" aria-hidden="true" />
+        <div className="capture-sheet-copy">
+          <div className="capture-mode-bar" role="radiogroup" aria-label="拍摄模式" data-testid="capture-mode-bar">
+            <button type="button" role="radio" aria-checked={draft === 'single'} data-testid="capture-mode-single" onClick={() => setDraft('single')}><IonIcon icon={documentOutline} aria-hidden="true" /><span>单页</span></button>
+            <button type="button" role="radio" aria-checked={draft === 'multi'} data-testid="capture-mode-multi" onClick={() => setDraft('multi')}><IonIcon icon={documentsOutline} aria-hidden="true" /><span>多页</span></button>
+          </div>
+          <p className="capture-mode-note" data-testid="capture-mode-note">{CAPTURE_MODE_NOTE[draft]}</p>
         </div>
-        <p className="capture-mode-note" data-testid="capture-mode-note">{CAPTURE_MODE_NOTE[draft]}</p>
-      </div>}
+      </>}
       <PickLabel
         kind="album"
         combined
