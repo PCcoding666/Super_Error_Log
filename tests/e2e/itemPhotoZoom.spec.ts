@@ -143,9 +143,17 @@ async function waitLoaded(img: Locator): Promise<void> {
 }
 async function openPhoto(page: Page, index: number): Promise<Geometry> {
   const photo = page.getByTestId('item-photo').nth(index);
-  await photo.scrollIntoViewIfNeeded(); await photo.tap();
   const { viewer, img } = viewerParts(page);
-  await expect(viewer).toBeVisible(); await waitLoaded(img);
+  await viewer.evaluate(modal => {
+    delete modal.dataset.photoPresented;
+    modal.addEventListener('ionModalDidPresent', () => {
+      modal.dataset.photoPresented = 'true';
+    }, { once: true });
+  });
+  await photo.scrollIntoViewIfNeeded();
+  await photo.tap();
+  await expect(viewer).toHaveAttribute('data-photo-presented', 'true');
+  await waitLoaded(img);
   const geometry = await settled(page, g => g.img.width > 0 && g.content.width > 0);
   await expectNoReturnToFrame(page);
   return geometry;
@@ -236,7 +244,8 @@ test('长卷 1x 适配并拖到底部，reduced-motion 下双击 2x 锚定立即
   await dispatchPointers(page, { x: base.content.cx, y: base.content.cy }, [
     ['down', 41, 0, 0], ['move', 41, 0, -6], ['cancel', 41, 0, -6],
   ]);
-  expectNear((await readGeometry(page)).img.top, base.img.top, 1, '轻点时的小幅抖动不滚动长图');
+  const afterJitter = await readGeometry(page);
+  expectNear(afterJitter.img.top - afterJitter.content.top, base.img.top - base.content.top, 1, '轻点时的小幅抖动不滚动长图');
   await drag(page, cdp, { x: base.content.cx, y: base.content.bottom - 60 }, { x: base.content.cx, y: base.content.top + 50 }, 8);
   const bottom = await settled(page, g => Math.abs(g.img.bottom - g.content.bottom) <= BOUND_TOL);
   expectNear(bottom.img.bottom, bottom.content.bottom, BOUND_TOL, '1x 拖到底部');
