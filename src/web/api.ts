@@ -247,7 +247,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     if (tag && !tags.includes(tag)) tags.push(tag);
     const q = str(request.query.q).trim().slice(0, 200);
     const filters = { grade: resolved.grade, subject, chapter, q };
-    const shown = scope.filter(item => matchesNotebook(item, filters, q ? getEvidenceView(item.id)?.questionText : '') && (!tag || item.knowledgeTags.includes(tag)));
+    const shown = scope.filter(item => matchesNotebook(item, filters, q ? getEvidenceView(item.id)?.questionText : '', q ? getItemRemarkView(item.id, getLearningSource(item.id)).remark.text : '') && (!tag || item.knowledgeTags.includes(tag)));
     const today = todayText(), todayOrdinal = dayOrdinal(today) ?? 0;
     const groups: Record<NotebookGroup['key'], NotebookItem[]> = { today: [], week: [], earlier: [] };
     for (const item of shown.map(toNotebookItem)) {
