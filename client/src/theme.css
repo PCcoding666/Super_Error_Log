@@ -481,6 +481,22 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 .trace-entry { display: flex; align-items: flex-start; gap: 4px; }
 .trace-entry pre { flex: 1; }
 .trace-entry ion-button { flex: none; margin-top: -4px; }
+/* #329：识别文字/参考答案经 AnswerText 排版（公式 MathML、文字逐字保留），样式对齐 legacy itemLearningStyles。 */
+.trace-entry .answer-text, .note-sheet .answer-text { flex: 1; min-width: 0; line-height: 1.9; }
+.answer-text .answer-content { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.answer-text .answer-part { margin-top: 14px; }
+.answer-text .answer-part:first-child { margin-top: 0; }
+.answer-text .answer-part-label { margin: 0 0 6px; font-size: 15px; font-weight: 650; }
+.answer-text .answer-case { display: flex; align-items: baseline; gap: 6px; margin: 10px 0; padding-left: 8px; border-left: 2px solid var(--sel-line); }
+.answer-text .answer-case-label { flex: none; color: var(--ion-color-primary); font-weight: 600; }
+.answer-text .answer-result { margin: 10px 0; padding: 8px; border-radius: 8px; background: rgba(120, 120, 128, 0.08); }
+.answer-text .answer-math { display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; padding: 2px 1px; white-space: normal; overflow-wrap: normal; }
+.answer-text .answer-math math { font-size: 1.1em; color: inherit; }
+.answer-text .answer-math-display { display: block; padding: 6px 0; margin: 6px 0; }
+.answer-text .answer-original { margin-top: 8px; font-size: 12px; color: var(--sel-muted); }
+.answer-text .answer-original summary { font-weight: 400; }
+.answer-text .answer-original pre { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; color: inherit; }
+.answer-text .answer-deduction { display: inline-block; padding: 2px 8px; border-radius: 8px; background: rgba(120, 120, 128, 0.08); font-weight: 600; }
 /* #301: 补拍答案行。相对定位容器让真实文件输入（.file-hit）盖住整行含左右内边距；
    IonItem 包在容器里后不再是 inset 列表的 :last-of-type，底边框在这里补掉。上传中沿用原来禁用行的淡化。 */
 .answer-photo-row { position: relative; }

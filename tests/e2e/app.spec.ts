@@ -317,10 +317,17 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   await input.fill('完全换成另一个正确答案 x = 100');
   await page.getByTestId('text-edit-save').click();
   await expect(page.getByTestId('text-edit-error')).toContainText('超过允许幅度');
-  const work = await page.locator('ion-modal[data-testid="trace-sheet"] pre').first().textContent();
+  // 审查 #333：排版后原文只在「查看原文」disclosure 的 pre 里；纯文本则没有 pre。
+  // 读原文优先 disclosure，回退到排版内容；断言 likewise，不再依赖隐藏节点或列表顺序。
+  const traceSheet = page.locator('ion-modal[data-testid="trace-sheet"]');
+  const rawPre = traceSheet.locator('.answer-original pre');
+  const work = (await rawPre.count()) > 0
+    ? await rawPre.first().textContent()
+    : await traceSheet.locator('.answer-content').first().textContent();
   await input.fill(`${work!.slice(0, -1)}9`);
   await page.getByTestId('text-edit-save').click();
-  await expect(page.locator('ion-modal[data-testid="trace-sheet"] pre').first()).toHaveText(`${work!.slice(0, -1)}9`);
+  if ((await rawPre.count()) > 0) await expect(rawPre.first()).toHaveText(`${work!.slice(0, -1)}9`);
+  else await expect(traceSheet.locator('.answer-content').first()).toHaveText(`${work!.slice(0, -1)}9`);
   await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
   await expect(page.getByTestId('trace-sheet')).toHaveClass(/overlay-hidden/);
   // 拍照录入答案：后台转写这道题的答案，放进「正确答案」里。
@@ -612,6 +619,44 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toContain('0.16s');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
+});
+
+test('参考答案与你写的：公式排版、原文逐字保留（#329）', async ({ page }) => {
+  await pair(page);
+  // 单跑（-g）时错题本是空的：自传一张偏红合成照片造题；整串跑时已有题，不额外加题（后面 spec 的数量断言不受影响）。
+  await expect(page.getByTestId('item-card').first().or(page.getByText('拍下试卷，选出想收进错题本的题。'))).toBeVisible();
+  let card = page.getByTestId('item-card').filter({ hasText: '对称轴' });
+  if (await card.count() === 0) {
+    const camera = page.locator('#home-capture-input:visible, #camera-input:visible').last();
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), camera.click()]);
+    await chooser.setFiles([await synthetic('#efb7b2')]);
+    await expect.poll(() => url(page)).toBe('/s/new');
+    await expect(page.locator('section.intake-photo[data-state="done"]').getByTestId('intake-question')).toHaveCount(3, { timeout: 40_000 });
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => url(page)).toMatch(/^\/s\/?$/);
+    card = page.getByTestId('item-card').filter({ hasText: '对称轴' });
+  }
+  await card.first().click();
+  await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
+  // 你写的（Unicode 公式）在记录弹层走排版路径，不再 <pre> 直显；原文可查看。
+  await page.getByTestId('item-work').click();
+  const trace = page.getByTestId('trace-sheet');
+  await expect(trace.locator('.answer-content math')).not.toHaveCount(0);
+  await trace.locator('.answer-original summary').click();
+  // 串跑时首道二次函数题的 n 不固定，断言与 n 无关的原文特征。
+  await expect(trace.locator('.answer-original pre')).toContainText('x = √');
+  await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
+  await expect(trace).toHaveClass(/overlay-hidden/);
+  // 解答弹层的参考答案：$…$ / $$…$$ 排成 MathML，排版内容里不得出现 $。
+  await page.getByTestId('item-answer').click();
+  const sheet = page.getByTestId('solution-sheet').filter({ visible: true });
+  const ref = sheet.locator('section.sheet-card').filter({ hasText: '照片里的参考答案' });
+  await expect(ref.locator('.answer-content math')).not.toHaveCount(0);
+  await expect(ref.locator('.answer-content')).not.toContainText('$');
+  await ref.locator('.answer-original summary').click();
+  await expect(ref.locator('.answer-original pre')).toContainText('$x = ');
+  await expect(ref.locator('.answer-original pre')).toContainText('$$x = \\frac{');
+  await page.getByTestId('solution-close').click();
 });
 
 // ---------- 安卓：「添加到桌面」的壳没有文件选择器 ----------

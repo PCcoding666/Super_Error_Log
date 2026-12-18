@@ -61,11 +61,13 @@ describe('executable repository, architecture, privacy, and domain policy', () =
       fs.mkdirSync(path.join(dir, 'client/src'), { recursive: true });
       fs.writeFileSync(path.join(dir, 'src/web/views/newFeature.tsx'), 'export const x = 1;');
       fs.writeFileSync(path.join(dir, 'client/src/bad.ts'), "import { x } from '../../src/web/views/items.js';\nexport { x };\n");
+      fs.writeFileSync(path.join(dir, 'client/src/badDynamic.ts'), "export const load = () => import('../../src/web/views/items.js');\n");
       fs.writeFileSync(path.join(dir, 'src/web/legacyRedirects.ts'), 'export const broken = 200;');
       const findings = checkLegacyViewsFreeze(dir);
       expect(findings.map(f => f.file)).toEqual([
         'src/web/views/newFeature.tsx',
         'client/src/bad.ts',
+        'client/src/badDynamic.ts',
         'src/web/legacyRedirects.ts',
       ]);
     });

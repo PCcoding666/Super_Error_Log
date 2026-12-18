@@ -10,7 +10,7 @@ import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { TraceBadge } from '../components/TraceBadge';
 import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
-import { SolutionModal } from '../components/SolutionModal';
+import { preloadAnswerText, SolutionModal, TraceAnswer } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
 import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
@@ -77,6 +77,7 @@ export function ItemPage(): ReactNode {
   const requestedFor = useRef('');
   const polls = useRef(0);
   useEffect(() => { if (data) setInsight(data.insight); }, [data]);
+  useEffect(() => { preloadAnswerText(); }, []);
   useEffect(() => {
     // 没轮到或排着（含失败后等自动再试）都告诉服务器一声：服务器重启过也能接着排。
     if ((insight?.state !== 'none' && insight?.state !== 'queued') || requestedFor.current === id) return;
@@ -411,7 +412,7 @@ export function ItemPage(): ReactNode {
           {traceEntries.map(entry => <section key={entry.id}>
             {entry.label ? <h3>{entry.label}</h3> : null}
             <div className="trace-entry">
-              <pre>{entry.text}</pre>
+              <TraceAnswer text={entry.text} />
               {data?.editable ? <IonButton size="small" fill="clear" onClick={() => editTrace(entry, entry.label ?? traceTitle)} data-testid="trace-edit">改</IonButton> : null}
             </div>
           </section>)}

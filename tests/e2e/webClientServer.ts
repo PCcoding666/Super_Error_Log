@@ -94,7 +94,11 @@ class SyntheticVision implements Vision {
       version: 1, questionNumber: candidate.number, questionText: topic.text(n), subject: '数学', chapter: '', knowledgeTags: [topic.tag],
       questionType: '计算', questionRegion: candidate.box, requiresDiagram: false,
       regions: [{ id: 's1', kind: 'student_work', box: { x: candidate.box.x + 0.5, y: candidate.box.y + 0.1, width: 0.2, height: 0.1 }, confidence: 0.9, cleanForPrint: false }],
-      observations: [{ id: 'o1', kind: 'student_work', text: `x = ${n + 1}`, regionId: 's1', confidence: 0.9 }],
+      observations: [
+        { id: 'o1', kind: 'student_work', text: topic.tag === '二次函数' ? `x = √${n + 1}` : `x = ${n + 1}`, regionId: 's1', confidence: 0.9 },
+        // #329：参考答案带 LaTeX（answer_read 同款约定），详情页必须排版而不是 <pre> 直显 $…$。
+        ...(topic.tag === '二次函数' ? [{ id: 'o2', kind: 'reference_answer' as const, text: `参考答案：对称轴 $x = ${n / 2}$，即 $$x = \\frac{${n}}{2}$$。验证 $\\frac{1}{2} \\cdot AB \\cdot |y_P|=10$。`, regionId: null, confidence: 0.9 }] : []),
+      ],
       uncertainties: [],
     };
     const verification = { textComplete: true, questionCropComplete: true, questionCropPure: true, transcriptionMatches: true, diagramSafe: true, issues: [] as string[] };
