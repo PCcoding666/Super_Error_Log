@@ -141,18 +141,24 @@ async function waitLoaded(img: Locator): Promise<void> {
   await expect(img).toBeVisible();
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0 && el.getBoundingClientRect().width > 0)).toBe(true);
 }
-async function openPhoto(page: Page, index: number): Promise<Geometry> {
-  const photo = page.getByTestId('item-photo').nth(index);
-  const { viewer, img } = viewerParts(page);
+async function waitForPresented(page: Page, open: () => Promise<void>): Promise<void> {
+  const { viewer } = viewerParts(page);
   await viewer.evaluate(modal => {
     delete modal.dataset.photoPresented;
     modal.addEventListener('ionModalDidPresent', () => {
       modal.dataset.photoPresented = 'true';
     }, { once: true });
   });
-  await photo.scrollIntoViewIfNeeded();
-  await photo.tap();
+  await open();
   await expect(viewer).toHaveAttribute('data-photo-presented', 'true');
+}
+async function openPhoto(page: Page, index: number): Promise<Geometry> {
+  const photo = page.getByTestId('item-photo').nth(index);
+  const { img } = viewerParts(page);
+  await waitForPresented(page, async () => {
+    await photo.scrollIntoViewIfNeeded();
+    await photo.tap();
+  });
   await waitLoaded(img);
   const geometry = await settled(page, g => g.img.width > 0 && g.content.width > 0);
   await expectNoReturnToFrame(page);
@@ -382,7 +388,9 @@ test('失败一次重试成功从 1x 开始；缩放后关闭重开与第二张�
   let block = true;
   await page.route(FULL_IMAGE, route => (block ? route.abort() : route.continue()));
   const firstPhoto = page.getByTestId('item-photo').nth(0);
-  await firstPhoto.scrollIntoViewIfNeeded(); await firstPhoto.tap();
+  await waitForPresented(page, async () => {
+    await firstPhoto.scrollIntoViewIfNeeded(); await firstPhoto.tap();
+  });
   await expect(viewer).toBeVisible();
   await expect(page.getByTestId('photo-viewer-error')).toBeVisible();
   await expect(page.getByTestId('photo-viewer-retry')).toBeVisible(); await expect(page.getByTestId('photo-back')).toBeVisible();
@@ -467,7 +475,7 @@ test('失败一次重试成功从 1x 开始；缩放后关闭重开与第二张�
   const sheet = page.getByTestId('solution-sheet'); await expect(sheet).toBeVisible();
   const answerPhoto = page.getByTestId('answer-photo'); await expect(answerPhoto).toHaveCount(1);
   const thumb = answerPhoto.getByRole('button', { name: '查看答案照片' }); await expect(thumb).toBeVisible();
-  await thumb.tap();
+  await waitForPresented(page, () => thumb.tap());
   await expect(viewer).toBeVisible(); await expect(img).toHaveAttribute('src', /\/answer-photos\/[^/]+\/image/); await waitLoaded(img);
   const answerBase = await settled(page, g => Math.abs(g.img.width - g.content.width) <= BOUND_TOL);
   expectNear(answerBase.natural.width / answerBase.natural.height, ANSWER.width / ANSWER.height, 0.02, '答案照片宽高比'); expectAspect(answerBase, '答案照片 1x');
