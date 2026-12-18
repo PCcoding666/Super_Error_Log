@@ -48,12 +48,14 @@ export function QuestionCompare(props: {
     </button>
     {open ? <div className="question-compare-body" data-testid="question-compare">
       <div className="question-compare-sources" role="group" aria-label="对照来源">
-        {crop ? <IonButton size="small" fill={active === 'crop' ? 'solid' : 'outline'} onClick={() => setKind('crop')}
-          aria-pressed={active === 'crop'} data-testid="compare-source-crop">题目裁图</IonButton> : null}
-        {pages.length ? <IonButton size="small" fill={active === 'pages' ? 'solid' : 'outline'} onClick={() => setKind('pages')}
-          aria-pressed={active === 'pages'} data-testid="compare-source-pages">整页原卷</IonButton> : null}
-        {wholeQuestion ? <IonButton size="small" fill={active === 'whole' ? 'solid' : 'outline'} onClick={() => setKind('whole')}
-          aria-pressed={active === 'whole'} data-testid="compare-source-whole">整题照片</IonButton> : null}
+        {/* #344 无障碍：IonButton 会把 aria-pressed 序列化到影子按钮上出错（空串/切换后残留 false），
+            来源选择改用原生 button，React 布尔 aria-pressed 直接落在可访问节点上。 */}
+        {crop ? <button type="button" className="question-compare-source" onClick={() => setKind('crop')}
+          aria-pressed={active === 'crop'} data-testid="compare-source-crop">题目裁图</button> : null}
+        {pages.length ? <button type="button" className="question-compare-source" onClick={() => setKind('pages')}
+          aria-pressed={active === 'pages'} data-testid="compare-source-pages">整页原卷</button> : null}
+        {wholeQuestion ? <button type="button" className="question-compare-source" onClick={() => setKind('whole')}
+          aria-pressed={active === 'whole'} data-testid="compare-source-whole">整题照片</button> : null}
       </div>
       {active === 'pages' && pages.length > 1 ? <div className="question-compare-pager">
         <IonButton size="small" fill="outline" disabled={safePage <= 0} onClick={() => setPage(Math.max(0, safePage - 1))}

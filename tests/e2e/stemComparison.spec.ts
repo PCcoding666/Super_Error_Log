@@ -142,10 +142,14 @@ for (const entry of ['stem', 'more'] as const) {
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(seen).not.toContain(cropUrl);
     await toggle.click();
+    await expect(comparison.getByRole('button', { name: '题目裁图', exact: true, pressed: true })).toBeVisible();
+    await expect(comparison.getByRole('button', { name: '整页原卷', exact: true, pressed: false })).toBeVisible();
     await expectImage(photoOf(page), cropUrl);
     await expect(input).toHaveValue(draft);
 
     await comparison.getByTestId('compare-source-pages').click();
+    await expect(comparison.getByRole('button', { name: '题目裁图', exact: true, pressed: false })).toBeVisible();
+    await expect(comparison.getByRole('button', { name: '整页原卷', exact: true, pressed: true })).toBeVisible();
     await expectImage(photoOf(page), PAGES[0]!.url);
     await comparison.getByTestId('compare-page-next').click();
     await expect(comparison.getByTestId('compare-page-count')).toHaveText('第 2 / 2 张');
