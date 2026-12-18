@@ -26,6 +26,7 @@ import { MobileRecognitionService, MobileRequestError } from '../../src/mobile/s
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import { AdmissionController } from '../../src/mobile/admission.js';
 import { createStudentApi } from '../../src/web/api.js';
+import { parentAggregateJson } from '../../src/routes/parent.js';
 import { seedPracticeItems } from '../helpers/practiceTask.js';
 import type { Extraction, Fragment, Grade } from '../../src/materials/contracts.js';
 import type { MaterialProvider } from '../../src/materials/provider.js';
@@ -329,7 +330,7 @@ async function filedNoteFixture(result: Grade['result'] | null = 'incorrect', re
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ remark: { text } });
   };
-  return { db, store, item, gradeId, addGrade, stored, legacyNote, oldStudentSave, detail, save };
+  return { base, db, store, item, gradeId, addGrade, stored, legacyNote, oldStudentSave, detail, save };
 }
 
 it('serves the intake judgment separately across saving and clearing even an identically worded personal note', async () => {
@@ -651,4 +652,30 @@ it('keeps workspace grading strict; a workspace grade suggests wrong but only an
   expect(provisional.grades[0]).toMatchObject({ result: 'incorrect', source: 'intake' });
   expect(provisional.itemId).toBeNull();
   expect(intakeVerdict(provisional)).toEqual({ verdict: 'wrong', preselected: true });
+});
+
+it('#346 searches the personal suffix of a historical note without matching its AI judgment', async () => {
+  const f = await filedNoteFixture('incorrect', 'MachineOnly346');
+  const aggregate = parentAggregateJson();
+  expect(aggregate).toMatchObject({ topWeakTags: expect.any(Array) });
+  const raw = 'AI 判断：做错\nMachineOnly346\nPersonalOnly346 检查符号';
+  f.legacyNote(raw);
+  f.oldStudentSave();
+  const lookup = async (q: string) => {
+    const params = new URLSearchParams({ subject: '数学', grade: '全部', q });
+    const response = await fetch(f.base + '/s/api/notebook?' + params);
+    expect(response.status).toBe(200);
+    const body = await response.json() as import('../../src/web/apiTypes.js').NotebookResponse;
+    return body.groups.flatMap(group => group.items.map(item => item.id));
+  };
+  expect(await lookup('PersonalOnly346')).toEqual([f.item]);
+  expect(parentAggregateJson()).toEqual(aggregate);
+  expect(await lookup('MachineOnly346')).toEqual([]);
+  f.db.prepare('UPDATE material_grade SET stale=1 WHERE id=?').run(f.gradeId);
+  expect(await lookup('MachineOnly346')).toEqual([]);
+  expect(f.stored()).toEqual({ text: raw, updated_at: historicalNoteDate });
+  await f.save('MachineOnly346');
+  expect(await lookup('MachineOnly346')).toEqual([f.item]);
+  expect(await lookup('PersonalOnly346')).toEqual([]);
+  expect(parentAggregateJson()).toEqual(aggregate);
 });
