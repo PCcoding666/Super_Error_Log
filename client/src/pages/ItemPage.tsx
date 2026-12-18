@@ -77,6 +77,10 @@ export function ItemPage(): ReactNode {
     setTextEdit(null);
     setViewerOpen(false);
   }, [id]);
+  // Ionic 会把离开的详情页继续挂在 outlet 里：旧实例的 useParams/ref 仍停在旧题，靠它们拦不住旧 save。
+  // 只有浏览器当前地址能说明这页是不是学生正在看的详情（尾斜杠可有可无，query/hash 无关）。
+  // useLoad 只有一个共享代数计数，旧闭包的 stale reload 会把旧题数据顶到新路由上，换题后必须拦住。
+  const isActiveDetail = (): boolean => window.location.pathname.replace(/\/$/, '') === `/s/q/${encodeURIComponent(id)}`;
 
   // AI 解答：服务器在后台排队做。打开时还没轮到就请它排到最前（不会马上调用模型）；还没好就隔一会儿看一眼，离开页面就停。
   const [insight, setInsight] = useState<ItemInsight | null>(null);
@@ -163,7 +167,17 @@ export function ItemPage(): ReactNode {
     title, value, hint, maxLength: 4000, target,
     save: async text => {
       if (!data?.revision) return '这道题现在不能改。';
-      try { await api.editText(id, data.revision, target, text); polls.current = 0; await reload(); setToast('改好了，AI 会按新的内容重新解'); return null; }
+      try {
+        await api.editText(id, data.revision, target, text);
+        // 修改已被接受：同题即使弹层已取消也要刷新让学生看到；真换题后旧闭包不再 reload/提示。
+        if (isActiveDetail()) {
+          polls.current = 0;
+          await reload();
+          // reload 期间学生也可能已经离开：成功提示前再看一眼当前地址。
+          if (isActiveDetail()) setToast('改好了，AI 会按新的内容重新解');
+        }
+        return null;
+      }
       catch (caught) { return caught instanceof Error ? caught.message : '没改成功，再试一次。'; }
     },
   });
@@ -190,7 +204,12 @@ export function ItemPage(): ReactNode {
     itemId: data?.item.id ?? id,
     title: '你拍的答案', value: photo.text ?? '', maxLength: 8000, hint: '对照照片改；照片里没认出来的话自己填上这道题的答案。',
     save: async text => {
-      try { await api.editAnswerPhoto(id, photo.id, text); polls.current = 0; await reload(); return null; }
+      try {
+        await api.editAnswerPhoto(id, photo.id, text);
+        // 同 editRecognized：同题（含已取消的会话）刷新，换题后旧闭包不 reload。
+        if (isActiveDetail()) { polls.current = 0; await reload(); }
+        return null;
+      }
       catch (caught) { return caught instanceof Error ? caught.message : '没保存成功，再试一次。'; }
     },
   });
@@ -439,7 +458,8 @@ export function ItemPage(): ReactNode {
         onDeletePhoto={setDeleting}
         onRetryInsight={retryInsight} />
       {playerOpen && explainer?.state === 'ready' ? <Suspense fallback={null}><ExplainerPlayer state={explainer} onClose={() => setPlayerOpen(false)} /></Suspense> : null}
-      <TextEditModal edit={textEdit && textEdit.itemId === id ? textEdit : null} onClose={() => setTextEdit(null)} itemId={id}
+      {/* onClose 带上这份渲染的会话：保存成功回调若迟到，只关自己那份编辑，不会把后来重开的会话收掉。 */}
+      <TextEditModal edit={textEdit && textEdit.itemId === id ? textEdit : null} onClose={() => setTextEdit(current => (current === textEdit ? null : current))} itemId={id}
         compare={{ sources: compareSources(compareData?.item.thumb, compareData?.images ?? []), loads: imageLoads, onView: view }} />
       <IonModal isOpen={viewerOpen} onDidDismiss={() => setViewerOpen(false)} className="photo-viewer" data-testid="photo-viewer">
         <IonHeader className="ion-no-border"><IonToolbar>

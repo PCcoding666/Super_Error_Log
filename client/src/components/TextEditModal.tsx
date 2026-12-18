@@ -1,5 +1,5 @@
 import { IonButton, IonButtons, IonContent, IonHeader, IonModal, IonTextarea, IonTitle, IonToolbar } from '@ionic/react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { ItemImage } from '../../../src/web/apiTypes';
 import type { ImageLoadsApi } from '../lib/imageRetry';
 import type { CompareSources } from '../lib/questionCompare';
@@ -30,17 +30,29 @@ export function TextEditModal(props: {
 }): ReactNode {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  // 「保存中」记在发起保存的那份编辑对象上：取消后重开（同题或换题）是新对象，
+  // 旧 POST 的收尾不会禁用新会话的保存，也不会清掉新会话自己的保存中状态。
+  const [savingEdit, setSavingEdit] = useState<TextEdit | null>(null);
+  // 当前渲染的会话，提交时同步：迟到的异步结果只认这份引用，不碰后来者的报错/关闭。
+  const sessionRef = useRef<TextEdit | null>(null);
+  useLayoutEffect(() => { sessionRef.current = props.edit; }, [props.edit]);
+  const saving = props.edit !== null && savingEdit === props.edit;
   // 对照预览的滚动补偿作用在编辑器自己的 IonContent 上，而不是详情页。
   const [contentEl, setContentEl] = useState<HTMLIonContentElement | null>(null);
   useEffect(() => { if (props.edit) { setDraft(props.edit.value); setError(null); } }, [props.edit]);
   const save = async (): Promise<void> => {
-    if (!props.edit || saving) return;
-    setSaving(true);
+    const edit = props.edit;
+    if (!edit || saving) return;
+    setSavingEdit(edit);
     try {
-      const problem = await props.edit.save(draft);
+      const problem = await edit.save(draft);
+      // 会话已取消/换开：结果丢弃（POST 本身让它自然完成），不写新会话的报错、不关新会话。
+      if (sessionRef.current !== edit) return;
       if (problem) setError(problem); else props.onClose();
-    } finally { setSaving(false); }
+    } finally {
+      // 只清自己这份会话的保存中标记；新会话正在保存时不受影响。
+      setSavingEdit(current => (current === edit ? null : current));
+    }
   };
   // 有无来源只由 QuestionCompare 自己判断一次；这里只决定题干编辑才带对照。
   const compare = props.edit?.target === 'question' && props.compare ? props.compare : null;
