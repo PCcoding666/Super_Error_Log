@@ -165,13 +165,15 @@ function formattedText(text: string, budget: FormulaBudget): { nodes: ReactNode[
     const tex = source.slice(singleDollar ? 1 : 2, singleDollar ? -1 : -2);
     // Currency such as "$5, then $10" is a price amount followed by prose (a separated
     // word, or CJK). Digit-leading alone is not a price: $4$, $2x$, $3-1$, $0<t<3$ typeset.
-    // An unclosed pair of amounts ("$5, $10", "$3.50–$4.20", "$5 + $10") leaves only
-    // separators in tex and a digit right after the closing $; a balanced $2,3$ or $3+1$
-    // still ends in a digit inside, so it stays math. + and / separate amounts only in
-    // that digit-only pair shape, never weakening a normal paired formula.
-    const amountPair = /^\s*\d+(?:\.\d+)?[\s,，、;；\-–—−~～+/]+$/u.test(tex)
-      && /\d/.test(text.charAt(match.index! + source.length));
-    const currency = singleDollar && /^\s*\d/.test(tex) && !/[\\=*^_<>]/.test(tex)
+    // A price amount (optional sign, thousands groups, decimals, bare ".50") must be
+    // followed by ONE OR MORE separators, so balanced $2,3$, $1,000$, $3-1$ stay math.
+    // Punctuation separators keep the price even when the next $ opens a formula or has
+    // padding ("$5, $x=2$", "$5，$$x=1$$", "$5, $ 10"); separators of only spaces, + or /
+    // still need a digit right after the closing $ so padded math ($ 4 $, $ 2.50 $) typesets.
+    const priceShape = /^\s*(?:[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[+-]?\.\d+)([\s,，、;；\-–—−~～+/]+)$/u.exec(tex);
+    const amountPair = priceShape !== null
+      && (/[,，、;；\-–—−~～]/.test(priceShape[1]!) || /\d/.test(text.charAt(match.index! + source.length)));
+    const currency = singleDollar && /^\s*[+-]?(?:\d|\.\d)/.test(tex) && !/[\\=*^_<>]/.test(tex)
       && (amountPair
         || (!/[+/]/.test(tex) && (/\p{Script=Han}/u.test(tex) || /[\s,.][A-Za-z]{2,}/.test(tex))));
     if (currency) {

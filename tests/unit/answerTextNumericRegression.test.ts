@@ -16,7 +16,7 @@ function typeset(text: string) {
   // 排除折叠的「查看原文」、MathML 源码标注、title 等属性。
   const content = html.split('<details')[0]!.replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/g, '');
   const visible = content.replace(/<[^>]*>/g, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>');
-  return { visible, formulas: content.match(/<math\b/g) ?? [] };
+  return { visible, formulas: content.match(/<math\b/g) ?? [], display: /<math\b[^>]*\bdisplay="block"/.test(content) };
 }
 
 describe('#329 参考答案和记录中的数字起始公式', () => {
@@ -26,14 +26,16 @@ describe('#329 参考答案和记录中的数字起始公式', () => {
     expect(formulas).toHaveLength(count);
   });
 
-  it.each(['4', '-2.5', '2x', '3-1', '0<t<3'])('数学式 %s 的内容完整，界符不可见', tex => {
+  it.each(['4', ' 4 ', '-2.5', '2x', '3-1', '0<t<3'])('数学式 %s 的内容完整，界符不可见', tex => {
     const { visible, formulas } = typeset('结果为 $' + tex + '$。');
-    expect(visible.replaceAll('−', '-')).toBe('结果为 ' + tex + '。');
+    expect(visible.replaceAll('−', '-')).toBe('结果为 ' + tex.trim() + '。');
     expect(formulas).toHaveLength(1);
   });
 
   it.each(['单价 $5，合计 $10。', '$5, then $10', '第一件 $3.50，第二件 $4.20。',
-    '$5, $10', '$5-$10', '$3.50–$4.20', '$5 + $10', '$5，$10，$15'])('价格用例 %# 逐字保留', text => {
+    '$5, $10', '$5-$10', '$3.50–$4.20', '$5 + $10', '$5，$10，$15',
+    '价格 $1,200, $1,500。', '价格 $1,200.50, $2,300.75。', '价格 $.50, $.75。',
+    '价格 $-5, $-10。', '价格 $5, $ 10。'])('价格用例 %# 逐字保留', text => {
     const { visible, formulas } = typeset(text);
     expect(visible).toBe(text);
     expect(formulas).toHaveLength(0);
@@ -45,9 +47,12 @@ describe('#329 参考答案和记录中的数字起始公式', () => {
     ['标价 $5，$10，计算 $0<t<3$。', '标价 $5，$10，计算 0<t<3。'],
     ['代入 $x=2$，票价 $5-$10。', '代入 x=2，票价 $5-$10。'],
     ['单价 $5，列式 $$x=1$$。', '单价 $5，列式 x=1。'],
+    ['价格 $5, $x=2$。', '价格 $5, x=2。'],
+    ['总价 $5，$$x=1$$。', '总价 $5，x=1。'],
   ])('价格与公式混排用例 %# 只处理公式', (text, expected) => {
-    const { visible, formulas } = typeset(text);
+    const { visible, formulas, display } = typeset(text);
     expect(visible).toBe(expected);
+    expect(display).toBe(text.includes('$$'));
     expect(formulas).toHaveLength(1);
   });
 });
