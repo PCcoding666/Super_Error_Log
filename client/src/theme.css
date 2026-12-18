@@ -445,6 +445,13 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .photo-viewer ion-content { --background: #000; }
 .photo-viewer-body { min-height: 100%; display: flex; align-items: center; justify-content: center; touch-action: pan-x pan-y pinch-zoom; }
 .photo-viewer-body img { display: block; width: 100%; height: auto; }
+/* #345 缩放/平移只作用于已加载的图片表面：未加载时表面不占位（提示块照常居中），图片外保留浏览器缩放。 */
+.photo-zoom { display: none; }
+.photo-zoom.is-ready { display: block; width: 100%; flex: none; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.photo-zoom.is-zoomed { cursor: grab; }
+.photo-zoom img { transform-origin: 0 0; will-change: transform; -webkit-user-drag: none; }
+.photo-zoom img.is-animating { transition: transform 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .photo-zoom img.is-animating { transition: none; } }
 /* #303 全屏黑底用浅色提示，加载中/失败都有解释，重试可点，返回始终在标题栏。 */
 .photo-viewer-status { display: flex; flex-direction: column; align-items: center; gap: 16px; padding: 24px; color: #f2f2f7; text-align: center; }
 .photo-viewer-status p { margin: 0; font-size: 15px; line-height: 1.5; }
