@@ -1,21 +1,38 @@
 import { IonButton, IonButtons, IonContent, IonHeader, IonModal, IonTextarea, IonTitle, IonToolbar } from '@ionic/react';
 import { useEffect, useState, type ReactNode } from 'react';
+import type { ItemImage } from '../../../src/web/apiTypes';
+import type { ImageLoadsApi } from '../lib/imageRetry';
+import type { CompareSources } from '../lib/questionCompare';
+import { QuestionCompare } from './QuestionCompare';
 
 export interface TextEdit {
+  /** 开弹层时绑定的题目 id：路由换题后这份编辑（含旧 save 闭包）立即收起，不会对新题呈现。 */
+  itemId: string;
   title: string;
   value: string;
   /** 改之前的提醒（例如学生原作只能改回纸上写的）。 */
   hint?: string;
   maxLength: number;
+  /** 编辑目标；'question' 表示题干，只有它带「对照原卷」。笔迹/批改/参考答案/拍的答案是各自的观察 id。 */
+  target?: string;
   /** 保存；返回错误文字就留在弹层里给学生看，返回 null 表示成功。 */
   save: (text: string) => Promise<string | null>;
 }
 
 /** 改一段识别出的文字（题干、你写的、批改痕迹、参考答案、拍的答案）。 */
-export function TextEditModal(props: { edit: TextEdit | null; onClose: () => void }): ReactNode {
+export function TextEditModal(props: {
+  edit: TextEdit | null;
+  onClose: () => void;
+  /** #344 题干编辑的「对照原卷」来源与共用加载/查看器；非题干编辑不显示。 */
+  compare?: { sources: CompareSources; loads: ImageLoadsApi; onView: (image: ItemImage) => void } | null;
+  /** 当前题目 id：换题时按 key 重挂对照，重置展开/当前页。 */
+  itemId?: string;
+}): ReactNode {
   const [draft, setDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // 对照预览的滚动补偿作用在编辑器自己的 IonContent 上，而不是详情页。
+  const [contentEl, setContentEl] = useState<HTMLIonContentElement | null>(null);
   useEffect(() => { if (props.edit) { setDraft(props.edit.value); setError(null); } }, [props.edit]);
   const save = async (): Promise<void> => {
     if (!props.edit || saving) return;
@@ -25,17 +42,22 @@ export function TextEditModal(props: { edit: TextEdit | null; onClose: () => voi
       if (problem) setError(problem); else props.onClose();
     } finally { setSaving(false); }
   };
+  // 有无来源只由 QuestionCompare 自己判断一次；这里只决定题干编辑才带对照。
+  const compare = props.edit?.target === 'question' && props.compare ? props.compare : null;
   return <IonModal isOpen={props.edit !== null} onDidDismiss={props.onClose} data-testid="text-edit">
     <IonHeader><IonToolbar>
       <IonButtons slot="start"><IonButton onClick={props.onClose}>取消</IonButton></IonButtons>
       <IonTitle>{props.edit?.title}</IonTitle>
       <IonButtons slot="end"><IonButton strong disabled={saving || !draft.trim()} onClick={() => void save()} data-testid="text-edit-save">保存</IonButton></IonButtons>
     </IonToolbar></IonHeader>
-    <IonContent>
+    <IonContent ref={(node: HTMLIonContentElement | null) => setContentEl(node)}>
       <div className="text-edit">
         {props.edit?.hint ? <p className="muted">{props.edit.hint}</p> : null}
         <IonTextarea value={draft} autoGrow rows={4} maxlength={props.edit?.maxLength} onIonInput={event => setDraft(String(event.detail.value ?? ''))} aria-label={props.edit?.title} data-testid="text-edit-input" />
         {error ? <p className="tone-red" role="alert" data-testid="text-edit-error">{error}</p> : null}
+        {/* 对照放在草稿与报错之后：不遮保存（标题栏固定），也不挤掉错误提示。关闭/换题即卸载重置。 */}
+        {compare ? <QuestionCompare key={props.itemId ?? ''} sources={compare.sources} loads={compare.loads}
+          contentEl={contentEl} onView={compare.onView} /> : null}
       </div>
     </IonContent>
   </IonModal>;
