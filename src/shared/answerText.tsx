@@ -152,15 +152,36 @@ function formattedText(text: string, budget: FormulaBudget): { nodes: ReactNode[
     }
   };
   let cursor = 0;
-  for (const match of text.matchAll(EXPLICIT_MATH)) {
+  // Fresh per-call iterator so a price can rewind lastIndex to its closing $: that
+  // delimiter must stay available to independently open the next formula. A price
+  // skips only its own opening $, never the following one. Linear — each exec either
+  // advances past a match or rewinds to a closing $ strictly ahead of the match start.
+  const explicitMath = new RegExp(EXPLICIT_MATH.source, EXPLICIT_MATH.flags);
+  let match: RegExpExecArray | null;
+  while ((match = explicitMath.exec(text)) !== null) {
     plain(text.slice(cursor, match.index));
     const source = match[0];
     const singleDollar = source.startsWith('$') && !source.startsWith('$$');
     const tex = source.slice(singleDollar ? 1 : 2, singleDollar ? -1 : -2);
-    // Currency such as "$5, then $10" must not become a formula.
-    const currency = singleDollar && (!/[A-Za-z\\=+*/^_]/.test(tex) || /^\s*\d[^\\=+*/^_]*$/.test(tex));
-    const rendered = currency ? null
-      : render(source, tex, source.startsWith('$$') || source.startsWith('\\['));
+    // Currency such as "$5, then $10" is a price amount followed by prose (a separated
+    // word, or CJK). Digit-leading alone is not a price: $4$, $2x$, $3-1$, $0<t<3$ typeset.
+    // An unclosed pair of amounts ("$5, $10", "$3.50–$4.20", "$5 + $10") leaves only
+    // separators in tex and a digit right after the closing $; a balanced $2,3$ or $3+1$
+    // still ends in a digit inside, so it stays math. + and / separate amounts only in
+    // that digit-only pair shape, never weakening a normal paired formula.
+    const amountPair = /^\s*\d+(?:\.\d+)?[\s,，、;；\-–—−~～+/]+$/u.test(tex)
+      && /\d/.test(text.charAt(match.index! + source.length));
+    const currency = singleDollar && /^\s*\d/.test(tex) && !/[\\=*^_<>]/.test(tex)
+      && (amountPair
+        || (!/[+/]/.test(tex) && (/\p{Script=Han}/u.test(tex) || /[\s,.][A-Za-z]{2,}/.test(tex))));
+    if (currency) {
+      // Keep the price verbatim minus its closing $, and let that $ re-open as math.
+      push(source.slice(0, -1));
+      cursor = match.index! + source.length - 1;
+      explicitMath.lastIndex = cursor;
+      continue;
+    }
+    const rendered = render(source, tex, source.startsWith('$$') || source.startsWith('\\['));
     if (rendered) { push(rendered); changed = true; } else push(source);
     cursor = match.index! + source.length;
   }
