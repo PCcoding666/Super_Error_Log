@@ -601,6 +601,13 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 .md-fallback { white-space: pre-wrap; }
 .md-math-block { margin: 8px 0; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .md-math math { font-size: 1.05em; }
+/* #275 行内公式限宽在容器内，超长时公式自身横向滑动（短公式保持行内）；
+   line-height: normal 避免继承的段落行高撑高简单公式的行框（Chromium/WebKit 移动端实测）；
+   表格/显示块已有滚动层，不在其中再嵌套滚动。 */
+.md-math:not(.md-math-display):not(.md-math-block *):not(.stem-table-wrap *) {
+  display: inline-block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
+  vertical-align: middle; white-space: nowrap; overflow-wrap: normal; line-height: normal;
+}
 
 /* ---------- 骨架：数据返回前的占位，形状跟真实内容对应 ---------- */
 .sk-title, .sk-subtitle, .sk-list ion-skeleton-text, .sk-item ion-skeleton-text { display: block; margin: 0; --border-radius: 6px; }
