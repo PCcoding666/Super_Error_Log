@@ -232,7 +232,7 @@ test('长卷 1x 适配并拖到底部，reduced-motion 下双击 2x 锚定立即
   expectNear(base.img.width, base.content.width, BOUND_TOL, '1x 宽适配');
   expect(base.img.height, '长卷应高于内容区').toBeGreaterThan(base.content.height + 40);
   expectAspect(base, '1x 长卷'); expectViewWithinContent(base, '1x 长卷');
-  await expectSteadyViewport(page); await expectReducedMotionClean(page);
+  await expectSteadyViewport(page);
   await dispatchPointers(page, { x: base.content.cx, y: base.content.cy }, [
     ['down', 41, 0, 0], ['move', 41, 0, -6], ['cancel', 41, 0, -6],
   ]);
@@ -250,6 +250,7 @@ test('长卷 1x 适配并拖到底部，reduced-motion 下双击 2x 锚定立即
   await doubleTap(page, tapX, tapY);
   await nextFrame(page); await nextFrame(page);
   expectNear((await readGeometry(page)).img.width, 2 * base.img.width, WIDTH_TOL, 'reduce 下双击立即 2x');
+  await expectReducedMotionClean(page);
   const zoomed = await settled(page, g => Math.abs(g.img.width - 2 * base.img.width) <= WIDTH_TOL);
   expectAspect(zoomed, '双击 2x');
   expectNear(zoomed.img.left + fx * zoomed.img.width, tapX, ANCHOR_TOL, '双击横向锚定');
@@ -367,7 +368,6 @@ test('短宽图 1x 居中、取消与第二指离开后单击不继承，新双�
 });
 
 test('失败一次重试成功从 1x 开始；缩放后关闭重开与第二张均回 1x 且重置滚动；答案照片放大返回后答案弹层仍打开', async ({ ready: page, cdp }) => {
-  await page.emulateMedia({ reducedMotion: 'reduce' });
   await openDetail(page, (await jpeg(WIDE.width, WIDE.height, WIDE.color)).buffer);
   const { viewer, img } = viewerParts(page);
   let block = true;
@@ -385,12 +385,60 @@ test('失败一次重试成功从 1x 开始；缩放后关闭重开与第二张�
   const firstBase = await settled(page, g => Math.abs(g.img.width - g.content.width) <= BOUND_TOL);
   expectNear(firstBase.img.width, firstBase.content.width, BOUND_TOL, '重试成功后 1x'); expectAspect(firstBase, '重试成功后');
   const p = { x: firstBase.content.cx, y: firstBase.content.top + firstBase.content.height * 0.42 };
+  await drag(page, cdp, { x: p.x, y: firstBase.content.cy }, { x: p.x, y: firstBase.content.top + 65 });
+  await settled(page, g => g.img.top < g.content.top - 20);
+  await img.evaluate(image => {
+    image.addEventListener('transitionrun', event => {
+      if (event instanceof TransitionEvent && event.propertyName === 'transform') {
+        image.dataset.zoomTransitionRan = 'true';
+      }
+    }, { once: true });
+  });
   await doubleTap(page, p.x, p.y);
+  await expect(img).toHaveAttribute('data-zoom-transition-ran', 'true');
   const zoomed = await settled(page, g => Math.abs(g.img.width - 2 * firstBase.img.width) <= WIDTH_TOL);
   await drag(page, cdp, { x: p.x, y: firstBase.content.cy }, { x: p.x, y: firstBase.content.top + 80 }, 6);
   const panned = await settled(page, g => g.img.top < zoomed.img.top - 10 && g.img.top < g.content.top);
   expectNear(panned.img.width, 2 * firstBase.img.width, WIDTH_TOL, '缩放拖动后保持 2x');
+  const scrollBeforeClose = await viewer.evaluate(async modal => {
+    const image = modal.querySelector('.photo-viewer-body img')!;
+    const content = modal.querySelector('ion-content') as HTMLElement & { getScrollElement(): Promise<HTMLElement> };
+    const scroll = await content.getScrollElement();
+    const frames: Array<{ scale: number; left: number; top: number; scroll: number }> = [];
+    let dismissed = false;
+    const sample = () => {
+      if (dismissed) return;
+      const viewport = content.getBoundingClientRect();
+      const photo = image.getBoundingClientRect();
+      if (viewport.width > 0 && viewport.height > 0 && photo.width > 0) {
+        frames.push({
+          scale: photo.width / viewport.width,
+          left: (photo.left - viewport.left) / viewport.width,
+          top: (photo.top - viewport.top) / viewport.height,
+          scroll: scroll.scrollTop,
+        });
+      }
+      requestAnimationFrame(sample);
+    };
+    modal.addEventListener('ionModalWillDismiss', sample, { once: true });
+    modal.addEventListener('ionModalDidDismiss', () => {
+      dismissed = true;
+      modal.dataset.dismissFrames = JSON.stringify(frames);
+    }, { once: true });
+    return scroll.scrollTop;
+  });
+  expect(scrollBeforeClose, '关闭前已离开长图顶部').toBeGreaterThan(20);
   await closeViewer(page);
+  await expect(viewer).toHaveAttribute('data-dismiss-frames', /.+/);
+  const frames: Array<{ scale: number; left: number; top: number; scroll: number }> =
+    JSON.parse((await viewer.getAttribute('data-dismiss-frames'))!);
+  expect(frames.length, '收起过程中采样到可见图片').toBeGreaterThan(1);
+  for (const frame of frames) {
+    expectNear(frame.scale, 2, 0.05, '返回动画过程中保持 2x');
+    expectNear(frame.left, (panned.img.left - panned.content.left) / panned.content.width, 0.02, '退场保持横向位置');
+    expectNear(frame.top, (panned.img.top - panned.content.top) / panned.content.height, 0.02, '退场保持纵向位置');
+    expectNear(frame.scroll, scrollBeforeClose, BOUND_TOL, '退场保持长图滚动位置');
+  }
   await expect(page.getByTestId('question-text')).toBeVisible();
   const reopened = await openPhoto(page, 0);
   expectNear(reopened.img.width, reopened.content.width, BOUND_TOL, '重开后回到 1x');
@@ -414,7 +462,8 @@ test('失败一次重试成功从 1x 开始；缩放后关闭重开与第二张�
   await expect(viewer).toBeVisible(); await expect(img).toHaveAttribute('src', /\/answer-photos\/[^/]+\/image/); await waitLoaded(img);
   const answerBase = await settled(page, g => Math.abs(g.img.width - g.content.width) <= BOUND_TOL);
   expectNear(answerBase.natural.width / answerBase.natural.height, ANSWER.width / ANSWER.height, 0.02, '答案照片宽高比'); expectAspect(answerBase, '答案照片 1x');
-  await page.mouse.dblclick(answerBase.img.cx, answerBase.img.cy);
+  // 用定位器等待叠在答案弹层上的查看器完成入场并可接收鼠标事件。
+  await img.dblclick();
   const answerZoom = await settled(page, g => Math.abs(g.img.width - 2 * answerBase.img.width) <= WIDTH_TOL);
   expectNear(answerZoom.img.width, 2 * answerBase.img.width, WIDTH_TOL, '答案照片鼠标双击 2x'); expectAspect(answerZoom, '答案照片 2x');
   await closeViewer(page);

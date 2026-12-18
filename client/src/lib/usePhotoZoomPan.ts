@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 
 /**
  * #345 全屏查看器的本地缩放/平移（原卷、整页、答案照片共用）：
@@ -6,7 +6,8 @@ import { useEffect, useRef, type RefObject } from 'react';
  * - 双击/双触在点击点 1x↔2x 切换；双指围绕中点连续捏合（1–4x）；
  * - 放大后单指可平移到图片边缘，偏移按「渲染后的图片 × 视口」双向夹取；旋转/缩放窗口时重算边界；
  * - 手势与 touch-action 只作用于已加载的图片表面，图片外保留浏览器缩放、标题栏返回与失败重试；
- * - 换图、关闭/重开（含 Escape/硬件返回）、重试重挂都会复位；prefers-reduced-motion 下关闭过渡动画但保留手势。
+ * - 换图、重开（含 Escape/硬件返回后再开）、重试重挂都会复位；关闭退场期间保持当前画面、冻结手势；
+ *   prefers-reduced-motion 下关闭过渡动画但保留手势。
  * 不引入第三方手势库，全部用 Pointer Events 实现；坐标换算一律读实时 rect（含滚动与视觉偏移）。
  */
 
@@ -33,14 +34,18 @@ export interface PhotoZoomPanRefs {
 }
 
 /**
- * ready：图片已加载（手势只在此时生效）；resetKey：打开状态×图片×重试 key，任一变化即复位；
+ * ready：图片已加载（手势只在此时生效）；resetKey：打开时的图片×重试 key，变化即复位，
+ * null 表示弹层已关闭（退场动画期间保持画面、冻结手势，下一次打开绘制前再复位）；
  * attached：查看器主体是否挂载（viewing 非空），用于挂/卸事件监听。
  */
-export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: boolean): PhotoZoomPanRefs {
+export function usePhotoZoomPan(ready: boolean, resetKey: string | null, attached: boolean): PhotoZoomPanRefs {
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const readyRef = useRef(ready);
   readyRef.current = ready;
+  // 事件监听只在 attached 变化时重挂，手势开关必须经 ref 读最新渲染值：关闭退场期间冻结手势。
+  const activeRef = useRef(resetKey !== null);
+  activeRef.current = resetKey !== null;
 
   const transform = useRef<Transform>({ ...IDENTITY });
   const pointers = useRef(new Map<number, Point>());
@@ -223,7 +228,7 @@ export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: bool
   };
 
   const onPointerDown = (e: PointerEvent): void => {
-    if (!readyRef.current) return;
+    if (!readyRef.current || !activeRef.current) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     lastPointerType.current = e.pointerType;
     ensureScroll();
@@ -240,7 +245,7 @@ export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: bool
 
   const onPointerMove = (e: PointerEvent): void => {
     const p = pointers.current.get(e.pointerId);
-    if (!p || !readyRef.current) return;
+    if (!p || !readyRef.current || !activeRef.current) return;
     p.x = e.clientX;
     p.y = e.clientY;
     if (pinch.current && pointers.current.size >= 2) {
@@ -286,6 +291,14 @@ export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: bool
     // 迟到/未知指针（已 cancel、已释放捕获）一律忽略，避免假双触与陈旧拖动。
     if (!pointers.current.has(e.pointerId)) return;
     pointers.current.delete(e.pointerId);
+    if (!activeRef.current) {
+      // 关闭退场途中释放/取消/丢失捕获的指针：只清理簿记，不触发双触、回弹或夹取，保持退场画面原样。
+      if (single.current?.id === e.pointerId) single.current = null;
+      pinch.current = null;
+      multi.current = false;
+      lastTap.current = null;
+      return;
+    }
     if (single.current?.id === e.pointerId) {
       const gesture = single.current;
       single.current = null;
@@ -331,7 +344,7 @@ export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: bool
   // 鼠标双击走原生 dblclick；触摸双触走上面的探测。触摸后的兼容鼠标事件不会发 pointerdown，
   // lastPointerType 仍为 touch/pen，据此挡掉兼容 dblclick，避免二次切换；真实鼠标双击不受延迟限制。
   const onDblClick = (e: MouseEvent): void => {
-    if (!readyRef.current) return;
+    if (!readyRef.current || !activeRef.current) return;
     e.preventDefault();
     if (lastPointerType.current !== 'mouse') return;
     toggleZoom(e.clientX, e.clientY);
@@ -355,8 +368,10 @@ export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: bool
     apply();
   };
 
-  // 打开状态/图片/重试 key/加载完成任一变化：复位缩放、平移与滚动位置。
-  useEffect(() => {
+  // 打开时的图片/重试 key/加载完成任一变化：在绘制前复位缩放、平移与滚动位置。
+  // resetKey 为 null（关闭）时跳过：退场动画全程保持当前画面，复位留到下一次打开绘制前。
+  useLayoutEffect(() => {
+    if (resetKey === null) return;
     if (ready) ensureScroll();
     reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -381,6 +396,7 @@ export function usePhotoZoomPan(ready: boolean, resetKey: string, attached: bool
     surface.addEventListener('dblclick', dbl);
     surface.addEventListener('dragstart', drag);
     const onResize = (): void => {
+      if (!activeRef.current) return; // 退场期间不因窗口/表面尺寸变化重新夹取而移动画面
       if (transform.current.s > 1) { transform.current = clampTransform(transform.current); apply(); }
     };
     window.addEventListener('resize', onResize);

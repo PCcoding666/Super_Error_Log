@@ -110,12 +110,13 @@ export function AnswerPhotoThumb(props: { imageUrl: string; loads: ImageLoadsApi
 
 /** 共用全屏查看器主体（含答案照片）：黑底浅色提示，加载中禁用重试，失败可手动重试，返回始终在标题栏。
  * #345 已加载图片支持本地缩放/平移（双击 1x↔2x、捏合 1–4x、单指平移），手势只作用于图片表面；
- * open 来自查看器弹层开关，换图/关闭重开/重试重挂都复位缩放。 */
+ * open 来自查看器弹层开关：关闭退场动画期间保持当前画面（resetKey 传 null），重开/换图/重试重挂再复位缩放。 */
 export function PhotoViewerBody(props: { viewing: ItemImage | null; loads: ImageLoadsApi; open: boolean }): ReactNode {
   const { viewing, loads, open } = props;
   const res = viewing ? loads.resource('full', viewing.fullUrl) : null;
   const ready = res?.status === 'ready';
-  const resetKey = `${open ? 1 : 0}|${viewing?.fullUrl ?? ''}|${res?.key ?? ''}`;
+  // 关闭（open=false）时传 null：退场动画里不复位、不接新手势；下一次打开绘制前才复位。
+  const resetKey = open ? `${viewing?.fullUrl ?? ''}|${res?.key ?? ''}` : null;
   const { surfaceRef, imgRef } = usePhotoZoomPan(ready, resetKey, viewing !== null);
   if (!viewing || !res) return null;
   const failed = res.status === 'failed';
