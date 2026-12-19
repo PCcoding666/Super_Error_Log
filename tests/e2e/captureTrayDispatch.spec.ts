@@ -86,6 +86,29 @@ async function waitAssets(gateway: MaterialGateway, count: number): Promise<Reco
   return ((await gateway.snapshot()).material_asset ?? []).map(row => JSON.parse(String(row.hints_json)) as Record<string, unknown>);
 }
 
+async function checkNarrowTray(page: Page): Promise<void> {
+  const boxes = await page.evaluate(() => ['capture-set-discard', 'capture-set-done', 'capture-set-separate'].map(id => {
+    const node = document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+    if (!node) return { id, missing: true, left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+    const rect = node.getBoundingClientRect();
+    return { id, missing: false, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
+  }));
+  const overlaps = (a: typeof boxes[number], b: typeof boxes[number]) =>
+    Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
+  for (const box of boxes) {
+    expect(box.missing).toBe(false);
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right).toBeLessThanOrEqual(320.5);
+    expect(box.top).toBeGreaterThanOrEqual(0);
+    expect(box.bottom).toBeLessThanOrEqual(640.5);
+  }
+  expect(overlaps(boxes[1]!, boxes[2]!)).toBe(false);
+  expect(overlaps(boxes[0]!, boxes[1]!)).toBe(false);
+  expect(overlaps(boxes[0]!, boxes[2]!)).toBe(false);
+}
+
 test('合为一卷上传：共享批次、页码与类型提示，照片顺序不变', async ({ page }) => {
   test.setTimeout(120_000);
   const gateway = await materialGateway();
@@ -206,33 +229,21 @@ test('320px 宽下两个动作可见可点；单张只显示上传', async ({ pa
     await expect(separate).toBeVisible();
     await expect(separate).toHaveAttribute('data-testid', 'capture-set-separate');
 
-    const boxes = await page.evaluate(() => ['capture-set-discard', 'capture-set-done', 'capture-set-separate'].map(id => {
-      const node = document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
-      if (!node) return { id, missing: true, left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
-      const rect = node.getBoundingClientRect();
-      return { id, missing: false, left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height };
-    }));
-    const overlaps = (a: typeof boxes[number], b: typeof boxes[number]) =>
-      Math.min(a.right, b.right) > Math.max(a.left, b.left) + 0.5 && Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top) + 0.5;
-    for (const box of boxes) {
-      expect(box.missing).toBe(false);
-      expect(box.width).toBeGreaterThanOrEqual(44);
-      expect(box.height).toBeGreaterThanOrEqual(44);
-      expect(box.left).toBeGreaterThanOrEqual(0);
-      expect(box.right).toBeLessThanOrEqual(320.5);
-      expect(box.top).toBeGreaterThanOrEqual(0);
-      expect(box.bottom).toBeLessThanOrEqual(640.5);
-    }
-    expect(overlaps(boxes[1]!, boxes[2]!)).toBe(false);
-    expect(overlaps(boxes[0]!, boxes[1]!)).toBe(false);
-    expect(overlaps(boxes[0]!, boxes[2]!)).toBe(false);
-
+    await checkNarrowTray(page);
     await separate.tap();
     await expect.poll(() => uploads.length, { timeout: 20_000 }).toBe(2);
     await waitAssets(gateway, 2);
     expect(uploads.every(item => item.hints.captureMode === 'single')).toBe(true);
     await expect(page.getByTestId('capture-tray')).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+    await page.locator('.capture-inline #camera-input').setInputFiles([first, second]);
+    await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
+    await checkNarrowTray(page);
+    await combine.tap({ trial: true });
+    await separate.tap({ trial: true });
+    await page.getByTestId('capture-set-discard').tap();
+    await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+    expect(uploads).toHaveLength(2);
   } finally {
     await gateway.close();
   }

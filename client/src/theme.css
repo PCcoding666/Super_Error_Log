@@ -164,7 +164,7 @@ button.fab-circle { padding: 0; }
 .capture-tray-head p { margin: 0; font-size: 15px; font-weight: 600; }
 /* #358: uploads get their own row so 合为一卷上传 / 分别上传 / 放弃这组 stay ≥44px and never
    overlap at 320px (corner tray inner ≈270px, inline tray ≈268px). The primary action grows. */
-.capture-tray-actions { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.capture-tray-actions { display: flex; align-items: center; gap: 8px; max-width: 420px; margin: 0 0 8px auto; }
 .capture-discard { flex: none; border: 0; background: transparent; color: var(--sel-muted); min-width: 44px; min-height: 44px; padding: 0 10px; font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
 .capture-separate { flex: none; border: 0; background: rgba(120, 120, 128, .16); color: var(--ion-text-color); border-radius: 999px; min-width: 44px; min-height: 44px; padding: 0 14px; font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .capture-done { flex: 1 1 auto; border: 0; background: var(--ion-color-primary); color: #fff; border-radius: 999px; min-width: 44px; min-height: 44px; padding: 0 18px; font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; cursor: pointer; }
