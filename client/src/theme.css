@@ -694,8 +694,8 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 @supports (corner-shape: squircle) {
   ion-list.list-inset.list-ios, ion-list.list-inset, ion-list.notebook-list.list-inset, ion-list.intake-hint.list-inset,
   .notebook-card, .item-stem, .item-source, .item-photo, .sheet-card, .problem,
-  .intake-earlier summary, .capture-choice-sheet, .capture-tray,
-  .pick-button, .active-filter-pill, .capture-done, .capture-separate, .capture-mode-chip,
+  .intake-earlier summary, .capture-choice-sheet, .capture-tray, .capture-separate,
+  .pick-button, .active-filter-pill, .capture-done, .capture-mode-chip,
   ion-button.voice-pill, ion-button.stem-edit-pill {
     corner-shape: squircle;
   }
