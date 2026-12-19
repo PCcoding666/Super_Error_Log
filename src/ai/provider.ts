@@ -1,4 +1,5 @@
 import type { LearningContext } from '../learning/contracts.js';
+import type { Stage } from '../classification/stages.js';
 import type { AttemptState, Cause, ReviewValue, Subject } from '../domain/types.js';
 import type { Coaching, Diagnosis, Evidence, FollowupAsk, FollowupSummarize, Insight, AnswerReading, QuestionRegion, CorrectionProposalResult } from './evidence.js';
 import type { StageResult, StageRun } from './chatClient.js';
@@ -99,13 +100,18 @@ export interface CorrectionProvider {
 
 // ---------- v2.0 T5：打印快照辅导 ----------
 
+/** #334：打印专用提示词版本（按冻结学段约束提示与答案）；记录在新打印清单上。非打印 coach() 不受影响。 */
+export const PRINT_COACH_PROMPT_VERSION = 'print-coach-v2';
+
 /**
  * 打印快照的提示/答案能力（T5）。诊断对象由服务器按规则合成（复盘错因或 null），
  * 不满足 validateDiagnosis 的 findings 不变量，因此实现方不得再校验诊断。
  * 每份练习包每题至多调用 1 次，不重试；失败由调用方留空处理。
+ * stage（#334）：该题冻结的学段，单独传入且必须是 初中/高中 之一；提示、解法与答案都须符合该学段。
+ * 可选仅为兼容没有学段的历史 v1 打印清单——不传时保持旧行为，不套用学段规则。
  */
 export interface CoachProvider {
-  coachForPrint(evidence: LearningContext, diagnosis: Diagnosis): Promise<Coaching>;
+  coachForPrint(evidence: LearningContext, diagnosis: Diagnosis, stage?: Stage): Promise<Coaching>;
 }
 
 // ---------- 学生端详情页：答案与解题过程（不推测错因） ----------

@@ -10,6 +10,8 @@ import { expandItemCropMargin as expandPrintCropMargin } from '../media/images.j
  * 5. 答案优先原卷参考答案（reference_answer 观察记录），否则 coach 答案，否则空。
  * 6. "对照原卷"措辞随学生设置 paperLocation。
  * 7. 每份包每题至多 1 次 coach，不重试（由逐题单次调用结构保证）。
+ * 8. （#334）新打印按题把学段（初中/高中）冻结进 v2 清单，提示与答案跟随冻结学段；
+ *    历史 v1 清单（含部分进度）不套用学段规则，也不升级改写。
  *
  * 后台准备在单进程内：同一练习包同时只有一个准备任务（preparing Map）；
  * preparing 行在服务重启后由 resumePendingSnapshots 续做，snapshot_json 里的部分进度决定哪些题已完成。
@@ -21,7 +23,9 @@ import { packetsDir } from '../config.js';
 import { getDb, now } from '../db/connection.js';
 import { type Coaching, type Diagnosis, type Evidence } from '../ai/evidence.js';
 import { getCoachProvider } from '../ai/index.js';
-import type { CoachProvider } from '../ai/provider.js';
+import { PRINT_COACH_PROMPT_VERSION, type CoachProvider } from '../ai/provider.js';
+import { categoryForItem } from '../classification/itemCategories.js';
+import { isStage, type Stage } from '../classification/stages.js';
 import { normalizePhoto, type Box } from '../media/images.js';
 import { withProcessImage } from '../mobile/admission.js';
 import { audit } from '../services/eventLog.js';
@@ -208,9 +212,13 @@ interface FrozenPrintItem {
     answerRegions: SourceRegion[];
     answerBlocked: boolean;
     diagnosis: Diagnosis;
+    /** #334：v2 清单按题冻结的学段；历史 v1 清单没有学段（undefined），不套用学段规则。 */
+    stage?: Stage;
 }
 interface FrozenPrintManifest {
-    version: 1;
+    /** #334：v1 历史清单原样续做，不升级改写；v2 新打印按题冻结学段（准备与重启期间不可变）并记录打印辅导提示词版本。 */
+    version: 1 | 2;
+    coachPromptVersion?: typeof PRINT_COACH_PROMPT_VERSION;
     items: FrozenPrintItem[];
 }
 function printStore(itemId: string): MaterialStore { return materialStoreForItem(itemId) ?? new MaterialStore(getDb(), ensureStudentProfile().id); }
@@ -218,14 +226,29 @@ function freezeInputs(packetId: string, scope: LearningScope): FrozenPrintManife
     const detail = getLearningPractice(packetId, scope);
     if (!detail)
         throw new Error('练习包不存在');
-    return { version: 1, items: detail.items.map(card => {
+    return { version: 2, coachPromptVersion: PRINT_COACH_PROMPT_VERSION, items: detail.items.map(card => {
             const input = getLearningPrintInput(card.id);
             if (!input)
                 throw new Error('题目材料待补齐或核验，请先查看材料');
             if (input.questionRegions.length + input.diagramRegions.length > PRINT_IMAGE_LIMITS.regions)
                 throw new Error('图片过多，请拆成较小的练习后重试');
-            return { itemId: card.id, input, answerRegions: learningPrintAnswerRegions(card.id, input.answers), answerBlocked: learningPrintAnswerBlocked(card.id), diagnosis: diagnosisFor(card.id) };
+            // 学段取自已校验的题目分类（learningCard/categoryForItem），按题冻结，不随后续设置变化。
+            if (!isStage(card.grade))
+                throw new Error('题目学段不合法，请先设置初中或高中');
+            return { itemId: card.id, stage: card.grade, input, answerRegions: learningPrintAnswerRegions(card.id, input.answers), answerBlocked: learningPrintAnswerBlocked(card.id), diagnosis: diagnosisFor(card.id) };
         }) };
+}
+/** 读取已冻结清单：v2 必须带合法学段与提示词版本；v1 原样接受，不补学段。 */
+function parseManifest(json: string): FrozenPrintManifest {
+    const manifest = JSON.parse(json) as FrozenPrintManifest;
+    if (manifest.version === 1)
+        return manifest;
+    if (manifest.version !== 2 || manifest.coachPromptVersion !== PRINT_COACH_PROMPT_VERSION)
+        throw new Error('打印清单版本不受支持，请重新生成练习纸');
+    for (const item of manifest.items)
+        if (!isStage(item.stage))
+            throw new Error('打印清单学段不合法，请重新生成练习纸');
+    return manifest;
 }
 function basisRow(packetId: string): {
     scope: LearningScope;
@@ -242,6 +265,9 @@ function assertCurrent(manifest: FrozenPrintManifest): void {
     for (const saved of manifest.items) {
         if (getLearningPrintInput(saved.itemId)?.basisKey !== saved.input.basisKey || JSON.stringify(diagnosisFor(saved.itemId)) !== JSON.stringify(saved.diagnosis))
             throw new Error('材料或答案已变化，请重新生成练习纸');
+        // #334：v2 清单的学段也是冻结依据——准备/重启期间改学段即失效；v1 历史清单不查学段。
+        if (manifest.version === 2 && categoryForItem(saved.itemId).grade !== saved.stage)
+            throw new Error('题目学段已变化，请重新生成练习纸');
         const seen = new Set<string>();
         for (const region of [...saved.input.questionRegions, ...saved.input.diagramRegions, ...saved.answerRegions]) {
             if (seen.has(region.assetId))
@@ -293,7 +319,7 @@ async function prepare(packetId: string, coach: CoachProvider): Promise<void> {
         const row = rowOf(packetId)!, settings = getV2Settings();
         if (!saved && row.snapshot_json)
             throw new Error('旧准备进度无法核对，请重新生成练习纸');
-        const manifest: FrozenPrintManifest = saved ? JSON.parse(saved.manifest_json) : freezeInputs(packetId, scope);
+        const manifest: FrozenPrintManifest = saved ? parseManifest(saved.manifest_json) : freezeInputs(packetId, scope);
         if (!saved)
             db.prepare('INSERT INTO v2_print_basis(packet_id,scope,manifest_json) VALUES(?,?,?)').run(packetId, scope, JSON.stringify(manifest));
         assertCurrent(manifest);
@@ -341,7 +367,9 @@ async function prepare(packetId: string, coach: CoachProvider): Promise<void> {
             let coaching: Coaching | null = null;
             if (!frozen.answerBlocked)
                 try {
-                    coaching = await coach.coachForPrint(input.context, frozen.diagnosis);
+                    // #334：学段用冻结值（v2），已完成题与待做题同一份清单；v1 历史清单不传学段。
+                    const stage = manifest.version === 2 ? frozen.stage : undefined;
+                    coaching = await coach.coachForPrint(input.context, frozen.diagnosis, stage);
                 }
                 catch {
                     coaching = null;
@@ -441,11 +469,12 @@ export function requestPrint(packetId: string, coach?: CoachProvider, scope:Lear
     return { httpStatus: 200, body: { status: 'ready', snapshot: JSON.parse(row.snapshot_json!) } };
   }
   if (row.status === 'failed') {
-    // Reuse only partials whose complete dependency set is still current. An explicit
-    // retry after a material change freezes a wholly new basis and drops all old partials.
+    // Reuse only partials whose complete dependency set (including the frozen stage, #334)
+    // is still current. An explicit retry after a material/stage change freezes a wholly
+    // new basis and drops all old partials.
     try {
       const previous=basisRow(packetId);let valid=false;
-      if(previous)try{assertCurrent(JSON.parse(previous.manifest_json));valid=true;}catch{valid=false;}
+      if(previous)try{assertCurrent(parseManifest(previous.manifest_json));valid=true;}catch{valid=false;}
       if(!valid){
         const manifest=freezeInputs(packetId,scope);
         db.prepare('INSERT INTO v2_print_basis(packet_id,scope,manifest_json) VALUES(?,?,?) ON CONFLICT(packet_id) DO UPDATE SET scope=excluded.scope,manifest_json=excluded.manifest_json').run(packetId,scope,JSON.stringify(manifest));
