@@ -30,8 +30,7 @@ function messages(prompt: string, text: string, input?: ExtractInput): Message[]
   ] }];
 }
 
-const COACH_PROMPT = CONTINUE_FROM_WORK + '\n' +
-  '给出1到3条逐级提示。第一条接住已知步骤，提出具体问题，不泄露最终答案。第二条解释哪个条件能补上缺口以及为什么。打印提示也要能独立读懂，不能复述原卷笔迹、批语或诊断。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
+const COACH_PROMPT = '基于完整题干、图示和诊断给出1到3条逐级提示，第一条只提示方法不泄露最终答案。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
 
 export const EXPLAIN_PROMPT_VERSION = 'item-explain-v6';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
