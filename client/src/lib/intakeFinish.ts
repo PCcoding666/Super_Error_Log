@@ -69,6 +69,13 @@ export function stagedPagesNotice(count: number): string | null {
   return count > 0 ? `还有 ${count} 张照片未上传，请先上传或移除。` : null;
 }
 
+/**
+ * #357: take() empties the tray into the uploader, so a mid-run hand-off is invisible to the staged
+ * count. The copy must not count these as staged nor claim they are still uploading (they may already
+ * be done); it asks the student to wait until the new photos are processed and listed.
+ */
+export const uploadsAddedNotice = '刚才又添加了照片，请查看后再完成。';
+
 /** #293: the accessible name spells out 全部已选, so 「全部」 can never read as including unticked rows.
  * #357: with staged tray pages the name also says why the button is disabled. */
 export function finishButtonAriaLabel(count: number, staged = 0): string {
@@ -169,6 +176,8 @@ export interface FinishIntakeDeps {
   goHome: (notice: string | null) => void;
   /** #357: live staged-tray count, read before any side effect and again just before finish/navigation. */
   stagedPages?: () => number;
+  /** #357: live check for uploads added since the run started; take() empties the tray, so stagedPages alone misses a hand-off. */
+  uploadsAdded?: () => boolean;
 }
 
 /**
@@ -177,9 +186,10 @@ export interface FinishIntakeDeps {
  * student stays on intake. Over-limit photos keep the existing prompt instead of auto-splitting.
  * #357: staged tray pages block the run before any side effect (even with an empty plan), and a
  * page staged mid-request blocks the final finish/navigation while keeping prior successes/notices.
+ * A tray handed to the uploader mid-request (take() clears it) blocks the same way via uploadsAdded.
  */
 export async function finishIntake(deps: FinishIntakeDeps): Promise<{ finished: boolean }> {
-  const { plan, selectLimit, select, isTerminal, clearPicks, notify, finishBatch, goHome, stagedPages } = deps;
+  const { plan, selectLimit, select, isTerminal, clearPicks, notify, finishBatch, goHome, stagedPages, uploadsAdded } = deps;
   const stagedNotice = stagedPagesNotice(stagedPages?.() ?? 0);
   if (stagedNotice) {
     notify(stagedNotice);
@@ -212,6 +222,12 @@ export async function finishIntake(deps: FinishIntakeDeps): Promise<{ finished: 
   const lateNotice = stagedPagesNotice(stagedPages?.() ?? 0);
   if (lateNotice) {
     notify(notice ? `${notice} ${lateNotice}` : lateNotice);
+    return { finished: false };
+  }
+  // #357: a tray handed to the uploader mid-request leaves 0 staged pages but new upload entries.
+  // Even an upload that already finished must not be orphaned by finish/navigation; successes stay.
+  if (uploadsAdded?.()) {
+    notify(notice ? `${notice} ${uploadsAddedNotice}` : uploadsAddedNotice);
     return { finished: false };
   }
   finishBatch();

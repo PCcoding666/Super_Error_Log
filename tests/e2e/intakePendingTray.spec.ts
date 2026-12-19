@@ -130,3 +130,45 @@ test('pending tray warns, cannot be bypassed, and discard restores completion', 
     expect(String(final.error_item![0]!.text_excerpt)).toContain(MARKER);
   } finally { await g.close(); }
 });
+
+test('a tray uploaded during a delayed selection keeps the new batch open without repeating the saved pick', async ({ page }) => {
+  const g = await materialGateway({ pages: ['12', '38'].map(number => ({ parts: [
+    { role: 'question', number, text: '计算 ' + number + ' + 8。' },
+    { role: 'teacher_mark', number, text: '×' },
+  ] })) });
+  const calls: string[][] = [];
+  let release!: () => void;
+  const saved = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await login(page, g);
+    await page.route(/\/intake\/photos\/[^/]+\/select$/, async route => {
+      calls.push(route.request().postDataJSON().ids);
+      await saved;
+      await route.continue();
+    });
+    await page.locator('#home-capture-input').setInputFiles(await picture(55));
+    const original = page.getByTestId('pick-candidate');
+    await expect(original).toHaveCount(1, { timeout: 30_000 });
+    const id = await original.getAttribute('data-candidate-id');
+    expect(id).toBeTruthy();
+    const finish = page.getByTestId('intake-done');
+    await finish.click();
+    await expect.poll(() => calls).toEqual([[id]]);
+    await page.locator('.capture-inline [data-testid="capture-mode-control"]').click();
+    await page.getByTestId('capture-mode-multi').click();
+    await page.locator('#capture-start-input').setInputFiles(await picture(204));
+    await page.getByTestId('capture-set-done').click();
+    await expect(page.getByTestId('capture-tray')).toHaveCount(0);
+    release();
+    await expect(page.getByTestId('intake-question')).toHaveCount(1, { timeout: 20_000 });
+    await expect(finish).toHaveJSProperty('disabled', false);
+    await expect(page.getByTestId('intake-finish-progress')).toHaveCount(0);
+    await expect(page).toHaveURL(/\/s\/new/);
+    await expect.poll(async () => (await g.snapshot()).material_asset?.length, { timeout: 20_000 }).toBe(2);
+    await expect(page.getByTestId('pick-candidate').filter({ hasText: '38 + 8' })).toHaveCount(1, { timeout: 20_000 });
+    expect(calls).toEqual([[id]]);
+  } finally {
+    release();
+    await g.close();
+  }
+});

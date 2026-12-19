@@ -511,6 +511,9 @@ export function IntakePage(): ReactNode {
   // 主按钮：先把没提交的勾选按照片逐张交给现有的 api.select，全部成功才 finishBatch 回首页。
   // 任何一张失败就留在录入页，保留那一张的勾选并提示原因。pending 照常算成功，提示带到首页显示。
   const finish = (): Promise<void | undefined> => submit(async () => {
+    // #357: 托盘交给上传（take）后会被清空，只看托盘会漏掉请求中途交出去的照片：
+    // 记下开跑时的上传 key，收尾前出现任何新 key（哪怕已传完）都留在录入页，不关批、不跳转。
+    const uploadKeys = new Set(uploader.entries.map(entry => entry.key));
     const outcome = await finishIntake({
       plan: intakeFinishPlan(picksRef.current, listReady ? data?.photos ?? [] : []),
       selectLimit,
@@ -531,6 +534,7 @@ export function IntakePage(): ReactNode {
       goHome: notice => navigate('/', { replace: true, state: notice ? { intakeNotice: notice } : null }),
       // #357: 读实时托盘而不是按下按钮那一刻的快照：请求中途新拍的照片也不能被完成/跳转丢下。
       stagedPages: () => captureSession.pages.length,
+      uploadsAdded: () => uploader.entries.some(entry => !uploadKeys.has(entry.key)),
     });
     if (!outcome.finished) await reload();
   });
