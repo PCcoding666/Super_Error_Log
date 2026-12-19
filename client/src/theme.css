@@ -469,13 +469,16 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .item-warning-banner.item-photo-warning { margin: 0 20px 12px; }
 .item-warning-banner ion-icon { flex: none; font-size: 16px; margin-top: 1px; color: #d97706; }
 .item-stem-actions { display: flex; justify-content: flex-end; margin: 10px -4px -8px 0; }
-ion-button.stem-edit-pill { --border-radius: 999px; --background: rgba(var(--ion-color-primary-rgb), 0.1); --background-activated: rgba(var(--ion-color-primary-rgb), 0.18); --color: var(--ion-color-primary); --padding-start: 12px; --padding-end: 14px; --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-size: 13px; font-weight: 600; }
-ion-button.stem-edit-pill::part(native) { min-height: 34px; height: 34px; border-radius: 999px; }
+/* 题干编辑和语音笔记共用 44px 点击区域，内部胶囊各自保留原有高度和按压色。 */
+ion-button.action-pill { --border-radius: 999px; --color: var(--ion-color-primary); --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-weight: 600; }
+ion-button.action-pill::part(native) { border-radius: 999px; }
+ion-button.stem-edit-pill { --background: rgba(var(--ion-color-primary-rgb), 0.1); --background-activated: rgba(var(--ion-color-primary-rgb), 0.18); --padding-start: 12px; --padding-end: 14px; font-size: 13px; }
+ion-button.stem-edit-pill::part(native) { min-height: 34px; height: 34px; }
 ion-button.stem-edit-pill ion-icon { font-size: 15px; margin-inline-end: 4px; }
 .item-remark-actions { display: flex; align-items: center; gap: 12px; margin: 6px 32px 0; min-height: 44px; font-size: 13px; }
 .item-remark-actions .remark-retry { margin: 0; min-height: 24px; font-size: 13px; --padding-start: 4px; --padding-end: 4px; }
-ion-button.voice-pill { --border-radius: 999px; --background: rgba(var(--ion-color-primary-rgb), 0.12); --background-activated: rgba(var(--ion-color-primary-rgb), 0.2); --color: var(--ion-color-primary); --padding-start: 14px; --padding-end: 16px; --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-ion-button.voice-pill::part(native) { min-height: 36px; height: 36px; border-radius: 999px; }
+ion-button.voice-pill { --background: rgba(var(--ion-color-primary-rgb), 0.12); --background-activated: rgba(var(--ion-color-primary-rgb), 0.2); --padding-start: 14px; --padding-end: 16px; font-size: 14px; font-variant-numeric: tabular-nums; }
+ion-button.voice-pill::part(native) { min-height: 36px; height: 36px; }
 ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activated: #e0342a; --color: #ffffff; animation: voice-pulse 1.4s ease-in-out infinite; }
 @keyframes voice-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.28); } 50% { box-shadow: 0 0 0 6px rgba(255, 59, 48, 0); } }
 @media (prefers-color-scheme: dark) {
@@ -691,7 +694,7 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
   .notebook-card, .item-stem, .item-source, .item-photo, .sheet-card, .problem,
   .intake-earlier summary, .capture-choice-sheet, .capture-tray,
   .pick-button, .active-filter-pill, .capture-done, .capture-mode-chip,
-  ion-button.voice-pill, ion-button.stem-edit-pill {
+  ion-button.action-pill {
     corner-shape: squircle;
   }
 }
