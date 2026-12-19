@@ -102,11 +102,34 @@ async function checkNarrowTray(page: Page): Promise<void> {
     expect(box.left).toBeGreaterThanOrEqual(0);
     expect(box.right).toBeLessThanOrEqual(320.5);
     expect(box.top).toBeGreaterThanOrEqual(0);
-    expect(box.bottom).toBeLessThanOrEqual(640.5);
+    expect(box.bottom).toBeLessThanOrEqual(page.viewportSize()!.height + 0.5);
   }
   expect(overlaps(boxes[1]!, boxes[2]!)).toBe(false);
   expect(overlaps(boxes[0]!, boxes[1]!)).toBe(false);
   expect(overlaps(boxes[0]!, boxes[2]!)).toBe(false);
+}
+
+async function checkShortInlineDock(page: Page): Promise<void> {
+  const dock = page.locator('.intake-bottom');
+  const camera = page.locator('.capture-inline #camera-input');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(page.getByTestId('capture-mode-hold')).toBeVisible();
+  const cameraBox = await camera.boundingBox();
+  expect(cameraBox?.width).toBeGreaterThan(40);
+  expect(cameraBox?.height).toBeGreaterThan(40);
+  // Reserve a visible header and enough room to use the page's own save action.
+  expect((await dock.boundingBox())!.y).toBeGreaterThanOrEqual(44 + 140);
+  await checkNarrowTray(page);
+  await page.setViewportSize({ width: 568, height: 320 });
+  expect((await dock.boundingBox())!.y).toBeGreaterThanOrEqual(44 + 96);
+  expect(await dock.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await dock.evaluate(el => el.scrollTo(0, el.scrollHeight));
+  await expect(camera).toBeInViewport({ ratio: 0.95 });
+  await camera.tap({ trial: true });
+  await dock.evaluate(el => el.scrollTo(0, 0));
+  await expect(page.getByTestId('capture-set-discard')).toBeInViewport({ ratio: 0.95 });
+  await page.getByTestId('capture-set-discard').tap({ trial: true });
+  await page.setViewportSize({ width: 320, height: 640 });
 }
 
 test('合为一卷上传：共享批次、页码与类型提示，照片顺序不变', async ({ page }) => {
@@ -236,9 +259,11 @@ test('320px 宽下两个动作可见可点；单张只显示上传', async ({ pa
     expect(uploads.every(item => item.hints.captureMode === 'single')).toBe(true);
     await expect(page.getByTestId('capture-tray')).toHaveCount(0);
     await expect.poll(() => new URL(page.url()).pathname).toBe('/s/new');
+    await expect(page.locator('div.ion-page:has(> ion-content.home)')).toHaveClass(/ion-page-hidden/);
     await page.locator('.capture-inline #camera-input').setInputFiles([first, second]);
     await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
     await checkNarrowTray(page);
+    await checkShortInlineDock(page);
     await combine.tap({ trial: true });
     await separate.tap({ trial: true });
     await page.getByTestId('capture-set-discard').tap();

@@ -392,6 +392,12 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-bottom .capture-mode-link { min-height: 28px; padding: 0 4px; font-size: 12px; }
 .intake-bottom .capture-mode-control { gap: 2px; }
 .intake-bottom .capture-mode-hold { font-size: 12px; }
+/* Keep the saved-page action reachable above the staged photos on short screens. */
+@media (max-height: 700px) {
+  .intake-bottom { max-height: max(100px, calc(100% - clamp(152px, 33vh, 184px))); overflow-y: auto; overscroll-behavior-y: contain; }
+  .capture-inline.has-tray { flex-flow: row wrap; align-items: center; justify-content: space-between; }
+  .capture-inline .capture-film img, .capture-inline .capture-film-fallback { height: 62px; object-fit: contain; }
+}
 .intake-picks { display: flex; gap: 8px; margin-top: 4px; }
 
 /* ---------- 题目详情 ---------- */
