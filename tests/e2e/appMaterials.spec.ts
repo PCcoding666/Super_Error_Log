@@ -131,6 +131,8 @@ test('邀请码登录后拍照收录，详情显示整页原图、AI 判断和�
     await pill.hover();
     await page.mouse.down();
     try {
+      // Ionic 的 clear 按钮通过整个按钮的透明度提供按压反馈，底色变量仍由不同变体指定。
+      await expect(pill).toHaveCSS('opacity', '0.4');
       await expect(native).toHaveCSS('background-color', pressed, { pseudo: 'after' });
     } finally {
       await page.mouse.move(0, 0);
