@@ -19,6 +19,15 @@ describe('详情页 AI 解答的契约', () => {
     expect(validateInsight(valid)).toEqual(valid);
   });
 
+  it('逐问引导只保留起点、问题和理由，旧解答可读，已完成的题可无引导', () => {
+    const step = { part: '第（2）问', start: '已列出平方关系。', question: '哪些数平方后是 121？', why: '先把括号看成一个数，再用题目条件判断正负。' };
+    const insight = validateInsight({ ...valid, nextSteps: [{ ...step, cause: '不得转发', remark: '不得转发' }] });
+    expect(insight.nextSteps).toEqual([step]);
+    expect(toItemInsight({ state: 'ready', insight, images: 1, requiresDiagram: false }, false)).toMatchObject({ nextSteps: [step] });
+    expect(validateInsight({ ...valid, nextSteps: [] }).nextSteps).toEqual([]);
+    expect(() => validateInsight({ ...valid, nextSteps: [{ ...step, why: ' ' }] })).toThrow();
+  });
+
   it('答案或解题过程为空、超长都判失败', () => {
     expect(() => validateInsight({ ...valid, answer: ' ' })).toThrow();
     expect(() => validateInsight({ ...valid, solution: '' })).toThrow();
@@ -77,7 +86,7 @@ describe('详情页 AI 解答的契约', () => {
   it('explain strict json_schema：顶层强制为对象、所有对象节点闭合、拒绝数组与回显输入 (#235)', () => {
     const root = EXPLAIN_JSON_SCHEMA as JsonSchemaNode;
     expect(root.type).toBe('object');
-    expect(root.required).toEqual(['solution', 'answer', 'uncertain', 'figure']);
+    expect(root.required).toEqual(['nextSteps', 'solution', 'answer', 'uncertain', 'figure']);
     const nodes = collectObjectNodes(root);
     expect(nodes.length).toBeGreaterThanOrEqual(4);
     for (const node of nodes) {

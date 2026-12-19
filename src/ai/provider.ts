@@ -138,7 +138,7 @@ export interface ExplainerProvider {
 /** insight：这道题已就绪的 AI 解答（答案/过程）；fixErrors：上一版脚本的校验错误，要求全部改掉后重输出；background：后台任务。 */
 export interface ExplainerRequest {
   context: LearningContext;
-  insight: { answer: string; solution: string };
+  insight: Pick<Insight, 'answer' | 'solution' | 'nextSteps'>;
   fixErrors?: string[];
   background: boolean;
 }

@@ -12,3 +12,10 @@
 .xp-controls ion-button { --color: #2f2a24; margin: 0; }
 .xp-time { font-size: 12px; color: #8a8177; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .xp-scrub { flex: 1; min-width: 0; height: 28px; accent-color: #ff7a1a; }
+.xp-modes, .xp-think { flex: none; text-align: center; color: #5f574d; font-size: 14px; }
+.xp-modes { padding: calc(6px + env(safe-area-inset-top)) 8px 4px; }
+.xp-modes button, .xp-think button { padding: 0 18px; min-height: 42px; margin: 0 3px; border-radius: 22px; font: inherit; font-weight: 600; background: #eee9df; color: #534b42; }
+.xp-modes button[aria-pressed="true"], .xp-think button:last-child { background: #2f2a24; color: #fff; }
+.xp-think { padding: 8px 14px; background: #fff; max-height: 36%; overflow: auto; line-height: 1.55; }
+.xp-think p { margin: 0 auto 8px; font-size: 16px; max-width: 34em; color: #2f2a24; overflow-wrap: anywhere; }
+.xp-think button { padding-inline: clamp(8px, 3vw, 18px); }

@@ -165,6 +165,73 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   await expect(page.getByTestId('explainer-status')).toHaveText('今天还能生成 4 条');
 });
 
+test('先接续学生的步骤再按需揭示理由，交互等待、重播与连续切换共用一份讲解', async ({ page, request, explainerServer: { WEB, CONTROL } }) => {
+  const [id] = await pairAndUpload(page, request, { WEB, CONTROL });
+  const endpoint = `/s/api/items/${id}`;
+  await expect.poll(async () => (await (await page.request.get(WEB + endpoint + '/insight')).json()).state, { timeout: 30000 }).toBe('ready');
+  const step = { part: '第（2）问', start: '已得出顶点坐标。', question: '能把这个点代入哪个式子？', why: '顶点也在抛物线上，坐标满足解析式。' };
+  await page.route(url => url.pathname === endpoint, async route => {
+    const response = await route.fetch();
+    const item = await response.json();
+    item.insight.nextSteps = [step];
+    await route.fulfill({ response, json: item });
+  });
+  let generations = 0;
+  await page.route(url => url.pathname === endpoint + '/explainer', async route => {
+    if (route.request().method() === 'POST') generations++;
+    const response = await route.fetch();
+    const data = await response.json();
+    if (data.state === 'ready') {
+      Object.assign(data.script.lines[0], { sub: step.question, say: step.question, hint: '看顶点和图像的关系。' });
+      Object.assign(data.script.lines[2], { sub: '哪个量还不知道？', say: '哪个量还不知道？', hint: '看区间端点。' });
+    }
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(WEB + '/s/q/' + id);
+  await page.getByTestId('item-guide').click();
+  const modal = page.getByTestId('solution-sheet');
+  await expect(modal.getByText(step.start)).toBeVisible();
+  await expect(modal.getByText(step.question)).toBeVisible();
+  await expect(modal.getByText(step.why)).toBeHidden();
+  await expect(page.getByTestId('solution-answer')).toHaveCount(0);
+  await modal.getByText('为什么这样想？').click();
+  await expect(modal.getByText(step.why)).toBeVisible();
+  await modal.getByText('查看完整推导和答案').click();
+  await expect(page.getByTestId('solution-steps')).toBeVisible();
+  await expect(page.getByTestId('solution-answer')).toBeVisible();
+  await page.getByTestId('solution-close').click();
+  await page.getByTestId('explainer-generate').click();
+  await page.getByTestId('explainer-play').click({ timeout: 30000 });
+  const continuous = page.getByRole('button', { name: '连续讲解' });
+  await expect(continuous).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '交互模式' }).click();
+  await page.getByTestId('explainer-toggle').click();
+  const hint = page.getByRole('button', { name: '看提示', exact: true });
+  const scrubber = page.getByTestId('explainer-scrubber');
+  await expect(hint).toBeVisible();
+  await expect(page.getByText('看顶点和图像的关系。')).toBeHidden();
+  const first = await scrubber.inputValue();
+  await page.waitForTimeout(850);
+  expect(await scrubber.inputValue()).toBe(first);
+  await hint.click();
+  await expect(page.getByText('看顶点和图像的关系。')).toBeVisible();
+  await page.getByRole('button', { name: '重听问题' }).click();
+  await expect(hint).toBeVisible();
+  expect(await scrubber.inputValue()).toBe(first);
+  await page.getByRole('button', { name: '继续讲解' }).click();
+  await expect(hint).toBeVisible();
+  expect(Number(await scrubber.inputValue())).toBeGreaterThan(Number(first));
+  await hint.click();
+  await expect(page.getByText('看区间端点。')).toBeVisible();
+  await page.getByTestId('explainer-replay').click();
+  await expect(hint).toBeVisible();
+  expect(await scrubber.inputValue()).toBe(first);
+  await continuous.click();
+  await expect(hint).toBeHidden();
+  await expect.poll(async () => Number(await scrubber.inputValue())).toBeGreaterThan(Number(first) + 1.5);
+  expect(generations).toBe(1);
+});
+
 test('脚本里的不可信文本按字面渲染：无 img / 无链接 / 不弹框', async ({ page, request, explainerServer: { WEB, CONTROL } }) => {
   const ids = await pairAndUpload(page, request, { WEB, CONTROL });
   const id = ids[0]!;

@@ -3,7 +3,7 @@
  * 规则与原型 make.mjs「2. 时间轴」完全一致：
  * - 第一句 0.45 s 开始；句间 0.2 s；
  * - 每个场景的第一句（第一个场景除外）前再多 0.35 s；
- * - 讲解不停顿（2026-12-07 去掉了「停 3 秒想一想」）；
+ * - 两种模式共用同一条时间轴，交互模式只把配音排到下一个提问结束；
  * - 总时长 = 最后一句结束后的间隙 + 2.4 s。
  * 时长用每句配音去掉首尾静音后的真实秒数。
  */
@@ -38,6 +38,26 @@ export function lineAt(tl: Timeline, t: number): TimedLine | null {
 
 export interface ScheduledClip { lineId: string; when: number; offset: number }
 
+export interface ThinkingPoint { start: number; end: number; hint: string }
+
+/** 新讲稿显式标出提问句。老视频优先用原有问句，没有问句时只在读题结束后停一次。 */
+export function thinkingPoints(script: ExplainerScript, tl: Timeline): ThinkingPoint[] {
+  const candidates = script.lines.slice(0, -1);
+  const marked = candidates.filter(line => line.hint);
+  if (marked.length) return marked.map(line => ({ start: tl.byId[line.id]!.start, end: tl.byId[line.id]!.end, hint: line.hint! }));
+  const questions = candidates.filter(line => /[?？]$/.test(line.say.trim()));
+  const intro = script.scenes[0];
+  const next = script.scenes[1]?.from;
+  const lastIntro = candidates[script.lines.findIndex(line => line.id === next) - 1];
+  const stops = questions.length ? questions : lastIntro ? [lastIntro] : [];
+  return stops.map(line => ({
+    start: tl.byId[line.id]!.start,
+    end: tl.byId[line.id]!.end,
+    hint: line === lastIntro && intro?.type === 'question' && intro.mark
+      ? '看看标出的条件能帮你确定哪个量。' : '从要求的量往回想一步，还缺哪个条件或关系？',
+  }));
+}
+
 /**
  * 从时间轴 t 处开始播放时，每句配音怎么排：
  * - 已念完的（end ≤ t）不排；
@@ -45,9 +65,10 @@ export interface ScheduledClip { lineId: string; when: number; offset: number }
  * - 正念到一半的立刻播（when 0），从 offset = t - start 秒处接着播。
  * when 是相对「现在」的秒数（调用方换算成 AudioContext 的绝对时间）。
  */
-export function playbackPlan(tl: Timeline, t: number): ScheduledClip[] {
+export function playbackPlan(tl: Timeline, t: number, until = tl.total): ScheduledClip[] {
   const clips: ScheduledClip[] = [];
   for (const line of tl.lines) {
+    if (line.start >= until) break;
     if (line.end <= t) continue;
     if (line.start >= t) clips.push({ lineId: line.id, when: round3(line.start - t), offset: 0 });
     else clips.push({ lineId: line.id, when: 0, offset: round3(t - line.start) });

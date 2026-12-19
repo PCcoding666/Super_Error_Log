@@ -13,7 +13,7 @@ import type { ItemExplainer } from '../../../src/web/apiTypes';
 import { activatePlaybackAudioSession, loadClips } from './audio';
 import type { Engine } from './engine';
 import { buildStage } from './scenes';
-import { buildTimeline, playbackPlan, type Timeline } from './timeline';
+import { buildTimeline, playbackPlan, thinkingPoints, type ThinkingPoint, type Timeline } from './timeline';
 import './stage.css';
 import './player.css';
 
@@ -33,13 +33,17 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
   const tlRef = useRef<Timeline | null>(null);
   const buffersRef = useRef<Map<string, AudioBuffer>>(new Map());
   const sourcesRef = useRef<AudioBufferSourceNode[]>([]);
-  const anchorRef = useRef<{ base: number; at: number }>({ base: 0, at: 0 });
+  const pointsRef = useRef<ThinkingPoint[]>([]);
+  const anchorRef = useRef<{ base: number; at: number; stop?: ThinkingPoint }>({ base: 0, at: 0 });
   const tRef = useRef(0);
   const playingRef = useRef(false);
   const rafRef = useRef(0);
   const restoreSessionRef = useRef<(() => void) | null>(null);
   const [phase, setPhase] = useState<'loading' | 'ready' | 'error'>('loading');
   const [playing, setPlaying] = useState(false);
+  const [interactive, setInteractive] = useState(false);
+  const [waiting, setWaiting] = useState<ThinkingPoint | null>(null);
+  const [showHint, setShowHint] = useState(false);
 
   const stopSources = (): void => {
     for (const source of sourcesRef.current) { try { source.stop(); } catch { /* 已停 */ } source.disconnect(); }
@@ -53,7 +57,9 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
   const pause = useCallback((): void => {
     const ctx = ctxRef.current, tl = tlRef.current;
     if (!ctx || !tl || !playingRef.current) return;
-    const t = Math.min(tl.total, anchorRef.current.base + (ctx.currentTime - anchorRef.current.at));
+    const { base, at, stop } = anchorRef.current;
+    const t = Math.min(stop?.end ?? tl.total, base + Math.max(0, ctx.currentTime - at));
+    if (stop && t >= stop.end) setWaiting(stop);
     tRef.current = t;
     playingRef.current = false;
     setPlaying(false);
@@ -68,16 +74,20 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     restoreSessionRef.current = null;
   }, []);
 
-  const play = useCallback((): void => {
+  const play = (guided = interactive): void => {
     const ctx = ctxRef.current, tl = tlRef.current, engine = engineRef.current;
     if (!ctx || !tl || !engine || phase !== 'ready') return;
     restoreSessionRef.current ??= activatePlaybackAudioSession();
     void ctx.resume(); // iOS 必须在用户手势里恢复
     if (tRef.current >= tl.total - 0.01) tRef.current = 0;
+    setWaiting(null);
+    setShowHint(false);
     stopSources();
     const anchor = ctx.currentTime + 0.06;
-    anchorRef.current = { base: tRef.current, at: anchor };
-    for (const clip of playbackPlan(tl, tRef.current)) {
+    // 只排到提问句为止。即使浏览器暂时不刷新画面，也不会提前播放下一句的答案。
+    const stop = guided ? pointsRef.current.find(point => point.end > tRef.current) : undefined;
+    anchorRef.current = { base: tRef.current, at: anchor, stop };
+    for (const clip of playbackPlan(tl, tRef.current, stop?.end)) {
       const buffer = buffersRef.current.get(clip.lineId);
       if (!buffer) continue;
       const source = ctx.createBufferSource();
@@ -90,14 +100,9 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     setPlaying(true);
     const tick = (): void => {
       if (!playingRef.current) return;
-      const t = anchorRef.current.base + (ctx.currentTime - anchorRef.current.at);
-      if (t >= tl.total) {
-        tRef.current = tl.total;
-        playingRef.current = false;
-        setPlaying(false);
-        stopSources();
-        engine.seek(tl.total);
-        paintTime(tl.total);
+      const t = anchorRef.current.base + Math.max(0, ctx.currentTime - anchorRef.current.at);
+      if (t >= (stop?.end ?? tl.total)) {
+        pause();
         return;
       }
       tRef.current = t;
@@ -106,7 +111,15 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
-  }, [phase]);
+  };
+
+  const changeMode = (guided: boolean): void => {
+    if (interactive === guided) return;
+    const resume = playingRef.current || !!waiting;
+    if (playingRef.current) pause();
+    setInteractive(guided);
+    if (resume) play(guided);
+  };
 
   const toggle = (): void => { if (playingRef.current) pause(); else play(); };
   const seek = (t: number): void => {
@@ -114,6 +127,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     if (!tl) return;
     const wasPlaying = playingRef.current;
     if (wasPlaying) pause();
+    setWaiting(null);
     tRef.current = Math.max(0, Math.min(tl.total, t));
     engineRef.current?.seek(tRef.current);
     paintTime(tRef.current);
@@ -136,6 +150,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
     tRef.current = 0;
     playingRef.current = false;
     setPlaying(false);
+    setWaiting(null);
     setPhase('loading');
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) { setPhase('error'); return; }
@@ -150,6 +165,7 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
       for (const clip of clips) buffersRef.current.set(clip.lineId, clip.buffer);
       const tl = buildTimeline(script, script.lines.map(line => buffersRef.current.get(line.id)?.duration ?? 0));
       tlRef.current = tl;
+      pointsRef.current = thinkingPoints(script, tl);
       engineRef.current = buildStage(stageRef.current!, script, tl);
       if (scrubRef.current) scrubRef.current.max = String(tl.total);
       paintTime(0);
@@ -200,15 +216,27 @@ export default function ExplainerPlayer(props: { state: ReadyState; onClose: () 
 
   return <IonModal isOpen={true} onDidDismiss={props.onClose} className="explainer-modal" data-testid="explainer-player">
     <div className="xp-body">
+      <div className="xp-modes" role="group" aria-label="讲题模式">
+        <button type="button" aria-pressed={!interactive} onClick={() => changeMode(false)}>连续讲解</button>
+        <button type="button" aria-pressed={interactive} onClick={() => changeMode(true)}>交互模式</button>
+      </div>
       <div className="xp-viewport" ref={viewportCallback} onClick={toggle} data-testid="explainer-stage-tap">
         <div className="xp-scaler" ref={scalerRef}>
           <div className="xp-stage" ref={stageRef} />
         </div>
         {/* 没在播时舞台中间给一个大的播放提示（iOS 必须点一下才能出声；开头卡片还是空的，不提示学生会以为卡住了）。点舞台任意处都能播放。 */}
-        {phase === 'ready' && !playing ? <div className="xp-start" aria-hidden="true" data-testid="explainer-start-cue"><IonIcon icon={playOutline} /></div> : null}
+        {phase === 'ready' && !playing && !waiting ? <div className="xp-start" aria-hidden="true" data-testid="explainer-start-cue"><IonIcon icon={playOutline} /></div> : null}
         {phase === 'loading' ? <div className="xp-overlay"><IonSpinner name="crescent" /><span>正在加载讲解…</span></div> : null}
         {phase === 'error' ? <div className="xp-overlay"><span>讲解加载失败，稍后再试。</span></div> : null}
       </div>
+      {interactive && phase === 'ready' ? <div className="xp-think" aria-live="polite">
+        {waiting ? <>
+          <p>{showHint ? waiting.hint : '试着写出下一步，再听听为什么。'}</p>
+          <button type="button" onClick={() => { seek(waiting.start); play(); }}>重听问题</button>
+          <button type="button" aria-expanded={showHint} onClick={() => setShowHint(value => !value)}>{showHint ? '收起提示' : '看提示'}</button>
+          <button type="button" onClick={() => play()}>继续讲解</button>
+        </> : '讲到关键问题会停下，你可以看提示或继续听。'}
+      </div> : null}
       <div className="xp-controls">
         <IonButton fill="clear" onClick={toggle} disabled={phase !== 'ready'} data-testid="explainer-toggle" aria-label={playing ? '暂停' : '播放'}>
           <IonIcon slot="icon-only" icon={playing ? pauseOutline : playOutline} />

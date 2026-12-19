@@ -1,14 +1,14 @@
 /**
  * 讲解短视频的脚本格式与校验（纯函数，不碰数据库、不碰网络）。
  * 内容只讲这道题怎么解（2026-12-07 维护者决定）：原题 → 一步一步的详细解题过程（选择题加逐项分析）→ 最终答案。
- * 不要停下来让学生自己想、不要避坑、不要小挑战、不要「3 天后」之类的结尾；这些场景类型和 pause 都已删除。
+ * hint 标记可停下思考的问句。学生选交互模式才会等待，口播不念暂停口令。
  * 校验收集全部错误（中文、点名出错的 id/字段），供服务把错误清单回传给模型重试。
  * 客户端用 `import type` 引用这里的类型。
  */
 import katex from 'katex';
 import { repairLatexEscapes } from '../ai/evidence.js';
 
-export interface ExplainerLine { id: string; say: string; sub: string }
+export interface ExplainerLine { id: string; say: string; sub: string; hint?: string }
 export interface At { line: string; word?: string }
 export type DiagramColor = 'ink' | 'orange' | 'blue' | 'green' | 'red';
 export interface DiagramCurve {
@@ -242,7 +242,7 @@ export function normalizeExplainerScript(raw: unknown): unknown {
     return [start, next ?? lines.length];
   };
 
-  // pause：讲解不停顿，模型写了也去掉。
+  // 不接受模型指定固定停顿时长。交互模式由学生决定何时继续。
   for (const line of lines) if (isObj(line)) delete line.pause;
 
   const fixAt = (at: unknown, span: [number, number] | null): unknown => {
@@ -286,7 +286,7 @@ const OFF_TOPIC = ['先别往下看', '想三秒', '想 3 秒', '自己想', '�
  * 规则：句子 6–40 句、say 合计 100–750 字（提示词要求更窄，这里留余量）；第一个场景是 question，之后至少一个 steps 或 options；
  * 场景只能是 question / steps / options；每个 at 落在本场景范围内；不许出现 OFF_TOPIC 里的话。模型多写的 keyPoint 直接丢掉。
  */
-export function validateExplainerScript(raw: unknown): { ok: true; script: ExplainerScript } | { ok: false; errors: string[] } {
+export function validateExplainerScript(raw: unknown, minQuestions = 0): { ok: true; script: ExplainerScript } | { ok: false; errors: string[] } {
   const errors: string[] = [];
   if (!isObj(raw)) return { ok: false, errors: ['脚本必须是一个 JSON 对象'] };
   if (raw.version !== 1) errors.push('version 必须为 1');
@@ -318,9 +318,20 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
     else checkSub(id, sub, errors);
     if (rawLine.pause !== undefined) errors.push(`句子「${id}」不能有 pause：讲解不停顿`);
     const offTopic = isStr(say) ? OFF_TOPIC.find(word => say.includes(word)) : undefined;
-    if (offTopic) errors.push(`句子「${id}」里有「${offTopic}」：不要让学生停下来想，不要提复习或小挑战，只讲这道题怎么解`);
-    lines.push({ id, say: isStr(say) ? say : '', sub: isStr(sub) ? sub : '' });
+    if (offTopic) errors.push(`句子「${id}」里有「${offTopic}」：不要念暂停口令，不要提复习或小挑战，只讲这道题怎么解`);
+    const hint = rawLine.hint;
+    if (hint != null) {
+      if (!isStr(hint) || !hint.trim() || cp(hint) > 60) errors.push(`句子「${id}」的 hint 应为 1–60 字的提示或 null`);
+      if (i === linesRaw.length - 1 || !isStr(say) || !/[？?]$/.test(say.trim()) || !isStr(sub) || !/[？?]$/.test(sub.trim())) {
+        errors.push(`句子「${id}」有 hint，口播和字幕都应以问号结尾并在后面讲理由`);
+      }
+    }
+    lines.push({ id, say: isStr(say) ? say : '', sub: isStr(sub) ? sub : '', ...(isStr(hint) && { hint: hint.trim() }) });
   });
+
+  if (lines.filter(line => line.hint).length < minQuestions) {
+    errors.push(`请为 nextSteps 中的每个小问安排带 hint 的提问句，至少 ${minQuestions} 处，理由从下一句开始`);
+  }
 
   // ---- say 合计字数 ----
   const totalSay = lines.reduce((sum, l) => sum + sayCodePoints(l.say), 0);

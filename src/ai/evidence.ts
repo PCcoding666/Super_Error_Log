@@ -123,11 +123,13 @@ export interface SolidFigure {
 }
 export type Figure = SolidFigure | { kind: 'html'; html: string };
 
+/** 每个需要继续的小问的起点、可尝试的问题和选择下一步的理由。 */
+export interface NextStep { part: string; start: string; question: string; why: string }
 /**
  * AI 参考，未经老师核验。answer 是各小问的最终答案；solution 是 Markdown 解题过程（公式用 $…$ LaTeX）；
  * 不推测错因（错因由学生自己写在备注里）；uncertain 是要学生对照原题核实的地方；figure 见上，其他题为 null。
  */
-export interface Insight { answer: string; solution: string; uncertain: string | null; figure: Figure | null }
+export interface Insight { answer: string; solution: string; uncertain: string | null; figure: Figure | null; nextSteps?: NextStep[] }
 type ForbiddenAiCauseKey = 'cause' | 'causes' | 'mistake' | 'mistakeCause' | 'errorCause';
 export type AssertNoAiMistakeCause<T> = Extract<keyof T, ForbiddenAiCauseKey> extends never ? T : never;
 const _assertInsightHasNoCause: AssertNoAiMistakeCause<Insight> | null = null;
@@ -206,8 +208,19 @@ export function validateInsight(data: unknown): Insight {
   const solution = repairLatexEscapes(str(d.solution, 'solution')).trim();
   if (!raw || answer.length > 2000) bad('answer');
   if (!solution || solution.length > 20000) bad('solution');
+  // 历史缓存没有 nextSteps。对新提示逐项取白名单字段，不透传模型附带的其他信息。
+  const nextSteps = d.nextSteps === undefined ? undefined : list(d.nextSteps, 'nextSteps').map(entry => {
+    const step = obj(entry, 'nextStep');
+    const read = (key: keyof NextStep) => {
+      const value = repairLatexEscapes(str(step[key], 'nextStep.' + key)).trim();
+      if (value.length > (key === 'part' ? 60 : 500)) bad('nextStep.' + key);
+      return value;
+    };
+    return { part: read('part'), start: read('start'), question: read('question'), why: read('why') };
+  });
   // 旧提示词还会返回 mistake / cause：忽略，不存、不显示。
-  return { answer, solution, uncertain: optionalText(d.uncertain, 'uncertain', INSIGHT_UNCERTAIN_MAX_CHARS), figure: validateFigure(d.figure) };
+  return { answer, solution, uncertain: optionalText(d.uncertain, 'uncertain', INSIGHT_UNCERTAIN_MAX_CHARS), figure: validateFigure(d.figure),
+    ...(nextSteps && { nextSteps }) };
 }
 
 /** 学生拍的答案页里这道题的答案：found 为 false 时 text 为 null。 */
