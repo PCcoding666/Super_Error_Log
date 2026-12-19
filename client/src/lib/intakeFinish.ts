@@ -61,9 +61,20 @@ export function finishButtonLabel(count: number): string {
   return count > 0 ? `加入已选 ${count} 道并完成` : '完成';
 }
 
-/** #293: the accessible name spells out 全部已选, so 「全部」 can never read as including unticked rows. */
-export function finishButtonAriaLabel(count: number): string {
-  return count > 0 ? `加入全部已选 ${count} 道并完成` : '完成';
+/**
+ * #357: staged tray pages block the global finish. The copy names the exact count and the two ways
+ * out (upload or remove); it never names the tray's own submit action, whose label is decided elsewhere.
+ */
+export function stagedPagesNotice(count: number): string | null {
+  return count > 0 ? `还有 ${count} 张照片未上传，请先上传或移除。` : null;
+}
+
+/** #293: the accessible name spells out 全部已选, so 「全部」 can never read as including unticked rows.
+ * #357: with staged tray pages the name also says why the button is disabled. */
+export function finishButtonAriaLabel(count: number, staged = 0): string {
+  const base = count > 0 ? `加入全部已选 ${count} 道并完成` : '完成';
+  const notice = stagedPagesNotice(staged);
+  return notice ? `${base}：${notice}` : base;
 }
 
 /**
@@ -156,15 +167,24 @@ export interface FinishIntakeDeps {
   finishBatch: () => void;
   /** notice is the last pending/skipped message; the home page must keep it visible after navigation. */
   goHome: (notice: string | null) => void;
+  /** #357: live staged-tray count, read before any side effect and again just before finish/navigation. */
+  stagedPages?: () => number;
 }
 
 /**
  * Submit photo by photo; only when every select succeeds, finish the batch and go home.
  * A failure stops the run: the failed photo keeps its picks, the reason is shown, and the
  * student stays on intake. Over-limit photos keep the existing prompt instead of auto-splitting.
+ * #357: staged tray pages block the run before any side effect (even with an empty plan), and a
+ * page staged mid-request blocks the final finish/navigation while keeping prior successes/notices.
  */
 export async function finishIntake(deps: FinishIntakeDeps): Promise<{ finished: boolean }> {
-  const { plan, selectLimit, select, isTerminal, clearPicks, notify, finishBatch, goHome } = deps;
+  const { plan, selectLimit, select, isTerminal, clearPicks, notify, finishBatch, goHome, stagedPages } = deps;
+  const stagedNotice = stagedPagesNotice(stagedPages?.() ?? 0);
+  if (stagedNotice) {
+    notify(stagedNotice);
+    return { finished: false };
+  }
   if (!plan.length) {
     finishBatch();
     goHome(null);
@@ -186,6 +206,13 @@ export async function finishIntake(deps: FinishIntakeDeps): Promise<{ finished: 
     const message = selectNotice(result, isTerminal?.(batch.photoId) ?? false);
     if (message) notice = message;
     clearPicks(batch.photoId, batch.ids);
+  }
+  // #357: a page staged mid-request must not be left behind by finish/navigation. The selects that
+  // already succeeded stay submitted and their notice is kept; the student stays on intake.
+  const lateNotice = stagedPagesNotice(stagedPages?.() ?? 0);
+  if (lateNotice) {
+    notify(notice ? `${notice} ${lateNotice}` : lateNotice);
+    return { finished: false };
   }
   finishBatch();
   goHome(notice);
