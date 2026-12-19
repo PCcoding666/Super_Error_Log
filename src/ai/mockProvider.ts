@@ -22,6 +22,7 @@ import type {
 } from './provider.js';
 import { FOLLOWUP_FALLBACK_QUESTION, validateAnswerReading, validateInsight, validateLearningContext, type AnswerReading, type Coaching, type Insight, type Diagnosis, type FollowupAsk, type FollowupSummarize, type CorrectionProposalResult } from './evidence.js';
 import { ATTEMPT_STATES, CAUSES, type Subject } from '../domain/types.js';
+import { isStage, type Stage } from '../classification/stages.js';
 import type { StageResult } from './chatClient.js';
 import type { ExplainerScript } from '../explainer/script.js';
 
@@ -227,11 +228,12 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
    * T4e 确定性修订建议：按指令关键词选择字段，产出必然通过校验的修改。
    * 文字类字段附 find/replace 片段；学生原作只改最后一个字符（小幅转写纠错）；无法判断时只反问。
    */
-  /** T5 确定性打印辅导：一级说考什么、二级给第一步；答案标注 AI 参考。 */
-  async coachForPrint(evidence: LearningContext, _diagnosis: Diagnosis): Promise<Coaching> {
+  /** T5 确定性打印辅导：一级说考什么、二级给第一步；答案标注 AI 参考。#334：带冻结学段时二级提示注明学段方法；无学段（历史 v1）保持旧文案。 */
+  async coachForPrint(evidence: LearningContext, _diagnosis: Diagnosis, stage?: Stage): Promise<Coaching> {
     const e = validateLearningContext(evidence);
+    if (stage !== undefined && !isStage(stage)) throw new AiError('invalid_json', '打印学段不合法：必须是初中或高中');
     return {
-      hints: [`先想想这题考的是「${e.knowledgeTags[0] ?? '相关知识点'}」`, '把已知条件列出来，再决定第一步怎么算'],
+      hints: [`先想想这题考的是「${e.knowledgeTags[0] ?? '相关知识点'}」`, stage === undefined ? '把已知条件列出来，再决定第一步怎么算' : `把已知条件列出来，再决定第一步怎么算（只用${stage}课内方法）`],
       solution: '按定义与已知条件逐步推导。',
       answer: `【mock】第 ${e.questionNumber} 题参考答案`,
       source: 'ai_generated',
