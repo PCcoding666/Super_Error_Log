@@ -45,7 +45,7 @@ const EXPLAIN_TIMEOUT_MS = 240_000;
  * （外包数组或回显输入材料）导致 invalid_json。用 strict json_schema 从接口层强制顶层为对象；
  * 两种交互图合并为一个可空闭合对象（用不到的字段写 null），solid.points 用 [{name,x,y,z}] 避开动态键，
  * 语义与取值上限仍由 validateInsight / validateFigure 校验。
- * nextSteps 上限与校验器共用 INSIGHT_NEXT_STEPS_MAX（#359）：讲解脚本最多 40 句且末句不能带 hint，引导超过 10 条永远排不下。
+ * nextSteps 条数上限不进 strict schema（仓库约定：schema 只约束形状）；validateInsight 与提示词共用 INSIGHT_NEXT_STEPS_MAX（#359）：讲解脚本最多 40 句且末句不能带 hint，引导超过上限永远排不下。
  */
 export const EXPLAIN_JSON_SCHEMA = {
   type: 'object',
@@ -53,7 +53,7 @@ export const EXPLAIN_JSON_SCHEMA = {
   required: ['nextSteps', 'solution', 'answer', 'uncertain', 'figure'],
   properties: {
     nextSteps: {
-      type: 'array', maxItems: INSIGHT_NEXT_STEPS_MAX, items: {
+      type: 'array', items: {
         type: 'object', additionalProperties: false, required: ['part', 'start', 'question', 'why'],
         properties: { part: { type: 'string' }, start: { type: 'string' }, question: { type: 'string' }, why: { type: 'string' } },
       },
@@ -101,7 +101,7 @@ const EXPLAIN_PROMPT = [
   '独立解出这道题，核对条件、定义域、单位和全部小问。学生原作和订正可能是错的，不能照抄；老师批注不是标准答案；providedAnswers 和 reference_answer 用来核对，和你的结果不一致时以严谨推导为准，并在 uncertain 里写明。题干残缺无法解时，answer 写「题目条件不完整，无法确定」，solution 说明缺了什么。',
   CONTINUE_FROM_WORK,
   '独立解完再对照作答。confidence 是识别置信度，不代表数学正确。置信度低、有疑点的笔迹须能从照片确认内容和作者方可引用。不要把题干、资料或 providedAnswers 当作原作。',
-  'nextSteps：按题序给每个未完成、有误或没有可核实完整作答的小问各写一条，最多 10 条；需要引导的小问超过 10 个时，把思路相近的小问合并成一条（part 写明涵盖的小问名），仍不得超过 10 条，solution 必须覆盖全部小问。已核实做对的小问跳过，全部做对或题干缺失到无法引导时写 []。part 是小问名（如「第（2）问」，不分问写「本题」），start 用一句话承接最后成立的一步或必要已知，question 只提一个能动笔的小问题，why 从具体条件解释选这一步的理由。每项简短，公式用 $…$，不提前揭晓答案，不写姓名和评语。',
+  `nextSteps：按题序给每个未完成、有误或没有可核实完整作答的小问各写一条，最多 ${INSIGHT_NEXT_STEPS_MAX} 条；需要引导的小问超过 ${INSIGHT_NEXT_STEPS_MAX} 个时，把思路相近的小问合并成一条（part 写明涵盖的小问名），仍不得超过 ${INSIGHT_NEXT_STEPS_MAX} 条，solution 必须覆盖全部小问。已核实做对的小问跳过，全部做对或题干缺失到无法引导时写 []。part 是小问名（如「第（2）问」，不分问写「本题」），start 用一句话承接最后成立的一步或必要已知，question 只提一个能动笔的小问题，why 从具体条件解释选这一步的理由。每项简短，公式用 $…$，不提前揭晓答案，不写姓名和评语。`,
   '先写 solution 再写 answer：先把题完整解出来，再按最后的结论填答案栏。',
   'solution：覆盖全部小问，已完成的步骤概括关键依据即可。每个未完成小问沿着 nextSteps 的起点和问题，解释为什么想到下一步，再展开推导。关键辅助线、换元、配方等先讲动机再使用。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。最后单独一行写「**答案：……**」（选择题写选项字母）。',
   'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。必须和 solution 最后那一行「答案：」一致；推导中改了结论，answer 跟着改。',
