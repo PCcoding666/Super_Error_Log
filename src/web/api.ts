@@ -503,9 +503,16 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
   r.post('/items/:id/category', handler((request, response) => {
     const item = findItem(String(request.params.id));
     const values = { grade: str(request.body?.grade), subject: str(request.body?.subject), chapter: str(request.body?.chapter) };
+    // item.grade 是编辑前的真实分类学段（learningCard → categoryForItem，含手动覆盖）。
+    const gradeChanged = values.grade !== item.grade;
     const error = editItemCategory(getDb(), requireProfile().id, item.id, values);
     if (error) fail(400, 'invalid_request', error);
-    if (values.grade !== item.grade) clearCookie(request, response, COOKIE.itemsGrade);
+    if (gradeChanged) {
+      clearCookie(request, response, COOKIE.itemsGrade);
+      // 学段变了：旧解答已墓碑化。旧题不在回填范围，UI 只轮询 GET 不会再请求，
+      // 成功编辑即按普通（非手动）语义重新排队；配额/限流语义不变（#330 审查 r4905716544）。
+      prioritizeInsight(item.id);
+    }
     audit('item_category_updated', 'item', item.id);
     return { ok: true };
   }));
