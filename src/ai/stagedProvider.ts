@@ -32,16 +32,16 @@ function messages(prompt: string, text: string, input?: ExtractInput): Message[]
 
 const COACH_PROMPT = '基于完整题干、图示和诊断给出1到3条逐级提示，第一条只提示方法不泄露最终答案。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
 
+export const EXPLAIN_PROMPT_VERSION = 'item-explain-v5';
+export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
+/** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
+const EXPLAIN_MAX_TOKENS = 16384;
+
 /**
  * #334 打印专用提示词（print-coach-v2）：在旧辅导规则上叠加按题冻结学段的约束。
  * 只用于 coachForPrint 且带学段时；非打印 coach() 与历史 v1 清单（无学段）仍用 COACH_PROMPT。
  */
 const PRINT_COACH_PROMPT = `${COACH_PROMPT}输入中的 stage 是这道题冻结的学段（初中或高中），两级提示、解法和最终答案都必须符合该学段：至少给出一条该学段课内知识能完整做出来的解法，只用该学段已学的方法。初中：严禁使用高中才学的方法（如两点间距离公式、导数、向量、正余弦定理），用初中课内方法（如勾股定理、全等与相似、方程、一次与二次函数）完整解出并核对答案。高中：可用高中课内方法，同样完整解出全部小问。第一条提示只点方法方向，不泄露最终答案；提示里指的方法与最终答案的解法必须同学段，不能提示用初中方法而答案用高中方法。`;
-
-export const EXPLAIN_PROMPT_VERSION = 'item-explain-v5';
-export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
-/** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
-const EXPLAIN_MAX_TOKENS = 16384;
 const EXPLAINER_MAX_TOKENS = 12288;
 const EXPLAIN_TIMEOUT_MS = 240_000;
 
