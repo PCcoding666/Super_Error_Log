@@ -221,6 +221,10 @@ test('先接续学生的步骤再按需揭示理由，交互等待、重播与�
   await page.getByRole('button', { name: '继续讲解' }).click();
   await expect(hint).toBeVisible();
   expect(Number(await scrubber.inputValue())).toBeGreaterThan(Number(first));
+  // 极短的合成配音也必须停在一条清晰的提问字幕上，不能把上句渐隐的半帧冻在问题后面。
+  await expect.poll(() => page.locator('.xp-stage .cap').evaluateAll(captions => captions
+    .map(node => ({ text: node.textContent, opacity: Number(getComputedStyle(node).opacity) }))
+    .filter(caption => caption.opacity > 0.01))).toEqual([{ text: '哪个量还不知道？', opacity: 1 }]);
   await hint.click();
   await expect(page.getByText('看区间端点。')).toBeVisible();
   // 等待时往回拖，旧提示应消失；重新播到第一处依然要停下。
