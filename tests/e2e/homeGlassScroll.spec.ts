@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import sharp from 'sharp';
 import { materialGateway } from '../helpers/materialGateway.js';
 
 test.use({
@@ -6,43 +7,67 @@ test.use({
 });
 
 // launchOptions 是 worker 级配置，两种浏览器启动参数要分开，不能在 describe 内用 test.use 覆盖。
-const glassTest = test.extend({
-  // 无独显的 CI 也走真实 WebGL2 渲染，避免只测到 CSS 降级分支。
+// #350: 首页工具栏与搜索浮钮不再走 WebGL Liquid Glass。GPU 可用（SwiftShader）与禁用 WebGL
+// 两种启动参数下都必须是实心 Ionic 控件：无玻璃宿主/画布、无毛玻璃、热区达标。
+const gpuTest = test.extend({
+  // 无独显的 CI 也提供真实 WebGL2，证明「GPU 可用也不上玻璃」。
   launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
 });
 const fallbackTest = test.extend({ launchOptions: { args: ['--disable-webgl'] } });
 
-type GlassWindow = typeof window & {
-  glassProbe: { lastUpload: number; refraction: Set<string>; reflection: Set<string> };
-};
+/** 读首页工具栏 / 搜索钮的表面与热区。Ionic 的实际点按面是 shadow DOM 里的 .button-native。 */
+async function readControls(page: Page) {
+  return page.evaluate(() => {
+    const surface = (el: Element | null | undefined) => {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      return { bg: cs.backgroundColor, blur: cs.backdropFilter || cs.getPropertyValue('-webkit-backdrop-filter') };
+    };
+    const box = (el: Element | null | undefined) => {
+      if (!el) return null;
+      const rect = el.getBoundingClientRect();
+      return { width: rect.width, height: rect.height };
+    };
+    const native = (testid: string) => document.querySelector(`[data-testid="${testid}"]`)?.shadowRoot?.querySelector('.button-native') ?? null;
+    const search = document.querySelector('ion-fab-button.corner-search');
+    const searchNative = search?.shadowRoot?.querySelector('.button-native') ?? null;
+    return {
+      capsule: surface(document.querySelector('.capsule')),
+      search: surface(searchNative),
+      filters: box(native('notebook-filters')),
+      settings: box(native('settings-link')),
+      searchBox: box(searchNative),
+      glassHosts: document.querySelectorAll('ion-content.home [data-glass-host]').length,
+      glassCanvases: document.querySelectorAll('ion-content.home canvas').length,
+      glassClasses: document.querySelectorAll('.home-glass-capsule, .home-glass-search, .capsule.is-glass').length,
+    };
+  });
+}
 
-glassTest('首页骨架先提供可用控件，数据到达后玻璃折射和反射跟随 Ionic 内滚动', async ({ page }) => {
+/** 实心表面 + 无玻璃 + 热区：筛选/设置 ≥44×44，搜索保持 52×52。 */
+async function expectSolid(page: Page, scheme: 'light' | 'dark'): Promise<void> {
+  const bg = scheme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(44, 44, 46)';
+  await expect.poll(() => readControls(page)).toMatchObject({
+    capsule: { bg, blur: 'none' },
+    search: { bg, blur: 'none' },
+    glassHosts: 0,
+    glassCanvases: 0,
+    glassClasses: 0,
+  });
+  const controls = await readControls(page);
+  for (const control of [controls.filters, controls.settings]) {
+    expect(control?.width ?? 0).toBeGreaterThanOrEqual(44);
+    expect(control?.height ?? 0).toBeGreaterThanOrEqual(44);
+  }
+  expect(Math.round(controls.searchBox?.width ?? 0)).toBe(52);
+  expect(Math.round(controls.searchBox?.height ?? 0)).toBe(52);
+}
+
+gpuTest('首页工具栏与搜索钮始终实心：骨架、加载后、强色带上滚动、明暗与高对比', async ({ page }) => {
   const gateway = await materialGateway();
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   try {
-    await page.addInitScript(() => {
-      const probe = { lastUpload: 0, refraction: new Set<string>(), reflection: new Set<string>() };
-      Object.assign(window, { glassProbe: probe });
-
-      // 观察实际送入 WebGL 的图片。引擎用 0 号纹理折射背景，2 号或淡入中的 5 号纹理反射周围。
-      const gl = WebGL2RenderingContext.prototype;
-      const upload = gl.texSubImage2D;
-      gl.texSubImage2D = function (...args: unknown[]) {
-        const source = args.at(-1);
-        const unit = this.getParameter(this.ACTIVE_TEXTURE);
-        const seen = unit === this.TEXTURE0 ? probe.refraction
-          : unit === this.TEXTURE2 || unit === this.TEXTURE5 ? probe.reflection : null;
-        if (seen && source instanceof HTMLCanvasElement) {
-          probe.lastUpload = performance.now();
-          const pixel = source.getContext('2d')!.getImageData(source.width / 2, source.height / 2, 1, 1).data;
-          if (pixel[0] === 255 && pixel[2] === 0) seen.add('red');
-          if (pixel[2] === 255 && pixel[0] === 0) seen.add('blue');
-        }
-        return Reflect.apply(upload, this, args);
-      };
-    });
-
     // 扣住首屏所有并发取数，避免其中一个响应先结束骨架状态。
     const notebook = (url: URL) => url.pathname === '/s/api/notebook';
     await page.route(notebook, async route => { await held; await route.continue(); });
@@ -53,17 +78,18 @@ glassTest('首页骨架先提供可用控件，数据到达后玻璃折射和反
     await page.getByRole('button', { name: '初中', exact: true }).tap();
     await requested;
     await expect(page.getByTestId('home-skeleton')).toBeVisible({ timeout: 15_000 });
+    // 骨架阶段控件已可用：实心、无玻璃画布；trial 点按只验证可点，不触发导航。
+    await expectSolid(page, 'light');
     for (const id of ['notebook-filters', 'settings-link', 'corner-search']) {
       await page.getByTestId(id).tap({ trial: true });
     }
-    expect(await page.evaluate(() => (window as GlassWindow).glassProbe.lastUpload)).toBe(0);
     release();
     await expect(page.getByTestId('empty-notebook')).toBeVisible();
-    await expect(page.locator('.home-glass-capsule canvas, .home-glass-search canvas')).toHaveCount(2, { timeout: 15_000 });
-    await expect(page.locator('.home-glass-capsule[data-glass-ready], .home-glass-search[data-glass-ready]'))
-      .toHaveCount(2, { timeout: 15_000 });
+    // GPU 确实可用，但首页不再创建任何 WebGL 表面。
+    expect(await page.evaluate(() => document.createElement('canvas').getContext('webgl2') !== null)).toBe(true);
+    await expectSolid(page, 'light');
 
-    // 先把两块纯色内容放在屏外，等首屏绘制安静下来。之后只动 Ionic 的真实滚动层。
+    // 先把两块纯色内容放在屏外，之后只动 Ionic 的真实滚动层：工具栏压红带、搜索钮压蓝带。
     const home = page.locator('ion-content.home');
     await home.evaluate(el => {
       const spacer = document.createElement('div');
@@ -76,33 +102,69 @@ glassTest('首页骨架先提供可用控件，数据到达后玻璃折射和反
         el.append(band);
       }
     });
-    await page.waitForFunction(() => {
-      const { lastUpload } = (window as GlassWindow).glassProbe;
-      return lastUpload > 0 && performance.now() - lastUpload > 600;
-    });
-
     const top = await home.evaluate(el => {
-      const probe = (window as GlassWindow).glassProbe;
-      probe.refraction.clear();
-      probe.reflection.clear();
       const scroller = el.shadowRoot!.querySelector<HTMLElement>('.inner-scroll')!;
       scroller.scrollTop += el.querySelector('[data-band="red"]')!.getBoundingClientRect().top;
       return scroller.scrollTop;
     });
     expect(top).toBeGreaterThan(844);
+    // 滚动发生在 Ionic 内层而不是窗口；强色带确实垫在两个控件下面。
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+    const bandsUnder = await page.evaluate(() => {
+      const red = document.querySelector('[data-band="red"]')!.getBoundingClientRect();
+      const blue = document.querySelector('[data-band="blue"]')!.getBoundingClientRect();
+      const cap = document.querySelector('.capsule')!.getBoundingClientRect();
+      const fab = document.querySelector('ion-fab-button.corner-search')!.getBoundingClientRect();
+      return {
+        redUnderCapsule: red.top <= cap.top && red.bottom >= cap.bottom,
+        blueUnderSearch: blue.top <= fab.top && blue.bottom >= fab.bottom,
+      };
+    });
+    expect(bandsUnder).toEqual({ redUnderCapsule: true, blueUnderSearch: true });
+    await expectSolid(page, 'light');
 
-    // 工具栏下是红色，搜索按钮下是蓝色。仅重绘旧缓存、只刷新一种纹理或只刷新一个控件都会失败。
-    await expect.poll(() => page.evaluate(() => {
-      const { refraction, reflection } = (window as GlassWindow).glassProbe;
-      return { windowY: scrollY, refraction: [...refraction].sort(), reflection: [...reflection].sort() };
-    })).toEqual({ windowY: 0, refraction: ['blue', 'red'], reflection: ['blue', 'red'] });
+    // 行为证明：直接取样渲染像素。半透明或毛玻璃会让红/蓝带透进控件；实心白保持白。
+    // 胶囊中心落在两枚透明按钮之间；搜索钮取圆内、图标上方的一点。
+    const capsuleBox = (await page.locator('.capsule').boundingBox())!;
+    const searchBox = (await page.getByTestId('corner-search').boundingBox())!;
+    const samplePixel = async (x: number, y: number) => {
+      const shot = await page.screenshot({ clip: { x, y, width: 1, height: 1 } });
+      const data = await sharp(shot).raw().toBuffer();
+      return { r: data[0] ?? 0, g: data[1] ?? 0, b: data[2] ?? 0 };
+    };
+    const overRed = await samplePixel(capsuleBox.x + capsuleBox.width / 2, capsuleBox.y + capsuleBox.height / 2);
+    const overBlue = await samplePixel(searchBox.x + searchBox.width / 2, searchBox.y + 7);
+    expect(overRed.g).toBeGreaterThan(240);
+    expect(overRed.b).toBeGreaterThan(240);
+    expect(overBlue.r).toBeGreaterThan(240);
+    expect(overBlue.g).toBeGreaterThan(240);
+
+    // 深色、高对比（与减弱透明度共用同一回退块）下仍是实心，无毛玻璃。
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expectSolid(page, 'dark');
+    await page.emulateMedia({ contrast: 'more' });
+    await expectSolid(page, 'dark');
+    await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference' });
+    await expectSolid(page, 'light');
+
+    // 搜索仍由直接手势打开：一次点按同步聚焦原生输入；取消后回到原滚动位置。
+    await page.getByTestId('corner-search').tap();
+    await expect(page.locator('ion-searchbar input')).toBeFocused();
+    await expect(page.locator('.capsule')).toBeHidden();
+    await page.locator('ion-searchbar').getByRole('button', { name: '取消' }).tap();
+    await expect(home.locator('.inner-scroll')).toHaveJSProperty('scrollTop', top);
+    await expect(page.locator('.capsule')).toBeVisible();
+    // 滚动之后设置与筛选入口照常可用。
+    await page.getByTestId('settings-link').tap({ trial: true });
+    await page.getByTestId('notebook-filters').tap();
+    await expect(page.locator('ion-popover.filter-popover')).toBeVisible();
   } finally {
     release();
     await gateway.close();
   }
 });
 
-fallbackTest('禁用 WebGL 后，首页内滚动仍可用 Ionic 工具栏和搜索', async ({ page }) => {
+fallbackTest('禁用 WebGL 后，首页内滚动仍可用实心的 Ionic 工具栏和搜索', async ({ page }) => {
   const gateway = await materialGateway();
   try {
     await page.goto(gateway.base + '/s/');
@@ -114,6 +176,7 @@ fallbackTest('禁用 WebGL 后，首页内滚动仍可用 Ionic 工具栏和搜�
     const home = page.locator('ion-content.home');
     await expect(home.locator('[data-glass-host]')).toHaveCount(0);
     await expect(home.locator('.capsule ion-button')).toHaveCount(2);
+    await expectSolid(page, 'light');
     const search = home.locator('ion-fab-button[data-testid="corner-search"]');
     const scroller = home.locator('.inner-scroll');
     await home.evaluate(el => {
@@ -124,6 +187,7 @@ fallbackTest('禁用 WebGL 后，首页内滚动仍可用 Ionic 工具栏和搜�
     await scroller.evaluate(el => { el.scrollTop = 930; });
     await expect(scroller).toHaveJSProperty('scrollTop', 930);
     await expect(search).toBeInViewport();
+    await expectSolid(page, 'light');
     await search.tap();
     await expect(home.locator('ion-searchbar input')).toBeFocused();
     await home.locator('ion-searchbar').getByRole('button', { name: '取消' }).tap();
@@ -131,6 +195,11 @@ fallbackTest('禁用 WebGL 后，首页内滚动仍可用 Ionic 工具栏和搜�
     await home.getByTestId('settings-link').tap({ trial: true });
     await home.getByTestId('notebook-filters').tap();
     await expect(page.locator('ion-popover.filter-popover')).toBeVisible();
+    // 收起菜单后切深色：同样实心、无毛玻璃。
+    await page.locator('ion-popover.filter-popover ion-backdrop').click();
+    await expect(page.locator('ion-popover.filter-popover')).toBeHidden();
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expectSolid(page, 'dark');
   } finally {
     await gateway.close();
   }

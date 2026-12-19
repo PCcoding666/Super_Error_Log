@@ -53,17 +53,13 @@
 
 /* ---------- 错题本（根） ---------- */
 .home-top { position: sticky; top: 0; z-index: 10; display: flex; justify-content: flex-end; padding: max(12px, env(safe-area-inset-top)) 20px 0; pointer-events: none; }
-.capsule { pointer-events: auto; display: flex; align-items: center; height: 44px; background: var(--ion-item-background); border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08), 0 0 0 0.5px rgba(0, 0, 0, .06); }
-.capsule.is-glass { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-.home-glass-capsule { height: 44px; min-height: 44px; padding: 0; border-width: 0; }
-.home-glass-icon { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--ion-text-color); }
-.home-glass-icon ion-icon, .home-glass-search ion-icon { font-size: 22px; pointer-events: none; }
-.home-glass-search { width: 52px; height: 52px; min-width: 52px; min-height: 52px; padding: 0; border-radius: 999px; color: var(--ion-text-color); }
-.capsule ion-button { --padding-start: 10px; --padding-end: 10px; margin: 0; height: 44px; --color: var(--ion-text-color); }
+/* 首页工具栏和搜索按钮在滚动时保持不透明，避免图标与背后的题干重叠。 */
+.capsule { pointer-events: auto; display: flex; align-items: center; height: 44px; background: #fff; border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08), 0 0 0 0.5px rgba(0, 0, 0, .06); }
+/* Ionic icon-only 按钮宽度由内容撑开（22px 图标 + 左右各 10px = 42px），min-width 把实际热区补回 ≥44×44。 */
+.capsule ion-button { --padding-start: 10px; --padding-end: 10px; margin: 0; height: 44px; min-width: 44px; --color: var(--ion-text-color); }
 .capsule ion-icon { font-size: 22px; }
 @media (prefers-color-scheme: dark) {
   .capsule { background: #2c2c2e; box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
-  .capsule.is-glass { background: transparent; box-shadow: none; }
 }
 .home-title { display: inline-flex; align-items: center; gap: 2px; margin: 26px 20px 2px; padding: 0; border: 0; background: none; font: inherit; font-size: 40px; font-weight: 700; letter-spacing: -0.025em; color: var(--ion-text-color); }
 .home-title ion-icon { font-size: 18px; color: var(--sel-muted); margin-top: 8px; }
@@ -227,23 +223,15 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
   ion-fab-button.corner-search { --background: #2c2c2e; --background-activated: #3a3a3c; --background-hover: #3a3a3c; --box-shadow: 0 4px 16px rgba(0, 0, 0, .38), 0 0 0 0.5px rgba(255, 255, 255, .14); }
 }
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  .capsule:not(.is-glass), .capture-mode-chip { background: rgba(255, 255, 255, .78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
-  .capture-mode-chip { box-shadow: 0 2px 10px rgba(0, 0, 0, .06), 0 0 0 0.5px rgba(0, 0, 0, .06); }
-  ion-fab-button.corner-search { --background: rgba(255, 255, 255, .78); }
-  ion-fab-button.corner-search::part(native) { -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border: 0.5px solid rgba(0, 0, 0, .06); }
+  .capture-mode-chip { background: rgba(255, 255, 255, .78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: 0 2px 10px rgba(0, 0, 0, .06), 0 0 0 0.5px rgba(0, 0, 0, .06); }
   @media (prefers-color-scheme: dark) {
-    .capsule:not(.is-glass), .capture-mode-chip { background: rgba(44, 44, 46, .78); box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
-    ion-fab-button.corner-search { --background: rgba(44, 44, 46, .78); }
-    ion-fab-button.corner-search::part(native) { border: 0.5px solid rgba(255, 255, 255, .14); }
+    .capture-mode-chip { background: rgba(44, 44, 46, .78); box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .capsule:not(.is-glass), .capture-mode-chip { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  ion-fab-button.corner-search { --background: #ffffff; }
-  ion-fab-button.corner-search::part(native) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .capture-mode-chip { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
   @media (prefers-color-scheme: dark) {
-    .capsule:not(.is-glass), .capture-mode-chip { background: #2c2c2e; }
-    ion-fab-button.corner-search { --background: #2c2c2e; }
+    .capture-mode-chip { background: #2c2c2e; }
   }
 }
 .filter-popover { --width: 240px; }

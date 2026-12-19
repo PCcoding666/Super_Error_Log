@@ -431,8 +431,11 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
 test('设置齿轮：点图标本身、筛选菜单还开着、以及菜单收起之后，都会进入设置', async ({ page }) => {
   await pair(page);
   const gear = page.getByTestId('settings-link');
-  // routerLink 会渲染成 <a>。iOS 上点按可以只剩按下态、click 不到这个锚点。必须是 button（Liquid Glass 为原生 <button>，降级时为 Ionic .button-native）。
-  await expect.poll(() => gear.evaluate(element => (element.tagName === 'BUTTON' ? 'BUTTON' : element.shadowRoot?.querySelector('.button-native')?.tagName))).toBe('BUTTON');
+  // #350: 设置始终是 Ionic 按钮，实际点按面是 shadow DOM 里的原生 <button>，热区 ≥44×44。
+  await expect.poll(() => gear.evaluate(element => element.shadowRoot?.querySelector('.button-native')?.tagName)).toBe('BUTTON');
+  const gearBox = await gear.boundingBox();
+  expect(gearBox?.width ?? 0).toBeGreaterThanOrEqual(44);
+  expect(gearBox?.height ?? 0).toBeGreaterThanOrEqual(44);
   const icon = gear.locator('ion-icon');
   const box = await icon.boundingBox();
   expect(box).toBeTruthy();
@@ -542,37 +545,13 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   expect(await colors({ card: '.notebook-card' })).toEqual({ card: 'rgb(28, 28, 30)' });
   const cardRadius = await page.locator('.notebook-card').first().evaluate(el => getComputedStyle(el).borderRadius);
   expect(cardRadius).toBe('24px');
-  const glassActive = await page.evaluate(() => Boolean(document.querySelector('.capsule.is-glass [data-glass-host]')));
-  if (glassActive) {
-    const hostCheck = await page.evaluate(() => ({
-      capsuleHost: Boolean(document.querySelector('.capsule.is-glass [data-glass-host]')),
-      searchHost: Boolean(document.querySelector('[data-testid="corner-search"][data-glass-host]')),
-      canvasCount: document.querySelectorAll('[data-glass-host] canvas').length,
-      addShadow: getComputedStyle(document.querySelector('.capture-add-fab')!).boxShadow,
-    }));
-    expect(hostCheck.capsuleHost).toBe(true);
-    expect(hostCheck.searchHost).toBe(true);
-    expect(hostCheck.addShadow).not.toBe('none');
-  } else {
-    expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
-      capsule: 'rgba(44, 44, 46, 0.78)',
-      search: 'rgba(44, 44, 46, 0.78)',
-    });
-    const glassCheck = await page.evaluate(() => {
-      const cap = document.querySelector('.capsule');
-      const search = document.querySelector('ion-fab-button.corner-search')?.shadowRoot?.querySelector('.button-native');
-      const add = document.querySelector('.capture-add-fab');
-      return {
-        capBlur: cap ? (getComputedStyle(cap).backdropFilter || getComputedStyle(cap).getPropertyValue('-webkit-backdrop-filter')) : '',
-        searchBlur: search ? (getComputedStyle(search).backdropFilter || getComputedStyle(search).getPropertyValue('-webkit-backdrop-filter')) : '',
-        addShadow: add ? getComputedStyle(add).boxShadow : 'none',
-      };
-    });
-    expect(glassCheck.capBlur).toContain('blur(20px)');
-    expect(glassCheck.searchBlur).toContain('blur(20px)');
-    expect(glassCheck.addShadow).not.toBe('none');
-  }
-  // 增强对比度时回退为实心表面、关闭 Liquid Glass/毛玻璃，同时保持卡片与菜单层级不退化。
+  // 深色下工具栏与搜索钮使用同一实色表面。
+  expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+    capsule: 'rgb(44, 44, 46)',
+    search: 'rgb(44, 44, 46)',
+  });
+  await expect(page.locator('.capture-add-fab')).not.toHaveCSS('box-shadow', 'none');
+  // 增强对比度下保持实色与卡片层级。
   await page.emulateMedia({ contrast: 'more' });
   await expect.poll(() => colors({ card: '.notebook-card', capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
     card: 'rgb(28, 28, 30)',
