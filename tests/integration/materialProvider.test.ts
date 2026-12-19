@@ -575,6 +575,69 @@ describe('grounded material provider protocol', () => {
     expect(f.requests.filter(request => String(context(request).candidate?.key).startsWith('recovered_'))).toHaveLength(1);
   });
 
+  it('does not hang a gutter mark on either column, and places a margin mark on the column beside it', async () => {
+    const passed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q3', role: 'question', number: '3', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.40, width: 0.43, height: 0.05 } },
+          { key: 'q8', role: 'question', number: '8', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.55, y: 0.40, width: 0.43, height: 0.04 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'verify' && c.candidate?.key === 'q3') { send(res, [passed('q3'), { role: 'teacher_mark', text: '×', box: { x: 0.48, y: 0.40, width: 0.04, height: 0.04 } }]); return; }
+      if (c.operation === 'verify' && c.candidate?.key === 'q8') { send(res, [passed('q8'), { role: 'teacher_mark', text: '√', box: { x: 0.985, y: 0.40, width: 0.012, height: 0.04 } }]); return; }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(result.fragments.find(item => item.role === 'teacher_mark' && item.text === '×')).toMatchObject({ number: null });
+    expect(result.fragments.find(item => item.role === 'teacher_mark' && item.text === '√')).toMatchObject({ number: '8' });
+  });
+
+  it('keeps a recovered cross that disagrees with a passed tick at the same place', async () => {
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') {
+        send(res, { source: { ...source }, document, warnings: [], candidates: [
+          { key: 'q1', role: 'question', number: '1', subpart: null, page: 1, order: 0, requiresDiagram: false, box: { x: 0.02, y: 0.10, width: 0.80, height: 0.05 } },
+          { key: 'm1', role: 'teacher_mark', number: '1', subpart: null, page: 1, order: 1, requiresDiagram: false, box: { x: 0.85, y: 0.10, width: 0.08, height: 0.06 } },
+        ] });
+        return;
+      }
+      if (c.operation === 'read' && c.candidate?.key === 'm1') { send(res, { candidateKey: 'm1', text: '√', uncertainties: [] }); return; }
+      if (c.operation === 'verify' && c.candidate?.key === 'q1') {
+        send(res, [{ candidateKey: 'q1', check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] },
+          { role: 'teacher_mark', text: '×', check: 'passed', uncertainties: [], box: { x: 0.85, y: 0.10, width: 0.09, height: 0.06 } }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const marks = result.fragments.filter(item => item.role === 'teacher_mark' && item.number === '1' && item.check === 'passed').map(item => item.text).sort();
+    expect(marks).toEqual(['×', '√']);
+    expect(marks.map(text => markOutcome(text))).toContain('wrong');
+  });
+
+  it('does not let one large box merge two separate marks, nor lend one mark the other\'s number', async () => {
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'verify' && c.candidate?.key === 'q') {
+        send(res, [{ candidateKey: 'q', check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] },
+          { role: 'teacher_mark', text: '×', box: { x: 0.60, y: 0.30, width: 0.30, height: 0.12 } },
+          { role: 'teacher_mark', text: '×', number: '3', subpart: '1', box: { x: 0.60, y: 0.30, width: 0.12, height: 0.12 } },
+          { role: 'teacher_mark', text: '×', number: '4', subpart: null, box: { x: 0.78, y: 0.30, width: 0.12, height: 0.12 } }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const crosses = result.fragments.filter(item => item.role === 'teacher_mark' && item.text === '×');
+    expect(crosses).toHaveLength(2);
+    expect(crosses.find(item => item.box.x === 0.78)).toMatchObject({ number: '4' });
+    expect(crosses.find(item => item.box.x === 0.60)?.number).not.toBe('4');
+  });
+
   it('stops checking recovered marks at the per-page limit and leaves the rest unchecked', async () => {
     const extra = MAX_RECOVERED_VERIFIES + 1;
     const f = await local((body, res) => {
