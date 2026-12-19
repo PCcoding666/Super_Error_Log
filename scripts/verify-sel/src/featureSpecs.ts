@@ -21,7 +21,7 @@ export const FEATURE_SPECS: readonly FeatureSpec[] = [
       'capture-add', 'capture-count', 'capture-mode-bar', 'capture-mode-cancel',
       'capture-mode-hold', 'capture-mode-multi', 'capture-mode-sheet', 'capture-mode-single',
       'capture-overflow', 'capture-page-delete', 'capture-set-discard', 'capture-set-done',
-      'capture-start', 'capture-tray',
+      'capture-set-separate', 'capture-start', 'capture-tray',
     ],
   },
   {

@@ -29,6 +29,37 @@ export function hintsForPages(pages: { kind: PageKind | null }[]): CaptureUpload
   });
 }
 
+/** #358: the tray's primary action. One page is an explicit 上传 (dispatch unchanged: the same
+ * numbered multi hints as today); two or more pages read 合为一卷上传 beside 分别上传. */
+export function trayDoneLabel(pageCount: number): string {
+  return pageCount >= 2 ? '合为一卷上传' : '上传';
+}
+
+/** 分别上传 only makes sense with two or more staged pages. */
+export function traySeparateShown(pageCount: number): boolean {
+  return pageCount >= 2;
+}
+
+/** One uploader.add call planned from a tray that was just taken. */
+export interface TrayUploadCall {
+  files: File[];
+  detail: { hints: CaptureUploadHints | CaptureUploadHints[]; setId: string | null };
+}
+
+/**
+ * #358: how a taken tray reaches the uploader, in tray order.
+ * combined: one call — per-page kinds, numbered multi hints, one shared setId (as today).
+ * separate: one call per page on the ordinary single channel (setId null, no set hints), so each
+ * page is filed independently. The single channel carries no pageIndex/pageCount/pageKind —
+ * readCaptureSet rejects them on single — so a page's kind only rides along on the combined set.
+ * An empty tray plans nothing: a second tap after take() cannot upload a phantom set.
+ */
+export function trayUploadCalls(pages: StagedPage[], action: 'combined' | 'separate', setId: string): TrayUploadCall[] {
+  if (!pages.length) return [];
+  if (action === 'combined') return [{ files: pages.map(page => page.file), detail: { hints: hintsForPages(pages), setId } }];
+  return pages.map(page => ({ files: [page.file], detail: { hints: { captureMode: 'single' }, setId: null } }));
+}
+
 function storedMode(): CaptureMode {
   try {
     const value = globalThis.localStorage?.getItem(MODE_KEY);
