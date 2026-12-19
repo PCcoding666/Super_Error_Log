@@ -45,8 +45,8 @@ describe('multi-page locate request size (#372)', () => {
     let reserved = 0;
     for (const [index, image] of copies.entries()) {
       const { width, height } = await sharp(image).metadata();
-      expect(width).toBeGreaterThanOrEqual(1024);
-      expect(width).toBeLessThanOrEqual(1280);
+      // These pages fit at a slightly lower JPEG quality, so retain the small print at full size.
+      expect([width, height]).toEqual([1280, 1008]);
       reserved += reserveImageTokens(width, height);
       const sample = await sharp(image).extract({ left: 24, top: 24, width: 1, height: 1 }).greyscale().raw().toBuffer();
       expect(Math.abs(sample[0]! - (15 + index * 15))).toBeLessThan(5);

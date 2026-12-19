@@ -431,10 +431,14 @@ export async function fitSetPagesToBudget(
   while (edge > SET_LOCATE_MIN_EDGE && reserved(edge) > budget) edge -= 256;
   const maxEdge = sizes.reduce((m, size) => Math.max(m, size.width, size.height), 0);
   if (maxEdge <= edge && reserved(edge) <= budget && uriBytes(images) <= maxDataUriBytes) return images;
-  // Re-derive each size from the originals. At the minimum edge, recompress even the already-small pages.
+  // Try quality 82 before shrinking small print. Always encode from the originals, skipping
+  // duplicate sizes when every page already fits the edge. Reserve 70/50 for the minimum edge.
   const attempts: { edge: number; quality: number }[] = [];
-  for (let e = edge; e >= SET_LOCATE_MIN_EDGE; e -= 256) if (maxEdge > e) attempts.push({ edge: e, quality: 88 });
-  for (const quality of [82, 70, 50]) attempts.push({ edge: SET_LOCATE_MIN_EDGE, quality });
+  for (let e = edge; e >= SET_LOCATE_MIN_EDGE; e -= 256) {
+    if (maxEdge > e) attempts.push({ edge: e, quality: 88 });
+    if (e === edge || maxEdge > e) attempts.push({ edge: e, quality: 82 });
+  }
+  for (const quality of [70, 50]) attempts.push({ edge: SET_LOCATE_MIN_EDGE, quality });
   for (const attempt of attempts) {
     // One page at a time: decoding several 12 MP photos at once would push the worker past its RSS admission threshold.
     const fitted: Buffer[] = []; let tokens = 0;
