@@ -142,6 +142,7 @@ test('an unavailable or stale detail cannot delete and still lets the student re
       }, { times: 1 });
       await row.getByTestId('candidate-detail').tap();
       await expect(modal.getByTestId('candidate-detail-error')).toBeVisible();
+      await expect(modal).not.toContainText('讲解视频');
       await expect(modal.getByTestId('candidate-delete')).toHaveAttribute('aria-disabled', 'true');
       await expect(modal.getByRole('button', { name: '删除此题' })).toBeDisabled();
       await modal.getByTestId('candidate-detail-close').tap();
@@ -168,5 +169,50 @@ test('a failed list crop still offers the full image in details without changing
     await modal.getByTestId('candidate-detail-close').tap();
     await expect(modal).toBeHidden();
     await expect(row.getByTestId('pick-checkbox')).not.toBeChecked();
+  } finally { await g.close(); }
+});
+
+const RECORD_HINT = '收录后，在错题本打开这道题，到「讲解视频」查看状态。';
+
+test('candidate video guidance is passive, fits at 320px and only appears after loading', async ({ page }) => {
+  const g = await materialGateway({ pages: [{ parts: [...parts] }] });
+  try {
+    const rows = await upload(page, g);
+    const row = rows.filter({ hasText: '80°' });
+    const sheet = page.getByTestId('candidate-detail-sheet');
+    const card = sheet.locator('.candidate-select-card');
+    const hint = card.getByText(RECORD_HINT, { exact: true });
+    await page.setViewportSize({ width: 320, height: 640 });
+    await expect(row.getByTestId('pick-checkbox')).not.toBeChecked();
+    const jobsBefore = (await g.snapshot()).material_job!.length;
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route(/\/intake\/candidates\/[^/]+\?revision=/, async route => {
+      await gate;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await row.getByTestId('candidate-detail').tap();
+      await expect(sheet.getByRole('status')).toContainText('正在读取这道题');
+      await expect(sheet).not.toContainText('讲解视频');
+    } finally { release(); }
+
+    await expect(sheet.getByTestId('candidate-stem')).toContainText('80°');
+    await expect(card.getByText('只是勾选，还不会加入错题本。', { exact: true })).toBeVisible();
+    await expect(hint).toBeVisible();
+    await hint.tap();
+    expect(await hint.evaluate(element => {
+      const rect = element.getBoundingClientRect();
+      return window.innerWidth === 320 && rect.left >= -1 && rect.right <= 321
+        && element.scrollWidth <= element.clientWidth + 1
+        && document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;
+    })).toBe(true);
+    await expect(sheet.getByRole('button', { name: /生成|问 AI|讲解视频/ })).toHaveCount(0);
+    await expect(sheet.getByRole('link', { name: /讲解视频/ })).toHaveCount(0);
+    await expect(sheet.getByTestId('detail-select')).not.toBeChecked();
+    await expect(row.getByTestId('pick-checkbox')).not.toBeChecked();
+    const after = await g.snapshot();
+    expect(after.material_job).toHaveLength(jobsBefore);
+    expect(after.error_item).toHaveLength(0);
   } finally { await g.close(); }
 });

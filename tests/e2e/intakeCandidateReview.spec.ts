@@ -340,6 +340,7 @@ test('a legacy candidate opens details from the crop it already has and does not
     await expect(sheet.locator('img[alt="题目裁图"]')).toBeVisible();
     await expect(sheet.locator('img[alt="来源页"]')).toBeVisible();
     await expect(sheet.getByRole('checkbox', { name: '勾选这道题' })).not.toBeChecked();
+    await expect(sheet).not.toContainText('讲解视频');
     await screenshot(page, 'intake-detail-legacy.png');
     await page.getByTestId('candidate-detail-close').click();
     await expect(sheet).toBeHidden();
