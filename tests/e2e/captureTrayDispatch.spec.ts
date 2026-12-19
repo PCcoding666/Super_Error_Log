@@ -168,7 +168,7 @@ test('分别上传：逐张按单页发出一次，顺序不变，多页模式�
     // Send both clicks in one task, even if the DOM is being torn down.
     await separate.evaluate(button => {
       const combined = document.querySelector<HTMLButtonElement>('[data-testid="capture-set-done"]')!;
-      button.click();
+      (button as HTMLButtonElement).click();
       combined.click();
     });
 
