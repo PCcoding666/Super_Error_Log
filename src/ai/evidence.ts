@@ -136,6 +136,8 @@ const _assertInsightHasNoCause: AssertNoAiMistakeCause<Insight> | null = null;
 void _assertInsightHasNoCause;
 const INSIGHT_UNCERTAIN_MAX_CHARS = 200;
 export const INSIGHT_FIGURE_MAX_CHARS = 30000;
+/** 逐问引导上限（#359）：讲解脚本最多 40 句且末句不能带 hint，每条引导要占提问+理由两句，与 #331 每小问预算一致。超限整次拒绝，不静默截断；小问更多时由模型合并相近小问，solution 仍覆盖全部小问。 */
+export const INSIGHT_NEXT_STEPS_MAX = 10;
 const POINT_NAME = /^[A-Za-z][A-Za-z0-9₀-₉'′]{0,5}$/u;
 
 /** 交互图是锦上添花：结构不对、太大就不要它，不作废整次解答。HTML 里脚本的制表符是真的，不做 LaTeX 修复。 */
@@ -209,7 +211,7 @@ export function validateInsight(data: unknown): Insight {
   if (!raw || answer.length > 2000) bad('answer');
   if (!solution || solution.length > 20000) bad('solution');
   // 历史缓存没有 nextSteps。对新提示逐项取白名单字段，不透传模型附带的其他信息。
-  const nextSteps = d.nextSteps === undefined ? undefined : list(d.nextSteps, 'nextSteps').map(entry => {
+  const nextSteps = d.nextSteps === undefined ? undefined : list(d.nextSteps, 'nextSteps', INSIGHT_NEXT_STEPS_MAX).map(entry => {
     const step = obj(entry, 'nextStep');
     const read = (key: keyof NextStep) => {
       const value = repairLatexEscapes(str(step[key], 'nextStep.' + key)).trim();

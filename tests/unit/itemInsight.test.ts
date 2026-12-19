@@ -3,7 +3,7 @@ import { repairLatexEscapes, validateAnswerReading, validateInsight } from '../.
 import { EXPLAIN_JSON_SCHEMA } from '../../src/ai/stagedProvider.js';
 import { FIGURE_CSP, figureDocument, groupTraces, toItemInsight } from '../../src/web/api.js';
 
-type JsonSchemaNode = { type?: string | string[]; additionalProperties?: boolean; required?: string[]; properties?: Record<string, JsonSchemaNode>; items?: JsonSchemaNode };
+type JsonSchemaNode = { type?: string | string[]; additionalProperties?: boolean; required?: string[]; properties?: Record<string, JsonSchemaNode>; items?: JsonSchemaNode; maxItems?: number };
 function collectObjectNodes(node: JsonSchemaNode, out: JsonSchemaNode[] = []): JsonSchemaNode[] {
   const types = Array.isArray(node.type) ? node.type : node.type ? [node.type] : [];
   if (types.includes('object')) out.push(node);
@@ -26,6 +26,21 @@ describe('详情页 AI 解答的契约', () => {
     expect(toItemInsight({ state: 'ready', insight, images: 1, requiresDiagram: false }, false)).toMatchObject({ nextSteps: [step] });
     expect(validateInsight({ ...valid, nextSteps: [] }).nextSteps).toEqual([]);
     expect(() => validateInsight({ ...valid, nextSteps: [{ ...step, why: ' ' }] })).toThrow();
+  });
+
+  it('逐问引导最多 10 条：10 条原样保留、11 条拒绝，strict schema 同步 maxItems (#359)', () => {
+    // 讲解脚本最多 40 句且末句不能带 hint，每条引导要占提问+理由两句：引导上限与 #331 每小问预算一致。
+    const steps = (n: number) => Array.from({ length: n }, (_, i) => ({
+      part: `第（${i + 1}）问`, start: `R359 起点 ${i + 1}`, question: `R359 第 ${i + 1} 问先动哪一步？`, why: `R359 理由 ${i + 1}`,
+    }));
+    const ten = steps(10);
+    expect(validateInsight({ ...valid, nextSteps: ten }).nextSteps).toEqual(ten);
+    expect(() => validateInsight({ ...valid, nextSteps: steps(11) })).toThrow();
+    const root = EXPLAIN_JSON_SCHEMA as JsonSchemaNode;
+    expect(root.properties?.nextSteps?.maxItems).toBe(10);
+    // 旧缓存没有 nextSteps、空数组仍合法；超限是拒绝，不是静默截断。
+    expect(validateInsight(valid).nextSteps).toBeUndefined();
+    expect(validateInsight({ ...valid, nextSteps: [] }).nextSteps).toEqual([]);
   });
 
   it('答案或解题过程为空、超长都判失败', () => {
