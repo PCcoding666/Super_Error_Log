@@ -970,31 +970,27 @@ export function answerSubpartLabels(fragments: Fragment[], ownFragmentIds?: stri
   if (sorted.length < 2 || sorted.some((n, i) => n !== i + 1)) return [];
   return sorted.map(n => `(${n})`);
 }
-/**
- * Fail closed when a required subquestion label is missing, out of order, or carries no answer (#365).
- * A label must sit at a real position: start of text, after whitespace/newline or sentence punctuation, or a
- * fullwidth label glued to math content (x=1（2）). f(2), 见（2） and 参见（2）的结果 are references, not answers;
- * a real answer that merely mentions a reference still passes. Each labelled part needs non-punctuation content.
- */
+// A space in prose such as 将 （2） 代入 is not a section boundary. Only accept a
+// line or clause start, or a fullwidth label joined to the preceding number (x=1（2）).
 function checkAnswerSubpartLabels(text: string, labels: string[]): void {
-  const tokens = [...text.matchAll(/[（(]\s*(\d{1,2})\s*[)）]/gu)];
-  const isLabel = (m: RegExpMatchArray): boolean => {
-    const i = m.index!;
-    if (i === 0) return true;
-    const prev = text[i - 1]!;
-    if (/[ \t]/u.test(prev) && /(?:参?见|参考|根据|利用|由|同|第)[ \t]*$/u.test(text.slice(0, i))) return false;
-    if (/\s/u.test(prev) || SUBPART_LABEL_PUNCTUATION.test(prev)) return true;
-    return m[0]!.startsWith('（') && /[0-9]/u.test(prev);
-  };
   const hasContent = (s: string): boolean => /[\p{L}\p{N}\p{S}]/u.test(s);
   let cursor = 0;
-  for (const label of labels) {
-    const n = Number(label.slice(1, -1));
-    const found = tokens.find(m => m.index! >= cursor && Number(m[1]) === n && isLabel(m));
-    if (!found) return invalid(tokens.some(m => Number(m[1]) === n && isLabel(m)) ? 'answer.subpart_label_out_of_order' : 'answer.missing_subpart_label');
-    if (cursor > 0 && !hasContent(text.slice(cursor, found.index!))) return invalid('answer.empty_subpart_answer');
-    cursor = found.index! + found[0]!.length;
+  let next = 0;
+  for (const match of text.matchAll(/[（(][ \t]*(\d{1,2})[ \t]*[)）]/gu)) {
+    const index = match.index!;
+    let start = index;
+    while (start > 0 && /[^\S\r\n]/u.test(text[start - 1]!)) start--;
+    const previous = text[start - 1] ?? '';
+    const joined = start === index && match[0].startsWith('（') && /[0-9]/u.test(previous);
+    if (start && !joined && !/[\r\n]/u.test(previous) && !SUBPART_LABEL_PUNCTUATION.test(previous)) continue;
+    const label = '(' + match[1] + ')';
+    if (!labels.includes(label)) continue;
+    if (label !== labels[next]) return invalid('answer.subpart_label_out_of_order');
+    if (next > 0 && !hasContent(text.slice(cursor, index))) return invalid('answer.empty_subpart_answer');
+    cursor = index + match[0].length;
+    next++;
   }
+  if (next < labels.length) return invalid('answer.missing_subpart_label');
   if (!hasContent(text.slice(cursor))) return invalid('answer.empty_subpart_answer');
 }
 function answerOutput(raw: unknown, snapshot: MaterialAnswerInput, run: StageRun, subparts?: string[]): MaterialAnswerOutput {

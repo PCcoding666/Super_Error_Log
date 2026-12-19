@@ -208,6 +208,9 @@ describe('answerSubpartLabels avoids positional false positives (#365 review)', 
 
 describe('material_answer rejects reference-only and empty labelled parts (#365 review)', () => {
   it.each([
+    ['substituting a referenced result', '（1）将 （2） 代入得 x=1。\n（3）z=3。'],
+    ['equation reference', '（1）由式 （2） 可得 x=1。\n（3）z=3。'],
+    ['out-of-order label followed by a duplicate', '（2）5 箱\n（1）4 箱\n（2）5 箱\n（3）9 箱'],
     ['fullwidth function is not a label', '（1）由f（2）得到 x=1。（3）z=3。'],
     ['spaced reference is not a label', '(1) x=1，参见 （2） 的结果。(3) z=3。'],
     ['f(2) is not an answer to part 2', '(1) x=1。f(2)=5。(3) z=3。'],
@@ -222,6 +225,7 @@ describe('material_answer rejects reference-only and empty labelled parts (#365 
     expect(f.requests).toHaveLength(1);
   });
   it.each([
+    ['indented sections and a spaced reference', '  （1）x=1。\n  （2）y=2。\n  （3）将 （2） 代入得到 z=3。'],
     ['a real answer that mentions a reference', '(1) x=1。(2) y=2，参见（1）的结果。(3) z=3'],
     ['math preserved inside a labelled part', '(1) 由f(1)+f(2)得 x=1。(2) y=2。(3) z=3'],
     ['a fullwidth answer with an inner reference', '（1）x=1。（2）由（1）的结论得 y=2。（3）z=3'],
