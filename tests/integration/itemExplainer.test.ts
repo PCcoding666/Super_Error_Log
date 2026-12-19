@@ -248,6 +248,21 @@ describe('讲解视频：完整管线（需求 5）', () => {
     expect(explainerStub.calls).toHaveLength(1);
   });
 
+  it('旧成片复用只限仍无逐问引导的旧解答：新增 nextSteps 后不复用旧缓存', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const legacy = createHash('sha256').update(JSON.stringify(['explainer-v2', INSIGHT.answer, INSIGHT.solution, QUESTION])).digest('hex');
+    getDb().prepare('UPDATE item_explainer SET basis_hash = ? WHERE item_id = ?').run(legacy, item);
+    expect(requestExplainer(item).state).toBe('ready');
+    const step = { part: '第（2）问', start: '已沿对称轴写出顶点。', question: '把顶点坐标代回哪个式子？', why: '顶点在抛物线上，坐标满足解析式。' };
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...INSIGHT, nextSteps: [step] }), item);
+    expect(explainerState(item).state).toBe('none');
+    expect(requestExplainer(item).state).toBe('queued');
+    expect(explainerStub.calls).toHaveLength(1);
+  });
+
   it('ready_day 是今天、audit 只记 ID、每句音频恰好对应那一句', async () => {
     const item = seed();
     await readyInsight(item);

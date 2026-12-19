@@ -223,12 +223,24 @@ test('先接续学生的步骤再按需揭示理由，交互等待、重播与�
   expect(Number(await scrubber.inputValue())).toBeGreaterThan(Number(first));
   await hint.click();
   await expect(page.getByText('看区间端点。')).toBeVisible();
+  // 等待时往回拖，旧提示应消失；重新播到第一处依然要停下。
+  await scrubber.fill('0');
+  await expect(page.getByTestId('explainer-start-cue')).toBeVisible();
+  await expect(page.getByText('看区间端点。')).toBeHidden();
+  await page.getByTestId('explainer-toggle').click();
+  await expect(hint).toBeVisible();
+  expect(await scrubber.inputValue()).toBe(first);
   await page.getByTestId('explainer-replay').click();
   await expect(hint).toBeVisible();
   expect(await scrubber.inputValue()).toBe(first);
   await continuous.click();
   await expect(hint).toBeHidden();
   await expect.poll(async () => Number(await scrubber.inputValue())).toBeGreaterThan(Number(first) + 1.5);
+  await page.getByTestId('explainer-close').click();
+  await expect(page.getByTestId('explainer-player')).toBeHidden();
+  await page.getByTestId('explainer-play').click();
+  await expect(continuous).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByTestId('explainer-start-cue')).toBeVisible();
   expect(generations).toBe(1);
 });
 

@@ -48,7 +48,7 @@ const DETAIL: ItemDetailResponse = {
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="72" height="72"><rect width="72" height="72" fill="#d9d9d9"/></svg>';
 
 /** 登录、进入空错题本后只用合成详情/讲解/图片路由，直接打开真实题目页与解答弹层。 */
-async function openSheet(page: Page, gateway: MaterialGateway): Promise<Locator> {
+async function openSheet(page: Page, gateway: MaterialGateway, guide?: Extract<ItemInsight, { state: 'ready' }>['nextSteps']): Promise<Locator> {
   await page.goto(gateway.base + '/s/');
   await page.getByLabel('12 位邀请码').fill(gateway.codes[0]!);
   await page.getByRole('button', { name: '进入我的错题本' }).click();
@@ -57,14 +57,16 @@ async function openSheet(page: Page, gateway: MaterialGateway): Promise<Locator>
   const itemPath = '/s/api/items/syn-275';
   const explainerPath = `${itemPath}/explainer`;
   const thumbnailPath = '/s/synthetic-thumb';
-  await page.route(url => url.pathname === itemPath, route => route.fulfill({ json: DETAIL }));
+  const detail = guide ? { ...DETAIL, insight: { ...INSIGHT, nextSteps: guide } } : DETAIL;
+  await page.route(url => url.pathname === itemPath, route => route.fulfill({ json: detail }));
   await page.route(url => url.pathname === explainerPath, route => route.fulfill({ json: { state: 'unavailable', message: '合成' } }));
   await page.route(url => url.pathname === thumbnailPath, route => route.fulfill({ contentType: 'image/svg+xml', body: SVG }));
   await page.goto(gateway.base + '/s/q/syn-275');
-  await page.getByTestId('item-answer').click();
+  await page.getByTestId(guide ? 'item-guide' : 'item-answer').click();
   const sheet = page.getByTestId('solution-sheet').filter({ visible: true });
   await expect(sheet).toHaveClass(/show-modal/);
-  await expect(sheet.getByTestId('solution-answer').locator('span.md-math').first()).toBeVisible({ timeout: 20_000 });
+  const card = guide ? sheet.locator('.solution-guide') : sheet.getByTestId('solution-answer');
+  await expect(card.locator('span.md-math').first()).toBeVisible({ timeout: 20_000 });
   await expect.poll(async () => {
     const box = await sheet.locator('.sheet-card').first().boundingBox(); return !!box && box.y >= -1 && box.y + box.height <= page.viewportSize()!.height + 1;
   }).toBe(true);
@@ -132,6 +134,22 @@ async function expectScrollsToEnd(end: Locator, label: string, kind: 'math' | 't
     expect(overflow, `${label}：${area}不横向溢出`).toBeLessThanOrEqual(1);
   }
 }
+
+test('逐问引导中提问与折叠理由各自能滑到公式末尾，切换后完整答案仍可滑动', async ({ page, gateway }) => {
+  const sheet = await openSheet(page, gateway, [{
+    part: '第（1）问', start: '先观察各项的分母。',
+    question: `怎样化简 $${longTex(610, 'QUESTION359')}$？`,
+    why: `先把各项写成同分母的形式。\n\n$$${longTex(710, 'WHY359')}$$`,
+  }]);
+  await expect(sheet.getByTestId('solution-answer')).toHaveCount(0);
+  await expectScrollsToEnd(sheet.locator('mtext', { hasText: 'QUESTION359' }), '引导提问');
+  const why = sheet.locator('mtext', { hasText: 'WHY359' });
+  await expect(why).toBeHidden();
+  await sheet.getByText('为什么这样想？').click();
+  await expectScrollsToEnd(why, '展开理由');
+  await sheet.getByText('查看完整推导和答案').click();
+  await expectScrollsToEnd(sheet.getByTestId('solution-answer').locator('mtext', { hasText: T.ansBlock }), '展开完整答案');
+});
 
 test('长公式在答案、步骤与拍照答案窄栏中各自滚动到末尾，短公式保持行内，卡片与页面不横向溢出', async ({ page, gateway }) => {
   const sheet = await openSheet(page, gateway);
