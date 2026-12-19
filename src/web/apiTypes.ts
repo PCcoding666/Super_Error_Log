@@ -80,7 +80,10 @@ export type ItemInsight =
     solution: string;
     /** 提醒：题目可能认错、AI 没看到照片、要对照原题核实的地方。 */
     warnings: string[];
-    /** 几何、函数图像这类题的交互图（无网络的沙箱页）；没有时为 null。 */
+    /** 按小问的交互图（#331）：part 是小问标识（如 "(1)"，整题一张图为 "整题"）；
+     * kind none 的小问 url 为 null，caption 是「无需图」的一句理由；有图时 caption 可为 null。 */
+    figures: Array<{ part: string; caption: string | null; url: string | null }>;
+    /** 旧接口字段：第一张可渲染图的地址（小程序仍在用）；没有可渲染的图时为 null。 */
     figureUrl: string | null;
     trace?: DebugTraceBadge | null;
   };

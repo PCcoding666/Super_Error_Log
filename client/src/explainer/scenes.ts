@@ -171,7 +171,9 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
       }
     } else if (scene.type === 'diagram') {
       const s = sceneEl(t0, t1, 'diagram-scene');
-      if (scene.title) { const title = el('div', 'g-title', scene.title); s.appendChild(title); engine.show(title, first.start); }
+      // #331：标题标明小问——title 不以 part 开头就补在前面（复核：恰好含 label 文本但不在开头时仍要标小问）。
+      const titleText = scene.part && !(scene.title ?? '').startsWith(scene.part) ? `${scene.part} ${scene.title ?? ''}`.trim() : scene.title;
+      if (titleText) { const title = el('div', 'g-title', titleText); s.appendChild(title); engine.show(title, first.start); }
       const box = el('div', 'diagram-box');
       const svg = renderDiagram(scene.diagram, engine, tl, first.start);
       box.appendChild(svg);

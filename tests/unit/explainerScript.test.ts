@@ -458,6 +458,171 @@ describe('diagram 示意图场景校验 (#261)', () => {
   });
 });
 
+describe('按小问的 diagram 覆盖（#331）', () => {
+  /** base() 的第二景换成带 part 的抛物线 diagram（at 都在 s1–s4，落在该场景跨度内）。 */
+  function withDiagram(part?: string): ExplainerScript {
+    const s = base();
+    s.parts = [{ label: '(1)', diagram: true }];
+    s.scenes[1] = {
+      type: 'diagram',
+      from: 's1',
+      ...(part !== undefined ? { part } : {}),
+      title: '画出抛物线示意图',
+      diagram: {
+        xRange: [-7, 3], yRange: [-10, 6], showAxes: true,
+        curves: [{ kind: 'quadratic', a: 1, b: 4, c: -5, color: 'blue', at: { line: 's1' } }],
+        segments: [], points: [{ x: -5, y: 0, label: 'A', at: { line: 's2' } }], labels: [],
+      },
+    };
+    return s;
+  }
+
+  it('parts 声明的小问有 part 指向它的 diagram 场景：通过，parts 与 part 原样保留', () => {
+    const result = validateExplainerScript(normalizeExplainerScript(withDiagram('(1)')));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.script.parts).toEqual([{ label: '(1)', diagram: true }]);
+    expect(result.script.scenes[1]).toMatchObject({ type: 'diagram', part: '(1)' });
+  });
+
+  it('diagram:true 的小问没有覆盖它的 diagram 场景：判失败并点名小问', () => {
+    const s = base();
+    s.parts = [{ label: '(1)', diagram: true }, { label: '(2)', diagram: true }];
+    const errors = expectInvalid(s, '小问「(1)」');
+    expect(errors.join(' | ')).toContain('小问「(2)」');
+  });
+
+  it('diagram 场景的 part 必须是声明过的 label；缺 part 也判失败', () => {
+    expectInvalid(withDiagram('(9)'), 'parts 里声明的小问 label');
+    expectInvalid(withDiagram(undefined), 'parts 里声明的小问 label');
+  });
+
+  it('非 diagram 场景写了 part：判失败（只有 diagram 场景按小问配图）', () => {
+    const s = withDiagram('(1)');
+    (s.scenes[0] as { part?: string }).part = '(1)';
+    expectInvalid(s, '非 diagram 场景的 part 必须为 null');
+  });
+
+  it('diagram:false 的小问不要求图；parts 形状不对、label 重复判失败', () => {
+    const s = base();
+    s.parts = [{ label: '(1)', diagram: false }];
+    expect(validateExplainerScript(s).ok).toBe(true);
+    const badShape = base();
+    (badShape as { parts: unknown }).parts = [{ label: '(1)' }];
+    expectInvalid(badShape, 'parts[0]');
+    const dup = base();
+    dup.parts = [{ label: '(1)', diagram: false }, { label: '(1)', diagram: true }];
+    expectInvalid(dup, '重复');
+    const empty = base();
+    (empty as { parts: unknown }).parts = [];
+    expectInvalid(empty, 'parts');
+  });
+
+  it('旧脚本没有 parts：diagram 场景不带 part 也照常通过（兼容 #331 之前的存储与回放）', () => {
+    const s = base();
+    s.scenes[1] = {
+      type: 'diagram', from: 's1', title: '画图',
+      diagram: { xRange: [-5, 5], yRange: [-5, 5], showAxes: true, curves: [{ kind: 'quadratic', a: 1, b: 0, c: 0, at: { line: 's1' } }], segments: [], points: [], labels: [] },
+    };
+    const result = validateExplainerScript(normalizeExplainerScript(s));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) expect(result.script.parts).toBeUndefined();
+  });
+
+  it('normalizeExplainerScript：part:null 当没写，parts 里的 null 字段去掉', () => {
+    const s = withDiagram('(1)');
+    (s.scenes[0] as { part?: string | null }).part = null;
+    const normalized = normalizeExplainerScript(s) as ExplainerScript;
+    expect(normalized.scenes[0]).not.toHaveProperty('part');
+    expect(validateExplainerScript(normalized).ok).toBe(true);
+  });
+
+  it('normalizeExplainerScript：非 diagram 场景 part:"" 当没写；diagram 的 part 空串仍判失败（#331 复核）', () => {
+    const s = withDiagram('(1)');
+    (s.scenes[0] as { part?: string }).part = '';
+    const normalized = normalizeExplainerScript(s) as ExplainerScript;
+    expect(normalized.scenes[0]).not.toHaveProperty('part');
+    expect(validateExplainerScript(normalized).ok).toBe(true);
+    // diagram 的空串 part 不被清理：覆盖校验照常报错。
+    expectInvalid(withDiagram(''), 'parts 里声明的小问 label');
+    expect(validateExplainerScript(normalizeExplainerScript(withDiagram(''))).ok).toBe(false);
+  });
+
+  /** 10 个小问全要图：question + 10 个互不相同、各挂各 part 的 diagram + 结尾 summary（2 句口播），共 12 景。
+   * 每张图按小问取唯一值：直线 y = i·x + (11 − i)，关键点 P_i = (i, i² + 11 − i) 恰好在这条直线上。 */
+  function tenDiagramScript(): ExplainerScript {
+    const lines: ExplainerScript['lines'] = [{ id: 'q1', say: '这道题一共十个小问，条件都写在题干里，先认真读题。', sub: '十个小问，条件在题干' }];
+    const scenes: ExplainerScript['scenes'] = [{ type: 'question', from: 'q1', stem: '如图，回答下列十个小问。' }];
+    const parts: Array<{ label: string; diagram: boolean }> = [];
+    for (let i = 1; i <= 10; i++) {
+      lines.push({ id: `s${i}`, say: `第 ${i} 问先画示意图，再结合图形计算，结果是 ${i}。`, sub: `第 ${i} 问画图再算` });
+      parts.push({ label: `(${i})`, diagram: true });
+      scenes.push({
+        type: 'diagram', from: `s${i}`, part: `(${i})`, title: `第 ${i} 问示意图`,
+        diagram: {
+          xRange: [-5, 15], yRange: [-5, 110], showAxes: true,
+          curves: [{ kind: 'linear', a: i, b: 11 - i, color: 'blue', label: `第 ${i} 问直线`, at: { line: `s${i}` } }],
+          segments: [], points: [{ x: i, y: i * i + 11 - i, label: `P${i}`, color: 'red', at: { line: `s${i}` } }], labels: [],
+        },
+      });
+    }
+    lines.push(
+      { id: 't1', say: '这十问的套路都是先画图，再列式计算。', sub: '套路：先画图，再列式' },
+      { id: 't2', say: '对应知识点是一次函数的图象与性质。', sub: '知识点：一次函数图象' },
+    );
+    scenes.push({
+      type: 'summary', from: 't1', title: '套路与知识点总结',
+      patterns: [{ trigger: '多小问且每问要图', action: '逐问画图，再列式计算', at: { line: 't1', word: '画图' } }],
+      knowledge: [{ chapter: '第十九章 一次函数', point: '一次函数的图象', role: '用图象看清每问变化', at: { line: 't2', word: '一次函数' } }],
+    });
+    return { version: 1, title: '十问逐题讲', answer: '见各小问', parts, lines, scenes };
+  }
+
+  it('10 个小问全要图仍可满足：question + 10 个 diagram + summary = 12 个场景（#331 复核）', () => {
+    const s = tenDiagramScript();
+    const result = validateExplainerScript(normalizeExplainerScript(s));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (!result.ok) return;
+    expect(result.script.scenes).toHaveLength(12);
+    expect(result.script.parts).toHaveLength(10);
+    // 10 张图互不相同、各挂各的小问：part、直线系数、关键点都按小问取唯一值，at 绑到本问的口播。
+    const diagrams = result.script.scenes.filter(scene => scene.type === 'diagram');
+    expect(diagrams).toHaveLength(10);
+    expect(new Set(diagrams.map(d => d.part)).size).toBe(10);
+    diagrams.forEach((d, idx) => {
+      const i = idx + 1;
+      expect(d.part).toBe(`(${i})`);
+      expect(d.from).toBe(`s${i}`);
+      expect(d.diagram.curves[0]).toMatchObject({ kind: 'linear', a: i, b: 11 - i, at: { line: `s${i}` } });
+      expect(d.diagram.points[0]).toMatchObject({ x: i, y: i * i + 11 - i, label: `P${i}`, at: { line: `s${i}` } });
+    });
+    // 结尾 summary 形状完整：patterns/knowledge 齐全，at 落在 summary 自己的 2 句口播里。
+    const last = result.script.scenes[11]!;
+    expect(last.type).toBe('summary');
+    if (last.type !== 'summary') return;
+    expect(last.from).toBe('t1');
+    expect(last.patterns).toEqual([{ trigger: '多小问且每问要图', action: '逐问画图，再列式计算', at: { line: 't1', word: '画图' } }]);
+    expect(last.knowledge).toEqual([{ chapter: '第十九章 一次函数', point: '一次函数的图象', role: '用图象看清每问变化', at: { line: 't2', word: '一次函数' } }]);
+  });
+
+  it('13 个场景超出预算：判失败并点名当前数量（上限 12）', () => {
+    const s = tenDiagramScript();
+    s.lines.splice(11, 0, { id: 's11', say: '再把十问的结果汇总核对一遍。', sub: '汇总核对十问结果' });
+    s.scenes.splice(11, 0, { type: 'steps', from: 's11', rows: [{ text: '汇总核对', at: { line: 's11' } }] });
+    const errors = expectInvalid(s, '2–12');
+    expect(errors.join(' | ')).toContain('当前 13');
+  });
+
+  it('旧形状 11 景（无 summary）仍通过：summary 不做全局必需，历史记录可缺（#331 兼容）', () => {
+    const s = tenDiagramScript();
+    s.scenes.pop();
+    s.lines = s.lines.filter(line => line.id !== 't1' && line.id !== 't2');
+    const result = validateExplainerScript(normalizeExplainerScript(s));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) expect(result.script.scenes).toHaveLength(11);
+  });
+});
+
 describe('summary 套路与知识点总结场景校验 (#261)', () => {
   it('合法 summary 场景通过校验，缺失 patterns/knowledge 或 at 越界判失败', () => {
     const s = base();

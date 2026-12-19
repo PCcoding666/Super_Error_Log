@@ -133,7 +133,7 @@ async function routeStates(page: Page, id: string, current: () => Routed): Promi
   });
 }
 
-const READY_INSIGHT: ItemInsight = { state: 'ready', answer: 'x = 4', solution: '移项得 x = 4。', warnings: [], figureUrl: null };
+const READY_INSIGHT: ItemInsight = { state: 'ready', answer: 'x = 4', solution: '移项得 x = 4。', warnings: [], figures: [], figureUrl: null };
 const EXPLAINER_NONE: ItemExplainer = { state: 'none', remainingToday: 5 };
 const WARNING_TEXT = '识别出的题目文字可能有错，讲解以照片为准。';
 
@@ -163,6 +163,40 @@ test('答案说明各状态：文字明确，明暗两种模式对卡片背景�
   await expect(page.getByTestId('insight-retry')).toBeVisible();
   await show({ state: 'failed', message: '这一小时问得太多，过一会儿再试。', retryable: false }, '这一小时问得太多，过一会儿再试。');
   await expect(page.getByTestId('insight-retry')).toHaveCount(0);
+});
+
+test('解答按小问配图（#331）：两小问各一张卡片，有图的跑 iframe，无需图的只给一句理由', async ({ page, gateway }) => {
+  await fileOneItem(page, gateway);
+  await page.getByTestId('item-card').first().click();
+  await expect(page.getByTestId('item-answer')).toBeVisible({ timeout: 15_000 });
+  const id = new URL(page.url()).pathname.split('/').pop()!;
+  // 先等真实解答就绪：注入的第一张图指向服务器真实的 figure/0（mock 的 html 交互图）。
+  await expect.poll(async () => {
+    const res = await page.request.get(`${gateway.base}/s/api/items/${id}/insight`, { headers: { accept: 'application/json' } });
+    return res.ok() ? ((await res.json()) as ItemInsight).state : 'pending';
+  }, { timeout: 30_000 }).toBe('ready');
+  const twoParts: ItemInsight = {
+    state: 'ready', answer: 'x = 4', solution: '移项得 x = 4。', warnings: [],
+    figures: [
+      { part: '(1)', caption: null, url: `/s/api/items/${id}/figure/0?v=synthetic` },
+      { part: '(2)', caption: '纯代数小问，看图无益。', url: null },
+    ],
+    figureUrl: `/s/api/items/${id}/figure/0?v=synthetic`,
+  };
+  await routeStates(page, id, () => ({ insight: twoParts, explainer: EXPLAINER_NONE }));
+  await page.goto(`${gateway.base}/s/q/${id}`);
+  await page.getByTestId('item-answer').click();
+  const sheet = page.getByTestId('solution-sheet');
+  await expect(sheet).toContainText('AI 解答，仅供参考');
+  // 每一小问各一张「看图理解」卡片，标题带小问标识。
+  await expect(page.getByTestId('solution-figure-card')).toHaveCount(2);
+  await expect(page.getByTestId('solution-figure-card').nth(0)).toContainText('看图理解 · (1)');
+  await expect(page.getByTestId('solution-figure-card').nth(1)).toContainText('看图理解 · (2)');
+  // 有图的小问：只有一个 iframe（另一问声明无需图），沙箱页里的脚本真的跑起来了。
+  await expect(page.locator('iframe[data-testid="solution-figure"]')).toHaveCount(1);
+  await expect(page.frameLocator('[data-testid="solution-figure"]').locator('#t')).toContainText('mock 交互图已运行');
+  // 无需图的小问：不占 iframe，只显示一句理由。
+  await expect(page.getByTestId('solution-figure-none')).toHaveText('纯代数小问，看图无益。');
 });
 
 test('讲解状态各状态：文字明确，明暗两种模式对卡片背景对比度都 ≥ 4.5:1', async ({ page, gateway }) => {

@@ -15,7 +15,7 @@ import sharp from 'sharp';
 import { getInsightProvider } from '../ai/index.js';
 import { AiError } from '../ai/errors.js';
 import { checkAnswerConsistency } from '../ai/answerConsistency.js';
-import type { Insight } from '../ai/evidence.js';
+import { legacyFigureToParts, type Insight } from '../ai/evidence.js';
 import type { InsightProvider } from '../ai/provider.js';
 import { getDb, newId, now } from '../db/connection.js';
 import type { LearningContext } from '../learning/contracts.js';
@@ -49,6 +49,8 @@ const UNAVAILABLE_RECHECK_MS = 30 * 60 * 1000;
  * 2026-12-04 提示词去掉了推测错因（#213），答案和解题过程不变，所以没升：旧缓存里多出的 mistake / cause 读出来也不用。
  * 2026-12-07 提示词改成先写解题过程再写答案、并核对两者一致（#232），也没升：升了会把线上已有的解答全部重新生成，
  * 改线上已有数据要维护者另外同意。讲解视频可使用已就绪的历史解答，生成讲解稿后再对照答案栏核对（#328）。
+ * #331 单图改按小问数组（item-explain-v6）同样不升：旧单图缓存读时归一为 [{part:'整题', …}]（readStoredInsight），
+ * 旧题照常显示；要不要让旧题重新生成按小问的图，单独问维护者。
  */
 const BASIS_VERSION = 'item-explain-v2';
 
@@ -127,12 +129,18 @@ function recordFor(itemId: string, hash: string): { content: StoredInsight | nul
   return { content: ready ? JSON.parse(ready.content_json!) as StoredInsight : null, failures: failures.length, lastFailureAt: failures[0]?.created_at ?? null };
 }
 
+/** 旧缓存直接 JSON.parse 出来用，不经过 validateInsight：旧单图 figure 在读时归一为按小问数组（#331）。 */
+function readStoredInsight(content: StoredInsight): Insight {
+  const figures = Array.isArray(content.figures) ? content.figures : legacyFigureToParts((content as { figure?: unknown }).figure);
+  return { answer: content.answer, solution: content.solution, uncertain: content.uncertain ?? null, figures };
+}
+
 function stateFor(itemId: string, basis: Basis): InsightState {
   if (running.get(itemId) === basis.hash) return { state: 'generating' };
   const record = recordFor(itemId, basis.hash);
   if (record.content) {
-    const { images = 0, ...insight } = record.content;
-    return { state: 'ready', insight: { ...insight, figure: insight.figure ?? null }, requiresDiagram: basis.context.requiresDiagram, images };
+    const { images = 0 } = record.content;
+    return { state: 'ready', insight: readStoredInsight(record.content), requiresDiagram: basis.context.requiresDiagram, images };
   }
   if (priority.some(entry => entry.itemId === itemId && (entry.manual || record.failures < AUTO_ATTEMPTS))) return { state: 'queued' };
   if (requested.has(itemId) && record.failures < AUTO_ATTEMPTS) return { state: 'queued' };

@@ -25,7 +25,7 @@ import { ALL_STAGES } from '../classification/stages.js';
 import { categoryForItem, chapterOf, chooseStudentStage, editItemCategory, stageChoices, STAGE_REQUIRED_MESSAGE } from '../classification/itemCategories.js';
 import { ACCOUNT_ROLE_LABELS, isAccountRole, type AccountRole } from '../studentHost/accountRole.js';
 import { getLearningWeek } from '../learning/queries.js';
-import type { Figure } from '../ai/evidence.js';
+import type { Figure, PartFigure } from '../ai/evidence.js';
 import type { LearningCard } from '../learning/contracts.js';
 import { getLearningSource, learningCard, materialStoreForItem } from '../learning/sources.js';
 import { intakeDay } from '../learning/redoSchedule.js';
@@ -94,8 +94,8 @@ export function groupTraces(observations: Array<{ id: string; kind: string; text
   return { work: work.sort((a, b) => a.rank - b.rank).map(({ id, label, text }) => ({ id, label, text })), marking, sourceAnswers };
 }
 
-/** 服务里的解答状态 → 学生看到的文字；low：题目文字可能认错了；figureUrl：有交互图时它的地址。 */
-export function toItemInsight(state: InsightState, low: boolean, figureUrl: (figure: Figure) => string = () => '', trace?: DebugTraceBadge | null): ItemInsight {
+/** 服务里的解答状态 → 学生看到的文字；low：题目文字可能认错了；figureUrl：按小问和序号生成该图的地址（#331）。 */
+export function toItemInsight(state: InsightState, low: boolean, figureUrl: (figure: Figure, index: number) => string = () => '', trace?: DebugTraceBadge | null): ItemInsight {
   const withTrace = trace ? { trace } : {};
   switch (state.state) {
     case 'unavailable': return { state: 'unavailable', message: '题目文字还没识别完整，AI 暂时解不了这道题，先对照照片核对。', ...withTrace };
@@ -109,7 +109,14 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
         ...(state.requiresDiagram && state.images === 0 ? ['这题有图，但 AI 没看到照片，只看了文字。'] : []),
         ...(insight.uncertain ? [insight.uncertain] : []),
       ];
-      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figureUrl: insight.figure ? figureUrl(insight.figure) : null, ...withTrace };
+      // 按小问下发（#331）：kind none 的小问 url 为 null、caption 给理由；figureUrl 兼容小程序，取第一张可渲染的图。
+      const figures = insight.figures.map((figure, index) => ({
+        part: figure.part,
+        caption: figure.caption ?? null,
+        url: figure.kind === 'none' ? null : figureUrl(figure, index),
+      }));
+      const renderable = firstRenderableFigure(insight.figures);
+      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figures, figureUrl: renderable ? figureUrl(renderable, insight.figures.indexOf(renderable)) : null, ...withTrace };
     }
     default: return { ...state, ...withTrace };
   }
@@ -153,7 +160,13 @@ export function figureDocument(figure: Figure): string {
 const toAnswerPhoto = (itemId: string, photo: AnswerPhotoRecord): ItemAnswerPhoto => ({
   id: photo.id, status: photo.status, text: photo.text, imageUrl: `/s/api/items/${itemId}/answer-photos/${photo.id}/image`,
 });
-const figureUrlFor = (itemId: string) => (figure: Figure): string => `/s/api/items/${itemId}/figure?v=${crypto.createHash('sha256').update(JSON.stringify(figure)).digest('hex').slice(0, 12)}`;
+/** 图的地址带小问序号和内容哈希（#331）：序号定位第几张，哈希用于缓存失效。 */
+export const figureUrlFor = (itemId: string) => (figure: Figure, index: number): string => `/s/api/items/${itemId}/figure/${index}?v=${crypto.createHash('sha256').update(JSON.stringify(figure)).digest('hex').slice(0, 12)}`;
+
+/** 第一张可渲染的图（solid/html）：figure-data / figure-svg.png 给小程序用，保持旧单图行为。 */
+function firstRenderableFigure(figures: PartFigure[]): Extract<PartFigure, { kind: 'solid' }> | Extract<PartFigure, { kind: 'html' }> | null {
+  return figures.find((figure): figure is Extract<PartFigure, { kind: 'solid' }> | Extract<PartFigure, { kind: 'html' }> => figure.kind !== 'none') ?? null;
+}
 
 class ApiFailure extends Error { constructor(public status: number, public code: string, message: string) { super(message); } }
 const fail = (status: number, code: string, message: string): never => { throw new ApiFailure(status, code, message); };
@@ -329,21 +342,24 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const trace = latestTraceForEntity(traceDir(), 'item', card.id, ['insight']);
     return toItemInsight(nextState, card.badge === 'low', figureUrlFor(card.id), trace);
   }));
-  r.get('/items/:id/figure', (request, response, next) => {
+  // 按小问序号取图（#331）：地址由 toItemInsight 现生成，无持久化旧 URL；kind none 的小问没有图。
+  r.get('/items/:id/figure/:index', (request, response, next) => {
     try {
       const card = learningItem(String(request.params.id));
+      const index = Number(request.params.index);
       const state = insightState(card.id);
-      if (state.state !== 'ready' || !state.insight.figure) fail(404, 'not_found', '这道题没有交互图。');
+      const figure = state.state === 'ready' && Number.isInteger(index) && index >= 0 ? state.insight.figures[index] : undefined;
+      if (!figure || figure.kind === 'none') return fail(404, 'not_found', '这道题没有交互图。');
       response.setHeader('content-security-policy', FIGURE_CSP);
       response.setHeader('x-frame-options', 'SAMEORIGIN');
-      response.type('html').send(figureDocument((state as Extract<InsightState, { state: 'ready' }>).insight.figure!));
+      response.type('html').send(figureDocument(figure));
     } catch (error) { next(error); }
   });
   r.get('/items/:id/figure-data', handler((request) => {
     const card = learningItem(String(request.params.id));
     const state = insightState(card.id);
     if (state.state !== 'ready') return fail(404, 'not_found', '这道题没有交互图。');
-    const figure = state.insight.figure;
+    const figure = firstRenderableFigure(state.insight.figures);
     if (!figure) return fail(404, 'not_found', '这道题没有交互图。');
     if (figure.kind === 'solid') {
       return {
@@ -368,8 +384,8 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const card = learningItem(String(request.params.id));
       const state = insightState(card.id);
       if (state.state !== 'ready') return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
-      const figure = state.insight.figure;
-      if (!figure || figure.kind !== 'html') return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
+      const figure = state.insight.figures.find(entry => entry.kind === 'html');
+      if (!figure) return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
       const safeSvg = extractSafeInlineSvg(figure.html);
       if (!safeSvg) fail(404, 'not_found', '这道题的交互图需要在浏览器中查看。');
       let png: Buffer;
