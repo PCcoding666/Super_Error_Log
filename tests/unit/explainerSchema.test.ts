@@ -123,9 +123,9 @@ describe('EXPLAINER_JSON_SCHEMA 满足 strict 模式', () => {
     // #331：顶层必须声明 parts（小问划分 + 是否需要图示）。
     expect((EXPLAINER_JSON_SCHEMA.required as string[])).toContain('parts');
     expect(Object.keys(EXPLAINER_JSON_SCHEMA.properties.parts as object).sort()).toEqual(['items', 'maxItems', 'type']);
-    // #331 复核：数组上限与校验器一致——parts ≤10，scenes ≤11（10 小问全要图时 question+10 diagram 放得下）。
+    // #331 复核：数组上限与校验器一致——parts ≤10，scenes ≤12（10 小问全要图时 question+10 diagram+结尾 summary 放得下）。
     expect((EXPLAINER_JSON_SCHEMA.properties.parts as { maxItems: number }).maxItems).toBe(10);
-    expect((EXPLAINER_JSON_SCHEMA.properties.scenes as { maxItems: number }).maxItems).toBe(11);
+    expect((EXPLAINER_JSON_SCHEMA.properties.scenes as { maxItems: number }).maxItems).toBe(12);
   });
 });
 
@@ -192,9 +192,17 @@ describe('讲解稿请求带 json_schema', () => {
     await client.call('followup', [{ role: 'user', content: 'x' }]);
     expect(bodies[0]!.model).toBe('explainer-model');
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
+    // #331 Check the actual outbound instructions and budget, not only the local schema.
+    const messages = bodies[0]!.messages as Array<{ role: string; content: string }>;
+    const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    expect(system).toMatch(/scenes[^\n]*2\s*[–—~至到-]\s*12\s*个/);
+    expect(system).not.toMatch(/scenes[^\n]*2\s*[–—~至到-]\s*11\s*个/);
+    expect(system).toMatch(/所有题最后一个场景必须是\s*summary/);
+    const { parts, scenes } = (bodies[0]!.response_format as typeof EXPLAINER_RESPONSE_FORMAT).json_schema.schema.properties;
+    expect(scenes.maxItems).toBe(parts.maxItems + 2); // question + diagrams + summary
     expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
-    expect(result.run.promptVersion).toBe('explainer-v8');
+    expect(result.run.promptVersion).toBe('explainer-v9');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);
   });
 });

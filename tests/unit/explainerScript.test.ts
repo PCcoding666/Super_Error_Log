@@ -548,7 +548,9 @@ describe('按小问的 diagram 覆盖（#331）', () => {
     expect(validateExplainerScript(normalizeExplainerScript(withDiagram(''))).ok).toBe(false);
   });
 
-  it('10 个小问全要图仍可满足：question + 10 个 diagram = 11 个场景（#331 复核）', () => {
+  /** 10 个小问全要图：question + 10 个互不相同、各挂各 part 的 diagram + 结尾 summary（2 句口播），共 12 景。
+   * 每张图按小问取唯一值：直线 y = i·x + (11 − i)，关键点 P_i = (i, i² + 11 − i) 恰好在这条直线上。 */
+  function tenDiagramScript(): ExplainerScript {
     const lines: ExplainerScript['lines'] = [{ id: 'q1', say: '这道题一共十个小问，条件都写在题干里，先认真读题。', sub: '十个小问，条件在题干' }];
     const scenes: ExplainerScript['scenes'] = [{ type: 'question', from: 'q1', stem: '如图，回答下列十个小问。' }];
     const parts: Array<{ label: string; diagram: boolean }> = [];
@@ -557,16 +559,67 @@ describe('按小问的 diagram 覆盖（#331）', () => {
       parts.push({ label: `(${i})`, diagram: true });
       scenes.push({
         type: 'diagram', from: `s${i}`, part: `(${i})`, title: `第 ${i} 问示意图`,
-        diagram: { xRange: [-5, 5], yRange: [-5, 5], showAxes: true, curves: [{ kind: 'linear', a: 1, b: 0, at: { line: `s${i}` } }], segments: [], points: [], labels: [] },
+        diagram: {
+          xRange: [-5, 15], yRange: [-5, 110], showAxes: true,
+          curves: [{ kind: 'linear', a: i, b: 11 - i, color: 'blue', label: `第 ${i} 问直线`, at: { line: `s${i}` } }],
+          segments: [], points: [{ x: i, y: i * i + 11 - i, label: `P${i}`, color: 'red', at: { line: `s${i}` } }], labels: [],
+        },
       });
     }
-    const s: ExplainerScript = { version: 1, title: '十问逐题讲', answer: '见各小问', parts, lines, scenes };
+    lines.push(
+      { id: 't1', say: '这十问的套路都是先画图，再列式计算。', sub: '套路：先画图，再列式' },
+      { id: 't2', say: '对应知识点是一次函数的图象与性质。', sub: '知识点：一次函数图象' },
+    );
+    scenes.push({
+      type: 'summary', from: 't1', title: '套路与知识点总结',
+      patterns: [{ trigger: '多小问且每问要图', action: '逐问画图，再列式计算', at: { line: 't1', word: '画图' } }],
+      knowledge: [{ chapter: '第十九章 一次函数', point: '一次函数的图象', role: '用图象看清每问变化', at: { line: 't2', word: '一次函数' } }],
+    });
+    return { version: 1, title: '十问逐题讲', answer: '见各小问', parts, lines, scenes };
+  }
+
+  it('10 个小问全要图仍可满足：question + 10 个 diagram + summary = 12 个场景（#331 复核）', () => {
+    const s = tenDiagramScript();
     const result = validateExplainerScript(normalizeExplainerScript(s));
     expect(result.ok, JSON.stringify(result)).toBe(true);
-    if (result.ok) {
-      expect(result.script.scenes).toHaveLength(11);
-      expect(result.script.parts).toHaveLength(10);
-    }
+    if (!result.ok) return;
+    expect(result.script.scenes).toHaveLength(12);
+    expect(result.script.parts).toHaveLength(10);
+    // 10 张图互不相同、各挂各的小问：part、直线系数、关键点都按小问取唯一值，at 绑到本问的口播。
+    const diagrams = result.script.scenes.filter(scene => scene.type === 'diagram');
+    expect(diagrams).toHaveLength(10);
+    expect(new Set(diagrams.map(d => d.part)).size).toBe(10);
+    diagrams.forEach((d, idx) => {
+      const i = idx + 1;
+      expect(d.part).toBe(`(${i})`);
+      expect(d.from).toBe(`s${i}`);
+      expect(d.diagram.curves[0]).toMatchObject({ kind: 'linear', a: i, b: 11 - i, at: { line: `s${i}` } });
+      expect(d.diagram.points[0]).toMatchObject({ x: i, y: i * i + 11 - i, label: `P${i}`, at: { line: `s${i}` } });
+    });
+    // 结尾 summary 形状完整：patterns/knowledge 齐全，at 落在 summary 自己的 2 句口播里。
+    const last = result.script.scenes[11]!;
+    expect(last.type).toBe('summary');
+    if (last.type !== 'summary') return;
+    expect(last.from).toBe('t1');
+    expect(last.patterns).toEqual([{ trigger: '多小问且每问要图', action: '逐问画图，再列式计算', at: { line: 't1', word: '画图' } }]);
+    expect(last.knowledge).toEqual([{ chapter: '第十九章 一次函数', point: '一次函数的图象', role: '用图象看清每问变化', at: { line: 't2', word: '一次函数' } }]);
+  });
+
+  it('13 个场景超出预算：判失败并点名当前数量（上限 12）', () => {
+    const s = tenDiagramScript();
+    s.lines.splice(11, 0, { id: 's11', say: '再把十问的结果汇总核对一遍。', sub: '汇总核对十问结果' });
+    s.scenes.splice(11, 0, { type: 'steps', from: 's11', rows: [{ text: '汇总核对', at: { line: 's11' } }] });
+    const errors = expectInvalid(s, '2–12');
+    expect(errors.join(' | ')).toContain('当前 13');
+  });
+
+  it('旧形状 11 景（无 summary）仍通过：summary 不做全局必需，历史记录可缺（#331 兼容）', () => {
+    const s = tenDiagramScript();
+    s.scenes.pop();
+    s.lines = s.lines.filter(line => line.id !== 't1' && line.id !== 't2');
+    const result = validateExplainerScript(normalizeExplainerScript(s));
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    if (result.ok) expect(result.script.scenes).toHaveLength(11);
   });
 });
 

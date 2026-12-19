@@ -353,8 +353,8 @@ export function validateExplainerScript(raw: unknown): { ok: true; script: Expla
   if (totalSay < 100 || totalSay > 750) errors.push(`所有 say 合计字数必须为 100–750，当前 ${totalSay}`);
 
   // ---- scenes 结构 ----
-  // 上限 11（#331 复核）：10 个小问全要图时 question + 10 个 diagram 也要放得下。
-  if (scenesRaw.length < 2 || scenesRaw.length > 11) errors.push(`scenes 场景数必须为 2–11，当前 ${scenesRaw.length}`);
+  // 上限 12（#331 复核）：10 个小问全要图时 question + 10 个 diagram + 结尾 summary 也要放得下。
+  if (scenesRaw.length < 2 || scenesRaw.length > 12) errors.push(`scenes 场景数必须为 2–12，当前 ${scenesRaw.length}`);
   const scenes: ExplainerScene[] = [];
   const fromIdx: number[] = [];
   scenesRaw.forEach((rawScene, i) => {
