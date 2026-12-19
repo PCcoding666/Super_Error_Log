@@ -190,8 +190,18 @@ describe('#360 opt-in looseBlanks: blank cells in delimiter-less rows (candidate
     expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{ kind: 'table', rows: [['单价', '$5', '$8']] }]);
   });
 
+  it('still accepts text data columns and blanks without an outer frame', () => {
+    const text = '时段 | 周一 | 周二\n上午 | 语文 | 数学\n下午 | 英语 | 物理\n晚间 | | 自习';
+    expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{
+      kind: 'table', head: ['时段', '周一', '周二'],
+      rows: [['上午', '语文', '数学'], ['下午', '英语', '物理'], ['晚间', '', '自习']],
+    }]);
+  });
+
   it('never treats consecutive absolute values or divisibility expressions as student tables', () => {
     for (const text of [
+      '当 x ≥ 2 时 | x - 2 | = x - 2\n当 x < 2 时 | x - 2 | = 2 - x',
+      '求 | 2 | 的值\n求 | 3 | 的值',
       '求 |x| 的值\n求 |y| 的值',
       '当 x ≥ 0 时 |x| + 1 = x + 1\n当 x < 0 时 |x| + 1 = -x + 1',
       '由 |x| = 2\n得 |x| = -2',

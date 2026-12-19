@@ -82,11 +82,11 @@ function candidateCells(line: string, header = true): string[] | null {
   if (!plain.includes('|') || /[^\s|]\||\|[^\s|]/.test(plain) || SUBQUESTION_START.test(body) || SENTENCE_END.test(body)) return null;
   const cells = splitRow(row);
   if (cells.length < 3 || cells.some(cell => OPERATOR_CELL.test(cell))) return null;
-  // 缺少外框和分隔行时，需要明确的数据列。整除链和带空白的绝对值仍作原文显示。
+  // 无外框时保留普通文字列，但不把整除链、绝对值的上下文或半截算式当作数据。
   if (!bounded) {
-    if (/[=<>≤≥+\-−]$/.test(cells[0]!)) return null;
+    if (/[=<>≤≥+\-−]$/.test(cells[0]!) || cells.some(cell => /^(?:的|[=<>≤≥])/.test(cell))) return null;
     if (header && cells.every(cell => /^\d+$/.test(cell))) return null;
-    if (!header && cells.slice(1).some(cell => cell && !/\d/.test(cell))) return null;
+    if (!header && cells.slice(1).some(cell => /^[a-z]$|[=<>≤≥×÷*]|\S\s*[+\-−]/i.test(cell))) return null;
   }
   return cells;
 }
