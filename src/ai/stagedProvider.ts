@@ -45,7 +45,7 @@ const EXPLAIN_TIMEOUT_MS = 240_000;
  * （外包数组或回显输入材料）导致 invalid_json。用 strict json_schema 从接口层强制顶层为对象；
  * 两种交互图合并为一个可空闭合对象（用不到的字段写 null），solid.points 用 [{name,x,y,z}] 避开动态键，
  * 语义与取值上限仍由 validateInsight / validateFigure 校验。
- * nextSteps 条数上限不进 strict schema（仓库约定：schema 只约束形状）；validateInsight 与提示词共用 INSIGHT_NEXT_STEPS_MAX（#359）：讲解脚本最多 40 句且末句不能带 hint，引导超过上限永远排不下。
+ * 逐问引导条数由提示词和 validateInsight 共用 INSIGHT_NEXT_STEPS_MAX 约束，为讲解脚本中的提问和理由留出空间（#359）。
  */
 export const EXPLAIN_JSON_SCHEMA = {
   type: 'object',
