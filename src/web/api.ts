@@ -30,7 +30,7 @@ import type { LearningCard } from '../learning/contracts.js';
 import { getLearningSource, learningCard, materialStoreForItem } from '../learning/sources.js';
 import { intakeDay } from '../learning/redoSchedule.js';
 import {
-addAnswerPhoto,ANSWER_TEXT_MAX_CHARS,answerPhotoImage,deleteAnswerPhoto,editAnswerPhoto,getItemRemarkView,insightState,listAnswerPhotos,NOTE_MAX_CHARS,
+addAnswerPhoto,ANSWER_TEXT_MAX_CHARS,answerPhotoImage,deleteAnswerPhoto,editAnswerPhoto,getItemNoteSearchText,getItemRemarkView,insightState,listAnswerPhotos,NOTE_MAX_CHARS,
 prioritizeInsight,requestInsight,retryAnswerPhoto,saveItemNote,type AnswerPhotoRecord,type InsightState,
 } from '../v2/insightService.js';
 import { directCorrection, getEvidenceView } from '../v2/correctionService.js';
@@ -260,7 +260,13 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     if (tag && !tags.includes(tag)) tags.push(tag);
     const q = str(request.query.q).trim().slice(0, 200);
     const filters = { grade: resolved.grade, subject, chapter, q };
-    const shown = scope.filter(item => matchesNotebook(item, filters, q ? getEvidenceView(item.id)?.questionText : '') && (!tag || item.knowledgeTags.includes(tag)));
+    // #346：先用标签/章节这些便宜条件排除，再为剩下的题取搜索文本；source 直接用卡片自带的，
+    // 笔记只做一次索引查询（getItemNoteSearchText），不重复查来源、不整本加载批改历史。
+    const shown = scope.filter(item => {
+      if (tag && !item.knowledgeTags.includes(tag)) return false;
+      if (chapter && (item.chapter || '未分类') !== chapter) return false;
+      return matchesNotebook(item, filters, q ? getEvidenceView(item.id)?.questionText : '', q ? getItemNoteSearchText(item.id, item.source) : '');
+    });
     const today = todayText(), todayOrdinal = dayOrdinal(today) ?? 0;
     const groups: Record<NotebookGroup['key'], NotebookItem[]> = { today: [], week: [], earlier: [] };
     for (const item of shown.map(toNotebookItem)) {

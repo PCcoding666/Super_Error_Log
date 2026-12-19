@@ -458,6 +458,14 @@ export function getItemRemarkView(itemId: string, source: ReturnType<typeof getL
   return readItemNotes(itemId, getItemNote(itemId), noteOrigin(itemId), source);
 }
 
+/** #346 错题本搜索用的笔记文本：一次索引查询。只有旧「AI 判断：」开头的行可能藏机器判断，
+ * 才走 readItemNotes 拆分；结果与 getItemRemarkView(...).remark.text 完全一致，不加载判断历史给调用方。 */
+export function getItemNoteSearchText(itemId: string, source: ReturnType<typeof getLearningSource>): string {
+  const raw = getItemNote(itemId);
+  if (!raw.text.startsWith(INTAKE_NOTE_PREFIX)) return raw.text;
+  return readItemNotes(itemId, raw, noteOrigin(itemId), source).remark.text;
+}
+
 /** Explicit saves keep all student text verbatim. Persist only an entity ID when an old machine block was confirmed. */
 export function saveItemNote(itemId: string, text: unknown): ItemNoteRecord | null {
   if (typeof text !== 'string' || text.length > NOTE_MAX_CHARS) return null;

@@ -172,7 +172,7 @@ test('错题本首页：Inset 分组列表对齐、激活筛选胶囊清除与 3
   expect(listMetrics).toEqual({
     left: 16,
     rightMargin: 16,
-    borderRadius: '16px',
+    borderRadius: '24px',
     overflow: 'hidden',
     labelDeltaPx: 0,
     rowBg: 'rgb(255, 255, 255)',
@@ -301,6 +301,9 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   await page.getByTestId('item-card').first().click();
   await expect.poll(() => url(page)).toMatch(/^\/s\/q\/itm_/);
   // 改题干：改完页面上换成新文字，解答按新内容重新排队、很快又好了。
+  // #251：详情页 stem-edit 为圆角 Tinted 胶囊且触控高度 >= 44px。
+  const stemEditBox = await page.getByTestId('stem-edit').boundingBox();
+  expect(stemEditBox?.height ?? 0).toBeGreaterThanOrEqual(44);
   await page.getByTestId('stem-edit').click();
   const input = page.locator('ion-modal[data-testid="text-edit"] textarea');
   await expect(input).not.toHaveValue('');
@@ -316,10 +319,17 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   await input.fill('完全换成另一个正确答案 x = 100');
   await page.getByTestId('text-edit-save').click();
   await expect(page.getByTestId('text-edit-error')).toContainText('超过允许幅度');
-  const work = await page.locator('ion-modal[data-testid="trace-sheet"] pre').first().textContent();
+  // 审查 #333：排版后原文只在「查看原文」disclosure 的 pre 里；纯文本则没有 pre。
+  // 读原文优先 disclosure，回退到排版内容；断言 likewise，不再依赖隐藏节点或列表顺序。
+  const traceSheet = page.locator('ion-modal[data-testid="trace-sheet"]');
+  const rawPre = traceSheet.locator('.answer-original pre');
+  const work = (await rawPre.count()) > 0
+    ? await rawPre.first().textContent()
+    : await traceSheet.locator('.answer-content').first().textContent();
   await input.fill(`${work!.slice(0, -1)}9`);
   await page.getByTestId('text-edit-save').click();
-  await expect(page.locator('ion-modal[data-testid="trace-sheet"] pre').first()).toHaveText(`${work!.slice(0, -1)}9`);
+  if ((await rawPre.count()) > 0) await expect(rawPre.first()).toHaveText(`${work!.slice(0, -1)}9`);
+  else await expect(traceSheet.locator('.answer-content').first()).toHaveText(`${work!.slice(0, -1)}9`);
   await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
   await expect(page.getByTestId('trace-sheet')).toHaveClass(/overlay-hidden/);
   // 拍照录入答案：后台转写这道题的答案，放进「正确答案」里。
@@ -342,11 +352,17 @@ test('详情页：识别错了能改、拍照录入答案、旧备注可继续�
   const typed = `${existingNote}\n明天试另一种解法。`;
   await note.fill(typed);
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
-  // 模拟麦克风录音经合成服务转写，追加到已有文字末尾。
-  await page.getByTestId('voice-button').click();
-  await expect(page.getByTestId('voice-button')).toContainText('说完了');
+  // 模拟麦克风录音经合成服务转写，追加到已有文字末尾。#251：Tinted Pill 胶囊 + 录音态变红 + >= 44px 热区。
+  const voiceBtn = page.getByTestId('voice-button');
+  const voiceBox = await voiceBtn.boundingBox();
+  expect(voiceBox?.height ?? 0).toBeGreaterThanOrEqual(44);
+  await expect.poll(() => voiceBtn.evaluate(el => getComputedStyle(el.shadowRoot!.querySelector('.button-native')!).borderRadius)).toBe('999px');
+  await voiceBtn.click();
+  await expect(voiceBtn).toContainText('说完了');
+  await expect(voiceBtn).toHaveClass(/is-recording/);
+  await expect.poll(() => voiceBtn.evaluate(el => getComputedStyle(el.shadowRoot!.querySelector('.button-native')!).backgroundColor)).toBe('rgb(255, 59, 48)');
   await page.waitForTimeout(1200);
-  await page.getByTestId('voice-button').click();
+  await voiceBtn.click();
   const combined = `${typed}\n${MOCK_TRANSCRIPT}`;
   await expect(note).toHaveValue(combined, { timeout: 20_000 });
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
@@ -400,7 +416,7 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
       answerSize: ans ? getComputedStyle(ans).fontSize : '',
     };
   });
-  expect(await readSheet()).toEqual({ contentBg: 'rgb(242, 242, 247)', cardBg: 'rgb(255, 255, 255)', cardRadius: '16px', answerSize: '19px' });
+  expect(await readSheet()).toEqual({ contentBg: 'rgb(242, 242, 247)', cardBg: 'rgb(255, 255, 255)', cardRadius: '24px', answerSize: '19px' });
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect.poll(() => readSheet()).toMatchObject({ contentBg: 'rgb(28, 28, 30)', cardBg: 'rgb(44, 44, 46)' });
   await page.emulateMedia({ colorScheme: 'light' });
@@ -418,8 +434,8 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
 test('设置齿轮：点图标本身、筛选菜单还开着、以及菜单收起之后，都会进入设置', async ({ page }) => {
   await pair(page);
   const gear = page.getByTestId('settings-link');
-  // routerLink 会渲染成 <a>。iOS 上点按可以只剩按下态、click 不到这个锚点。必须是 button。
-  await expect.poll(() => gear.evaluate(element => element.shadowRoot?.querySelector('.button-native')?.tagName)).toBe('BUTTON');
+  // routerLink 会渲染成 <a>。iOS 上点按可以只剩按下态、click 不到这个锚点。必须是 button（Liquid Glass 为原生 <button>，降级时为 Ionic .button-native）。
+  await expect.poll(() => gear.evaluate(element => (element.tagName === 'BUTTON' ? 'BUTTON' : element.shadowRoot?.querySelector('.button-native')?.tagName))).toBe('BUTTON');
   const icon = gear.locator('ion-icon');
   const box = await icon.boundingBox();
   expect(box).toBeTruthy();
@@ -453,7 +469,17 @@ test('设置页显示学段和添加到主屏幕，刷新后仍是单页应用',
   await expect(page.getByTestId('student-grade')).toBeVisible();
   await expect(page.getByText('练习', { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('settings-install')).toHaveAttribute('href', '/s/install');
-  await expect(page.getByTestId('student-grade')).toBeVisible();
+  // #251：设置页分组标题与下方 Inset 卡片内部文字严格左对齐（<= 2px）。
+  const settingsAlignDelta = await page.evaluate(() => {
+    const active = [...document.querySelectorAll('.ion-page:not(.ion-page-hidden)')].pop()!;
+    const headers = [...active.querySelectorAll('ion-list-header.group-label')] as HTMLElement[];
+    const appHeader = headers.find(h => h.textContent?.trim() === '应用') ?? headers[0];
+    const installLabel = active.querySelector('[data-testid="settings-install"] ion-label') as HTMLElement | null;
+    if (!appHeader || !installLabel) return -1;
+    return Math.abs(Math.round(appHeader.getBoundingClientRect().left - installLabel.getBoundingClientRect().left));
+  });
+  expect(settingsAlignDelta).toBeGreaterThanOrEqual(0);
+  expect(settingsAlignDelta).toBeLessThanOrEqual(2);
   await page.reload();
   await expect(page.getByTestId('student-grade')).toBeVisible();
   await page.goto(`${WEB}/s/new`);
@@ -517,26 +543,41 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   await page.locator('ion-popover.filter-popover').getByText('网格', { exact: true }).click();
   await expect(page.locator('.notebook-grid [data-testid="item-card"]').first()).toBeVisible();
   expect(await colors({ card: '.notebook-card' })).toEqual({ card: 'rgb(28, 28, 30)' });
-  expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
-    capsule: 'rgba(44, 44, 46, 0.78)',
-    search: 'rgba(44, 44, 46, 0.78)',
-  });
-  const glassCheck = await page.evaluate(() => {
-    const cap = document.querySelector('.capsule');
-    const search = document.querySelector('ion-fab-button.corner-search')?.shadowRoot?.querySelector('.button-native');
-    const add = document.querySelector('.capture-add-fab');
-    return {
-      capBlur: cap ? (getComputedStyle(cap).backdropFilter || getComputedStyle(cap).getPropertyValue('-webkit-backdrop-filter')) : '',
-      searchBlur: search ? (getComputedStyle(search).backdropFilter || getComputedStyle(search).getPropertyValue('-webkit-backdrop-filter')) : '',
-      addShadow: add ? getComputedStyle(add).boxShadow : 'none',
-    };
-  });
-  expect(glassCheck.capBlur).toContain('blur(20px)');
-  expect(glassCheck.searchBlur).toContain('blur(20px)');
-  expect(glassCheck.addShadow).not.toBe('none');
-  // 增强对比度时回退为实心表面、关闭毛玻璃，同时保持卡片与菜单层级不退化。
+  const cardRadius = await page.locator('.notebook-card').first().evaluate(el => getComputedStyle(el).borderRadius);
+  expect(cardRadius).toBe('24px');
+  const glassActive = await page.evaluate(() => Boolean(document.querySelector('.capsule.is-glass [data-glass-host]')));
+  if (glassActive) {
+    const hostCheck = await page.evaluate(() => ({
+      capsuleHost: Boolean(document.querySelector('.capsule.is-glass [data-glass-host]')),
+      searchHost: Boolean(document.querySelector('[data-testid="corner-search"][data-glass-host]')),
+      canvasCount: document.querySelectorAll('[data-glass-host] canvas').length,
+      addShadow: getComputedStyle(document.querySelector('.capture-add-fab')!).boxShadow,
+    }));
+    expect(hostCheck.capsuleHost).toBe(true);
+    expect(hostCheck.searchHost).toBe(true);
+    expect(hostCheck.addShadow).not.toBe('none');
+  } else {
+    expect(await colors({ capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+      capsule: 'rgba(44, 44, 46, 0.78)',
+      search: 'rgba(44, 44, 46, 0.78)',
+    });
+    const glassCheck = await page.evaluate(() => {
+      const cap = document.querySelector('.capsule');
+      const search = document.querySelector('ion-fab-button.corner-search')?.shadowRoot?.querySelector('.button-native');
+      const add = document.querySelector('.capture-add-fab');
+      return {
+        capBlur: cap ? (getComputedStyle(cap).backdropFilter || getComputedStyle(cap).getPropertyValue('-webkit-backdrop-filter')) : '',
+        searchBlur: search ? (getComputedStyle(search).backdropFilter || getComputedStyle(search).getPropertyValue('-webkit-backdrop-filter')) : '',
+        addShadow: add ? getComputedStyle(add).boxShadow : 'none',
+      };
+    });
+    expect(glassCheck.capBlur).toContain('blur(20px)');
+    expect(glassCheck.searchBlur).toContain('blur(20px)');
+    expect(glassCheck.addShadow).not.toBe('none');
+  }
+  // 增强对比度时回退为实心表面、关闭 Liquid Glass/毛玻璃，同时保持卡片与菜单层级不退化。
   await page.emulateMedia({ contrast: 'more' });
-  expect(await colors({ card: '.notebook-card', capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
+  await expect.poll(() => colors({ card: '.notebook-card', capsule: '.capsule', search: 'ion-fab-button.corner-search >> .button-native' })).toEqual({
     card: 'rgb(28, 28, 30)',
     capsule: 'rgb(44, 44, 46)',
     search: 'rgb(44, 44, 46)',
@@ -581,6 +622,44 @@ test('深色模式：卡片、分组列表、菜单和弹层里的列表都比�
   await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toContain('0.16s');
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect.poll(() => card.evaluate(el => getComputedStyle(el).transitionDuration)).toBe('0s');
+});
+
+test('参考答案与你写的：公式排版、原文逐字保留（#329）', async ({ page }) => {
+  await pair(page);
+  // 单跑（-g）时错题本是空的：自传一张偏红合成照片造题；整串跑时已有题，不额外加题（后面 spec 的数量断言不受影响）。
+  await expect(page.getByTestId('item-card').first().or(page.getByText('拍下试卷，选出想收进错题本的题。'))).toBeVisible();
+  let card = page.getByTestId('item-card').filter({ hasText: '对称轴' });
+  if (await card.count() === 0) {
+    const camera = page.locator('#home-capture-input:visible, #camera-input:visible').last();
+    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), camera.click()]);
+    await chooser.setFiles([await synthetic('#efb7b2')]);
+    await expect.poll(() => url(page)).toBe('/s/new');
+    await expect(page.locator('section.intake-photo[data-state="done"]').getByTestId('intake-question')).toHaveCount(3, { timeout: 40_000 });
+    await page.getByTestId('intake-done').click();
+    await expect.poll(() => url(page)).toMatch(/^\/s\/?$/);
+    card = page.getByTestId('item-card').filter({ hasText: '对称轴' });
+  }
+  await card.first().click();
+  await expect(page.getByTestId('item-answer')).toContainText('AI 解答，仅供参考', { timeout: 20_000 });
+  // 你写的（Unicode 公式）在记录弹层走排版路径，不再 <pre> 直显；原文可查看。
+  await page.getByTestId('item-work').click();
+  const trace = page.getByTestId('trace-sheet');
+  await expect(trace.locator('.answer-content math')).not.toHaveCount(0);
+  await trace.locator('.answer-original summary').click();
+  // 串跑时首道二次函数题的 n 不固定，断言与 n 无关的原文特征。
+  await expect(trace.locator('.answer-original pre')).toContainText('x = √');
+  await page.locator('ion-modal[data-testid="trace-sheet"] ion-backdrop').click({ position: { x: 20, y: 20 } });
+  await expect(trace).toHaveClass(/overlay-hidden/);
+  // 解答弹层的参考答案：$…$ / $$…$$ 排成 MathML，排版内容里不得出现 $。
+  await page.getByTestId('item-answer').click();
+  const sheet = page.getByTestId('solution-sheet').filter({ visible: true });
+  const ref = sheet.locator('section.sheet-card').filter({ hasText: '照片里的参考答案' });
+  await expect(ref.locator('.answer-content math')).not.toHaveCount(0);
+  await expect(ref.locator('.answer-content')).not.toContainText('$');
+  await ref.locator('.answer-original summary').click();
+  await expect(ref.locator('.answer-original pre')).toContainText('$x = ');
+  await expect(ref.locator('.answer-original pre')).toContainText('$$x = \\frac{');
+  await page.getByTestId('solution-close').click();
 });
 
 // ---------- 安卓：「添加到桌面」的壳没有文件选择器 ----------

@@ -95,10 +95,11 @@ export function safeNotebookReturn(value: unknown, fallback: string): string {
   }
   return notebookUrl(filters, url.hash ? url.hash.slice('#item-'.length) : undefined, selecting ? selectedIds : undefined);
 }
-export function matchesNotebook(item: Omit<V2WeekItem, 'jobId'>, filters: NotebookFilters, questionText = ''): boolean {
+export function matchesNotebook(item: Omit<V2WeekItem, 'jobId'>, filters: NotebookFilters, questionText = '', noteText = ''): boolean {
   return (filters.grade === ALL_STAGES || item.grade === filters.grade) && (item.subject || '未分类') === filters.subject
     && (!filters.chapter || (item.chapter || '未分类') === filters.chapter)
     && (!filters.status || notebookStatusGroup(item.status) === filters.status)
-    && (!filters.q || [questionText, item.questionExcerpt, item.shortId, item.chapter, ...item.knowledgeTags]
+    // #346：q 也匹配学生本人笔记。noteText 只由学生本人错题本作用域传入；家长端聚合统计不走这里，不会返回笔记内容。
+    && (!filters.q || [questionText, noteText, item.questionExcerpt, item.shortId, item.chapter, ...item.knowledgeTags]
       .filter(Boolean).join(' ').toLocaleLowerCase().includes(filters.q.toLocaleLowerCase()));
 }

@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +44,12 @@ const CLIENT_BUILD = `${(env.GITHUB_SHA ?? env.SEL_BUILD_SHA ?? 'local').slice(0
 export default defineConfig({
   root: fileURLToPath(new URL('.', import.meta.url)),
   base: '/s/app/',
-  plugins: [react(), precompress()],
+  plugins: [react(), tailwindcss(), precompress()],
+  resolve: {
+    alias: {
+      '@': fileURLToPath(new URL('./src', import.meta.url)),
+    },
+  },
   define: { __SEL_CLIENT_BUILD__: JSON.stringify(CLIENT_BUILD) },
   build: {
     outDir: fileURLToPath(new URL('../dist/client', import.meta.url)),

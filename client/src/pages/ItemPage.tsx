@@ -2,7 +2,7 @@ import {
   IonActionSheet, IonBackButton, IonButton, IonButtons, IonContent, IonHeader, IonIcon, IonInput, IonItem, IonLabel, IonList, IonModal, IonPage, IonPopover, IonSelect, IonSelectOption,
   IonSkeletonText, IonSpinner, IonTextarea, IonTitle, IonToast, IonToolbar,
 } from '@ionic/react';
-import { cameraOutline, chevronBack, ellipsisHorizontal } from 'ionicons/icons';
+import { alertCircleOutline, cameraOutline, chevronBack, createOutline, ellipsisHorizontal } from 'ionicons/icons';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { ItemPhotoPreview, ItemPhotoThumb, PhotoViewerBody } from '../components/ItemImages';
@@ -10,7 +10,7 @@ import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { TraceBadge } from '../components/TraceBadge';
 import type { ItemAnswerPhoto, ItemExplainer, ItemImage, ItemInsight, ItemTrace } from '../../../src/web/apiTypes';
-import { SolutionModal } from '../components/SolutionModal';
+import { preloadAnswerText, SolutionModal, TraceAnswer } from '../components/SolutionModal';
 import { StemText } from '../components/StemText';
 import { TextEditModal, type TextEdit } from '../components/TextEditModal';
 import { VoiceButton } from '../components/VoiceButton';
@@ -19,6 +19,7 @@ import { detailOrigin, stageRemoval } from '../lib/detailRemoval';
 import { useLoad } from '../lib/hooks';
 import { RemarkSaver, type RemarkStatus } from '../lib/remarkSave';
 import { useImageLoads } from '../lib/imageRetry';
+import { compareSources } from '../lib/questionCompare';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { prepare } from '../lib/uploader';
 
@@ -70,6 +71,16 @@ export function ItemPage(): ReactNode {
   const view = (image: ItemImage): void => { setViewing(image); setViewerOpen(true); };
   // #303 每张原图/答案照片按题目×预览/全屏×原始地址独立记录加载失败与重试，后台轮询不清除、不主动重发。
   const imageLoads = useImageLoads(id);
+  // 同组件切 /s/q/:id 时 useLoad 还留着上一题的数据：编辑会话和大图都属于上一题，换题立即收起，
+  // 旧 save 闭包不会拿着新题的图片出现；同题轮询刷新不触发（编辑对象保持稳定）。取消/保存成功仍走 onClose。
+  useEffect(() => {
+    setTextEdit(null);
+    setViewerOpen(false);
+  }, [id]);
+  // Ionic 会把离开的详情页继续挂在 outlet 里：旧实例的 useParams/ref 仍停在旧题，靠它们拦不住旧 save。
+  // 只有浏览器当前地址能说明这页是不是学生正在看的详情（尾斜杠可有可无，query/hash 无关）。
+  // useLoad 只有一个共享代数计数，旧闭包的 stale reload 会把旧题数据顶到新路由上，换题后必须拦住。
+  const isActiveDetail = (): boolean => window.location.pathname.replace(/\/$/, '') === `/s/q/${encodeURIComponent(id)}`;
 
   // AI 解答：服务器在后台排队做。打开时还没轮到就请它排到最前（不会马上调用模型）；还没好就隔一会儿看一眼，离开页面就停。
   const [insight, setInsight] = useState<ItemInsight | null>(null);
@@ -77,6 +88,7 @@ export function ItemPage(): ReactNode {
   const requestedFor = useRef('');
   const polls = useRef(0);
   useEffect(() => { if (data) setInsight(data.insight); }, [data]);
+  useEffect(() => { preloadAnswerText(); }, []);
   useEffect(() => {
     // 没轮到或排着（含失败后等自动再试）都告诉服务器一声：服务器重启过也能接着排。
     if ((insight?.state !== 'none' && insight?.state !== 'queued') || requestedFor.current === id) return;
@@ -150,10 +162,22 @@ export function ItemPage(): ReactNode {
 
   // 改识别出的文字：题干或某一段笔迹。改完整页刷新，解答会按新内容重新排队。
   const editRecognized = (title: string, target: string, value: string, hint: string): void => setTextEdit({
-    title, value, hint, maxLength: 4000,
+    // 绑定开弹层这份数据的题目：短暂旧数据窗口里开的编辑也不会在新的路由下呈现。
+    itemId: data?.item.id ?? id,
+    title, value, hint, maxLength: 4000, target,
     save: async text => {
       if (!data?.revision) return '这道题现在不能改。';
-      try { await api.editText(id, data.revision, target, text); polls.current = 0; await reload(); setToast('改好了，AI 会按新的内容重新解'); return null; }
+      try {
+        await api.editText(id, data.revision, target, text);
+        // 修改已被接受：同题即使弹层已取消也要刷新让学生看到；真换题后旧闭包不再 reload/提示。
+        if (isActiveDetail()) {
+          polls.current = 0;
+          await reload();
+          // reload 期间学生也可能已经离开：成功提示前再看一眼当前地址。
+          if (isActiveDetail()) setToast('改好了，AI 会按新的内容重新解');
+        }
+        return null;
+      }
       catch (caught) { return caught instanceof Error ? caught.message : '没改成功，再试一次。'; }
     },
   });
@@ -177,9 +201,15 @@ export function ItemPage(): ReactNode {
     catch (caught) { setToast(caught instanceof Error ? caught.message : '没成功，再试一次。'); }
   };
   const editPhoto = (photo: ItemAnswerPhoto): void => setTextEdit({
+    itemId: data?.item.id ?? id,
     title: '你拍的答案', value: photo.text ?? '', maxLength: 8000, hint: '对照照片改；照片里没认出来的话自己填上这道题的答案。',
     save: async text => {
-      try { await api.editAnswerPhoto(id, photo.id, text); polls.current = 0; await reload(); return null; }
+      try {
+        await api.editAnswerPhoto(id, photo.id, text);
+        // 同 editRecognized：同题（含已取消的会话）刷新，换题后旧闭包不 reload。
+        if (isActiveDetail()) { polls.current = 0; await reload(); }
+        return null;
+      }
       catch (caught) { return caught instanceof Error ? caught.message : '没保存成功，再试一次。'; }
     },
   });
@@ -221,13 +251,22 @@ export function ItemPage(): ReactNode {
     setEditing(true);
   };
   const item = data?.item;
+  // 对照来源只认当前路由的这份数据：换题后 useLoad 短暂留着旧题，旧题图片不能进新题的对照。
+  const compareData = data && data.item.id === id ? data : null;
   // 旧响应没有 textOnly。即使收到展示提示，也不能收起存疑或空白题的原图。
   const stemFirst = data?.textOnly === true && data.badge === 'ok' && !!data.questionText.trim();
   const photos = data?.images ?? [];
   const missingText = photos.length ? '还没有可读的识别文字，请打开原图查看。' : '还没有可读的识别文字。';
   const stemBlock = data ? <div className="item-stem" data-testid="question-text">
     <StemText text={data.questionText.trim() ? data.questionText : missingText} />
-    {data.editable ? <div className="item-stem-actions"><IonButton size="small" fill="clear" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">识别错了？改</IonButton></div> : null}
+    {data.editable ? (
+      <div className="item-stem-actions">
+        <IonButton size="small" fill="clear" className="stem-edit-pill" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">
+          <IonIcon slot="start" icon={createOutline} aria-hidden="true" />
+          识别错了？改
+        </IonButton>
+      </div>
+    ) : null}
   </div> : null;
   const photoButtons = photos.map((image, index) => {
     const number = photos.length > 1 ? `第 ${index + 1} 张` : '';
@@ -281,7 +320,12 @@ export function ItemPage(): ReactNode {
       {data && item ? <>
         <h1 className="item-title" ref={setTitleEl}>{item.chapter}</h1>
         <p className="item-subtitle" data-testid="item-category">{[item.shortId, item.grade, item.subject].filter(Boolean).join(' · ')}</p>
-        {data.badge === 'low' ? <p className="item-hint item-photo-warning tone-orange">{photos.length ? '字可能认错了，以照片为准。' : '识别结果可能不准确。'}</p> : null}
+        {data.badge === 'low' ? (
+          <div className="item-warning-banner item-photo-warning" role="note" data-testid="item-low-confidence-banner">
+            <IonIcon icon={alertCircleOutline} aria-hidden="true" />
+            <span>{photos.length ? '字可能认错了，以照片为准。' : '识别结果可能不准确。'}</span>
+          </div>
+        ) : null}
         {stemFirst && photos.length ? <div className="item-source" data-testid="item-source">
           {stemBlock}
           {photoButtons}
@@ -399,7 +443,7 @@ export function ItemPage(): ReactNode {
           {traceEntries.map(entry => <section key={entry.id}>
             {entry.label ? <h3>{entry.label}</h3> : null}
             <div className="trace-entry">
-              <pre>{entry.text}</pre>
+              <TraceAnswer text={entry.text} />
               {data?.editable ? <IonButton size="small" fill="clear" onClick={() => editTrace(entry, entry.label ?? traceTitle)} data-testid="trace-edit">改</IonButton> : null}
             </div>
           </section>)}
@@ -414,14 +458,16 @@ export function ItemPage(): ReactNode {
         onDeletePhoto={setDeleting}
         onRetryInsight={retryInsight} />
       {playerOpen && explainer?.state === 'ready' ? <Suspense fallback={null}><ExplainerPlayer state={explainer} onClose={() => setPlayerOpen(false)} /></Suspense> : null}
-      <TextEditModal edit={textEdit} onClose={() => setTextEdit(null)} />
+      {/* onClose 带上这份渲染的会话：保存成功回调若迟到，只关自己那份编辑，不会把后来重开的会话收掉。 */}
+      <TextEditModal edit={textEdit && textEdit.itemId === id ? textEdit : null} onClose={() => setTextEdit(current => (current === textEdit ? null : current))} itemId={id}
+        compare={{ sources: compareSources(compareData?.item.thumb, compareData?.images ?? []), loads: imageLoads, onView: view }} />
       <IonModal isOpen={viewerOpen} onDidDismiss={() => setViewerOpen(false)} className="photo-viewer" data-testid="photo-viewer">
         <IonHeader className="ion-no-border"><IonToolbar>
           <IonButtons slot="start"><IonButton aria-label="返回" data-testid="photo-back" onClick={() => setViewerOpen(false)}><IonIcon icon={chevronBack} slot="icon-only" /></IonButton></IonButtons>
           <IonTitle>{viewing?.title}</IonTitle>
         </IonToolbar></IonHeader>
         <IonContent>
-          <PhotoViewerBody viewing={viewing} loads={imageLoads} />
+          <PhotoViewerBody viewing={viewing} loads={imageLoads} open={viewerOpen} />
         </IonContent>
       </IonModal>
       <IonModal isOpen={editing} onDidDismiss={() => setEditing(false)}>

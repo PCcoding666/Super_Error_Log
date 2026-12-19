@@ -25,7 +25,7 @@ import { acquireUploadAdmission, releaseUploadAdmission, trackUploadAdmission } 
 import { getTranscriber, type SpeechTranscriber } from '../ai/asr.js';
 import type { CorrectionProvider } from '../ai/provider.js';
 import { isAccountRole, type AccountRole } from '../studentHost/accountRole.js';
-import { isInAppBrowserAgent } from './inAppBrowser.js';
+import { installPlatformOf, isInAppBrowserAgent } from './inAppBrowser.js';
 import { discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { getLearningSource, learningCard, materialStoreForItem } from '../learning/sources.js';
 import { runWithRequestRid } from '../observability/aiTrace.js';
@@ -345,7 +345,7 @@ export function createWebClientRouter(options: WebClientOptions): Router {
   for (const route of CLIENT_SHELL_ROUTES) r.get(route, (_request, response) => sendClientShell(response));
   r.use('/api', createStudentApi(ctx, { studentHostWorker: options.studentHostWorker === true, service: options.service, materialsJobs: options.materials?.jobs, accountRoleOf: response => accountRoleOf(response), inviteExpiresOf: response => inviteExpiresOf(response) }));
   r.post('/install/seen', page((request, response) => { markInstallHint(request, response); response.redirect(303, '/s/'); }));
-  r.get('/install', page((_request, response) => render(response, InstallPage({ invitation: options.studentHostWorker === true }))));
+  r.get('/install', page((request, response) => render(response, InstallPage({ invitation: options.studentHostWorker === true, platform: installPlatformOf(request.headers['user-agent']) }))));
 
   // ---------- 拍这周的卷子 ----------
   r.get('/capture', page(async (request, response) => {

@@ -123,7 +123,7 @@ test('students can select one source page and review an unsaved candidate withou
     const card = sheet.locator('.sheet-card').first();
     await expect(content).toHaveCSS('--background', '#f2f2f7');
     await expect(card).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-    await expect(card).toHaveCSS('border-radius', '16px');
+    await expect(card).toHaveCSS('border-radius', '24px');
     await expect(sheet).toContainText('PAGE-A-WORK');
     await expect(sheet).toContainText('已阅 PAGE-A-MARK');
     await expect(sheet).toContainText('PAGE-A-ANSWER');

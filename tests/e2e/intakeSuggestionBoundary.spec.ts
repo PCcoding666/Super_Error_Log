@@ -70,6 +70,15 @@ for (const recoverHistory of [false, true]) {
       await expect(checkbox(page, 'SECOND')).toBeChecked({ timeout: 30_000 });
       const history = page.locator('details.intake-earlier');
       await expect(history).toHaveJSProperty('open', false);
+      // #252：更早材料折叠行采用 iOS 分组披露卡（≥44px 触控行 + 旋转 chevron）。
+      const earlierStyle = await history.locator('summary').evaluate(el => ({
+        height: el.getBoundingClientRect().height,
+        radius: getComputedStyle(el).borderRadius,
+        hasChevron: !!el.querySelector('.intake-earlier-chevron'),
+      }));
+      expect(earlierStyle.height).toBeGreaterThanOrEqual(44);
+      expect(earlierStyle.radius).toBe('24px');
+      expect(earlierStyle.hasChevron).toBe(true);
       await expect(history.getByTestId('pick-checkbox')).toHaveCount(1);
       const expected = [await row(page, 'SECOND').getAttribute('data-candidate-id')];
       if (recoverHistory) {
@@ -84,6 +93,14 @@ for (const recoverHistory of [false, true]) {
         await expect(page.getByTestId('intake-selected')).toBeVisible();
         await expect(page.getByTestId('intake-selected')).toContainText(/更早.*1|1.*更早|其中\s*1\s*[题道]不在当前列表/);
         await page.getByTestId('day-filter-toggle').click();
+        const dateStyle = await page.getByTestId('day-filter-date').evaluate(el => ({
+          height: el.getBoundingClientRect().height,
+          radius: getComputedStyle(el).borderRadius,
+          bg: getComputedStyle(el).backgroundColor,
+        }));
+        expect(dateStyle.height).toBeGreaterThanOrEqual(36);
+        expect(dateStyle.radius).toBe('10px');
+        expect(dateStyle.bg).not.toBe('rgba(0, 0, 0, 0)');
         await page.getByTestId('day-filter-date').fill('2020-01-01');
         await expect(page.getByTestId('day-filter-empty')).toBeVisible();
         await expect(page.getByTestId('intake-selected')).toContainText(/2.*不在当前列表/);

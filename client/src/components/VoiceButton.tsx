@@ -43,8 +43,14 @@ export function VoiceButton(props: { onText: (text: string) => void; onError: (m
 
   if (!voiceSupported()) return null;
   const label = phase === 'recording' ? `说完了 ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : phase === 'transcribing' ? '正在转成文字…' : '按一下说';
-  return <IonButton size="small" fill={phase === 'recording' ? 'solid' : 'outline'} color={phase === 'recording' ? 'danger' : 'primary'} disabled={phase === 'starting' || phase === 'transcribing'}
-    onClick={() => void toggle()} data-testid="voice-button" aria-pressed={phase === 'recording'}>
+  return <IonButton
+    size="small"
+    fill="clear"
+    className={`voice-pill${phase === 'recording' ? ' is-recording' : ''}`}
+    disabled={phase === 'starting' || phase === 'transcribing'}
+    onClick={() => void toggle()}
+    data-testid="voice-button"
+    aria-pressed={phase === 'recording'}>
     <IonIcon slot="start" icon={phase === 'recording' ? stop : mic} />{label}
   </IonButton>;
 }
