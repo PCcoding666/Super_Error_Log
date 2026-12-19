@@ -1,11 +1,12 @@
 import { MobileRequestError } from '../mobile/service.js';
 import type { CaptureHints, CapturePageKind } from './contracts.js';
+import { MAX_SET_PAGES } from './setLimits.js';
 
 function bad(): never { throw new MobileRequestError(400, 'invalid_request', '填写的内容不完整，请刷新后再试。'); }
 function conflict(message: string): never { throw new MobileRequestError(409, 'set_conflict', message); }
 
-/** One multi-page submission. Also the cap on images loaded for a combined locate. */
-export const MAX_SET_PAGES = 8;
+/** Re-exported for compatibility; the one shared cap lives in setLimits.ts (also the combined-locate image cap). */
+export { MAX_SET_PAGES };
 /** An unfinished multi-page set is extracted from the pages already stored after this long. */
 export const SET_HOLD_MS = 10 * 60 * 1000;
 /** A page the combined extract did not cover. Retryable: the next attempt reads that page on its own. */
@@ -22,7 +23,7 @@ const PAGE_KINDS: CapturePageKind[] = ['paper', 'answer_sheet'];
 
 function pageBound(value: unknown): number | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > 8) bad();
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_SET_PAGES) bad();
   return value;
 }
 
@@ -54,7 +55,7 @@ export function holdsExtract(hints: CaptureHints): boolean {
 
 /**
  * A capture is entirely one kind of upload: old pages with no mode, all single, or all multi.
- * Multi pages share one pageCount, use each pageIndex once, and stop at 8.
+ * Multi pages share one pageCount, use each pageIndex once, and stop at MAX_SET_PAGES (15).
  */
 export function assertCaptureSet(existing: CaptureHints[], next: CaptureHints): void {
   const nextMode = captureSetMode(next);

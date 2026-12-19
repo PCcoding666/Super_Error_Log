@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
+import { MAX_SET_PAGES } from '../../../src/materials/setLimits.js';
 
-/** One multi-page submission stays within the per-student extract queue. */
-export const MAX_SET_PAGES = 8;
+/** Re-exported for compatibility: the tray and the server share one cap (setLimits.ts, #372). */
+export { MAX_SET_PAGES };
 const MODE_KEY = 'sel-capture-mode';
 
 export type CaptureMode = 'single' | 'multi';

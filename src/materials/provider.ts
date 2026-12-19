@@ -7,6 +7,7 @@ import { cropPhoto, normalizePhoto, validateBox, type Box } from '../media/image
 import { canonicalMarkText, markDecidesOutcome, TEACHER_MARK_KINDS } from './markText.js';
 import { assignUniqueSideDiagramNumbers, mergeOptionOnlyFragments } from './regionPolicy.js';
 import { unsupportedSubject } from './subjects.js';
+import { MAX_SET_PAGES } from './setLimits.js';
 import { FAST_INSTRUCTION, FAST_JSON_SCHEMA, FAST_MAX_TOKENS, FAST_SCHEMA, intakeFastModeEnabled, mapFastPage, mockFastPage, validateFastPage, type FastPage } from './fastExtract.js';
 import type { CaptureHints, CapturePageKind, DocumentClues, Extraction, Fragment, MaterialRole, Grade, ReferenceAnswer } from './contracts.js';
 
@@ -180,7 +181,7 @@ type SetPageRef = { source: MaterialSource; pageIndex: number };
 function inventorySet(value: unknown, pages: SetPageRef[]): Record<string, ReturnType<typeof inventory>> {
   const v = Array.isArray(value) ? { pages: value } : record(unwrap(value, 'pages'), 'locate_set.not_object');
   const list = Array.isArray(v.pages) ? v.pages : typeof v.assetId === 'string' ? [v] : invalid('locate_set.pages_invalid');
-  if (list.length > 8) return invalid('locate_set.too_many_pages');
+  if (list.length > MAX_SET_PAGES) return invalid('locate_set.too_many_pages');
   const found: Record<string, ReturnType<typeof inventory>> = {};
   for (const raw of list) {
     const page = record(raw, 'locate_set.page_not_object');
@@ -409,30 +410,51 @@ export const SET_LOCATE_TIMEOUT_PAGES = 3;
  * One locate call carries every page of a multi-page submission. Two phone photos at 4096 px already exceed
  * the client's input reservation, so the pages are shrunk together (same longest edge for all) until they fit.
  * Only the locate copy shrinks: later reads crop from each page's full-size bytes, and boxes are normalised 0..1.
+ * Keep the combined JPEG Data URIs within 15 MiB, leaving 1 MiB for JSON on the 16 MiB DashScope endpoint.
+ * Dense photos can fit the token budget but exceed the byte budget, even at the minimum edge (#372).
  */
-export async function fitSetPagesToBudget(images: Buffer[], budget = MAX_INPUT_TOKEN_RESERVATION - SET_LOCATE_PROMPT_ALLOWANCE): Promise<Buffer[]> {
+export async function fitSetPagesToBudget(
+  images: Buffer[],
+  budget = MAX_INPUT_TOKEN_RESERVATION - SET_LOCATE_PROMPT_ALLOWANCE,
+  maxDataUriBytes = 15 * 1024 * 1024,
+): Promise<Buffer[]> {
   const sizes: { width: number; height: number }[] = [];
   for (const image of images) { const meta = await sharp(image, { limitInputPixels: 40_000_000 }).metadata(); sizes.push({ width: meta.width ?? 0, height: meta.height ?? 0 }); }
   const reserved = (edge: number): number => sizes.reduce((sum, size) => {
     const scale = Math.min(1, edge / Math.max(size.width, size.height, 1));
     return sum + reserveImageTokens(Math.round(size.width * scale), Math.round(size.height * scale));
   }, 0);
+  // Exact ASCII length including each prefix and padding, without allocating base64 strings here.
+  const uriBytes = (buffers: Buffer[]): number => buffers.reduce((sum, image) =>
+    sum + 'data:image/jpeg;base64,'.length + 4 * Math.ceil(image.length / 3), 0);
   let edge = SET_LOCATE_MAX_EDGE;
   while (edge > SET_LOCATE_MIN_EDGE && reserved(edge) > budget) edge -= 256;
-  if (sizes.every(size => Math.max(size.width, size.height) <= edge)) return images;
-  // One page at a time: decoding several 12 MP photos at once would push the worker past its RSS admission threshold.
-  const fitted: Buffer[] = []; let total = 0;
-  for (const [index, image] of images.entries()) {
-    const resized = Math.max(sizes[index]!.width, sizes[index]!.height) <= edge
-      ? image
-      : await sharp(image, { limitInputPixels: 40_000_000 }).resize({ width: edge, height: edge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 88 }).toBuffer();
-    // sharp rounds dimensions its own way; measure the real result and step down once more if it still overshoots.
-    const meta = await sharp(resized).metadata();
-    total += reserveImageTokens(meta.width ?? 0, meta.height ?? 0);
-    fitted.push(resized);
+  const maxEdge = sizes.reduce((m, size) => Math.max(m, size.width, size.height), 0);
+  if (maxEdge <= edge && reserved(edge) <= budget && uriBytes(images) <= maxDataUriBytes) return images;
+  // Try quality 82 before shrinking small print. Always encode from the originals, skipping
+  // duplicate sizes when every page already fits the edge. Reserve 70/50 for the minimum edge.
+  const attempts: { edge: number; quality: number }[] = [];
+  for (let e = edge; e >= SET_LOCATE_MIN_EDGE; e -= 256) {
+    if (maxEdge > e) attempts.push({ edge: e, quality: 88 });
+    if (e === edge || maxEdge > e) attempts.push({ edge: e, quality: 82 });
   }
-  if (total > budget && edge - 256 >= SET_LOCATE_MIN_EDGE) return fitSetPagesToBudget(fitted, budget);
-  return fitted;
+  for (const quality of [70, 50]) attempts.push({ edge: SET_LOCATE_MIN_EDGE, quality });
+  for (const attempt of attempts) {
+    // One page at a time: decoding several 12 MP photos at once would push the worker past its RSS admission threshold.
+    const fitted: Buffer[] = []; let tokens = 0;
+    for (const [index, image] of images.entries()) {
+      const size = sizes[index]!;
+      const copy = attempt.quality < 88 || Math.max(size.width, size.height) > attempt.edge
+        ? await sharp(image, { limitInputPixels: 40_000_000 }).resize({ width: attempt.edge, height: attempt.edge, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: attempt.quality }).toBuffer()
+        : image;
+      // sharp rounds dimensions its own way; measure the real encoded result for both budgets.
+      const meta = await sharp(copy).metadata();
+      tokens += reserveImageTokens(meta.width ?? 0, meta.height ?? 0);
+      fitted.push(copy);
+    }
+    if (tokens <= budget && uriBytes(fitted) <= maxDataUriBytes) return fitted;
+  }
+  throw new MaterialProviderError('unsupported', '这组照片压缩后仍超过识别上限，请减少页数或换用更小的照片。', false);
 }
 
 /**
@@ -552,6 +574,8 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
     async extract(input, signal) {
       signal.throwIfAborted();
       if (input.assetId !== source.assetId || input.revision !== source.revision) return invalid();
+      // An oversized set is rejected outright, never silently truncated down to the cap (#372).
+      if ((input.pages ?? []).length > MAX_SET_PAGES) return invalid('extract.too_many_pages');
       const multi = input.hints.captureMode === 'multi';
       const together = multi && (input.pages ?? []).length > 1;
       // Fast intake is single-page only (#209). A job whose stored execution already has a legacy locate
@@ -708,7 +732,7 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         await publish('enriching');
         return validateMaterialExtraction({ assetId: pageSource.assetId, revision: pageSource.revision, document: located.document, fragments, warnings, runs: [] }, pageSource);
       };
-      const ordered = (input.pages ?? []).slice().sort((a, b) => a.pageIndex - b.pageIndex || a.assetId.localeCompare(b.assetId)).slice(0, 8);
+      const ordered = (input.pages ?? []).slice().sort((a, b) => a.pageIndex - b.pageIndex || a.assetId.localeCompare(b.assetId));
       if (!together) {
         if (fast) {
           // One call returns the whole page; a structure failure gets exactly one more call, then the
