@@ -210,7 +210,7 @@ it('isolates the legacy print path and keeps paper-answer fallback authoritative
 
     expect(calls).toHaveLength(1);
     expect(calls[0]!.text).toBe('synthetic legacy stem');
-    expect([undefined, '初中']).toContain(calls[0]!.stage);
+    expect(calls[0]!.stage).toBe('初中');
     expect(calls[0]!.stage).not.toBe('高中');
     expect(ready.items.map(item => item.itemId)).toEqual([legacy]);
     expect(ready.answerSheet).toMatchObject([{

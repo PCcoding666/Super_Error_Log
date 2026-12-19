@@ -132,6 +132,16 @@ describe('print stage freeze and continuation (#334)', () => {
         const before = frozen(id);
         expect(JSON.parse(snapshotJson(id)!).items).toHaveLength(1); // 第 1 题已完成
         const retry = recordingCoach('B');
+        // Interrupt the second write of a retry. Both the old basis and partial must survive together.
+        const partial = snapshotJson(id);
+        getDb().exec(`CREATE TEMP TRIGGER fail_refreeze BEFORE UPDATE OF snapshot_json ON v2_print_snapshot
+          WHEN NEW.snapshot_json IS NULL BEGIN SELECT RAISE(ABORT, 'injected snapshot failure'); END;`);
+        try {
+            expect(requestPrint(id, retry.coach, 'all').body).toMatchObject({ status: 'failed', error: 'injected snapshot failure' });
+            expect(frozen(id)).toBe(before);
+            expect(snapshotJson(id)).toBe(partial);
+            expect(retry.calls).toHaveLength(0);
+        } finally { getDb().exec('DROP TRIGGER fail_refreeze'); }
         expect(requestPrint(id, retry.coach, 'all').httpStatus).toBe(202);
         const s = snapshot(await settled(id));
         expect(frozen(id)).not.toBe(before);

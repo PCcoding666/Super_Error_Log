@@ -477,8 +477,16 @@ export function requestPrint(packetId: string, coach?: CoachProvider, scope:Lear
       if(previous)try{assertCurrent(parseManifest(previous.manifest_json));valid=true;}catch{valid=false;}
       if(!valid){
         const manifest=freezeInputs(packetId,scope);
-        db.prepare('INSERT INTO v2_print_basis(packet_id,scope,manifest_json) VALUES(?,?,?) ON CONFLICT(packet_id) DO UPDATE SET scope=excluded.scope,manifest_json=excluded.manifest_json').run(packetId,scope,JSON.stringify(manifest));
-        db.prepare('UPDATE v2_print_snapshot SET snapshot_json=NULL,progress_done=0 WHERE packet_id=?').run(packetId);
+        // A retry must never pair a new grade or source with answers from the old partial.
+        db.exec('SAVEPOINT refreeze_print');
+        try {
+          db.prepare('INSERT INTO v2_print_basis(packet_id,scope,manifest_json) VALUES(?,?,?) ON CONFLICT(packet_id) DO UPDATE SET scope=excluded.scope,manifest_json=excluded.manifest_json').run(packetId,scope,JSON.stringify(manifest));
+          db.prepare('UPDATE v2_print_snapshot SET snapshot_json=NULL,progress_done=0 WHERE packet_id=?').run(packetId);
+          db.exec('RELEASE refreeze_print');
+        } catch (error) {
+          db.exec('ROLLBACK TO refreeze_print; RELEASE refreeze_print');
+          throw error;
+        }
       }
     }catch(error){return {httpStatus:200,body:{status:'failed',error:error instanceof Error?error.message:String(error)}};}
     db.prepare("UPDATE v2_print_snapshot SET status = 'preparing', error = NULL WHERE packet_id = ?").run(packetId);
