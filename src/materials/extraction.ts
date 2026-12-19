@@ -3,6 +3,7 @@ import { saveIntakeProgress, completeIntakeProgress } from './intakeProgress.js'
 import { requestIntakeGrades } from './grading.js';
 import { isDeepStrictEqual } from 'node:util';
 import { SET_PAGE_MISSING } from './captureHints.js';
+import { MAX_SET_PAGES } from './setLimits.js';
 import type { CaptureHints, Extraction } from './contracts.js';
 import type { MaterialPageImage } from './provider.js';
 import { MaterialStore } from './store.js';
@@ -23,7 +24,7 @@ function input(store: MaterialStore, jobId: string): Input {
     .get(store.studentId, jobId) as Input | undefined;
   if (!row) throw new Error('material extraction job not found'); return row;
 }
-/** At most eight pages, in the student's order. Callers read the bytes; this only names them. */
+/** At most MAX_SET_PAGES (15) pages, in the student's order. Callers read the bytes; this only names them. */
 function setPageRows(store: MaterialStore, assetId: string): { id: string; revision: number; hints_json: string; content_hash: string; storage_path: string }[] {
   const owner = store.db.prepare('SELECT capture_id FROM material_asset WHERE owner_id=? AND id=?').get(store.studentId, assetId) as { capture_id: string } | undefined;
   if (!owner) return [];
@@ -31,11 +32,11 @@ function setPageRows(store: MaterialStore, assetId: string): { id: string; revis
     JOIN source_asset s ON s.id=a.source_asset_id
     WHERE a.owner_id=? AND a.capture_id=?
     ORDER BY CAST(json_extract(a.hints_json,'$.pageIndex') AS INTEGER), a.rowid
-    LIMIT 8`).all(store.studentId, owner.capture_id) as { id: string; revision: number; hints_json: string; content_hash: string; storage_path: string }[];
+    LIMIT ?`).all(store.studentId, owner.capture_id, MAX_SET_PAGES) as { id: string; revision: number; hints_json: string; content_hash: string; storage_path: string }[];
 }
-async function setPages(store: MaterialStore, assetId: string): Promise<MaterialPageImage[]> {
+async function setPages(rows: ReturnType<typeof setPageRows>): Promise<MaterialPageImage[]> {
   const pages: MaterialPageImage[] = [];
-  for (const row of setPageRows(store, assetId)) {
+  for (const row of rows) {
     let hints: CaptureHints = {};
     try { hints = JSON.parse(row.hints_json) as CaptureHints; } catch { hints = {}; }
     pages.push({ assetId: row.id, revision: row.revision, sourceHash: row.content_hash, pageIndex: hints.pageIndex ?? 0, pageKind: hints.pageKind ?? null, bytes: await fs.readFile(row.storage_path) });
@@ -112,18 +113,19 @@ export async function extractMaterial(store: MaterialStore, provider: MaterialPr
     dataDir: jobs?.dataDir ?? process.env.SEL_STUDENT_DATA_DIR,
   }, async () => {
     const hints = JSON.parse(row.hints_json) as CaptureHints;
-    const pages = hints.captureMode === 'multi' ? await setPages(store, row.asset_id) : [];
+    const pages = hints.captureMode === 'multi' ? setPageRows(store, row.asset_id) : [];
     // The chosen lead reads the set, even if a later page sorts first. Other pages are filled in by that read.
     const leadRun = jobRole(store, jobId) === 'lead' && pages.length > 1;
     if (pages.length > 1 && !leadRun) {
       const saved = store.db.prepare('SELECT extraction_json FROM material_asset WHERE owner_id=? AND id=?').get(store.studentId, row.asset_id) as { extraction_json: string | null } | undefined;
       if (saved?.extraction_json) { skipCurrentTrace(); return; }
     }
+    // Only the lead loads the set's bytes; saved-page skips and single-page fallbacks never read sibling photos.
+    const sent = leadRun ? await setPages(pages) : undefined;
     const covered = new Set<string>();
     try {
       let result: ExtractedMaterial; let partial: PartialMaterialExtractionError | undefined;
-      const sent = leadRun ? pages : undefined;
-      try { result = await provider.extract({ assetId: row.asset_id, revision: row.revision, bytes: await fs.readFile(row.storage_path), hints, pages: sent, onProgress: async update => {
+      try { result = await provider.extract({ assetId: row.asset_id, revision: row.revision, bytes: sent?.find(page => page.assetId === row.asset_id)?.bytes ?? await fs.readFile(row.storage_path), hints, pages: sent, onProgress: async update => {
         signal.throwIfAborted();
         const target = update.extraction.assetId === source.assetId ? source : sent?.find(page => page.assetId === update.extraction.assetId);
         if (!target?.sourceHash) throw new Error('Progress named a page outside this extraction');
@@ -145,8 +147,8 @@ export async function extractMaterial(store: MaterialStore, provider: MaterialPr
         if (!job || !['queued', 'running', 'interrupted'].includes(job.state)) return null;
         const wrote: string[] = [];
         for (const extraction of bundle) {
-          const page = pages.find(item => item.assetId === extraction.assetId);
-          const pageSource = page ? { assetId: page.assetId, revision: page.revision ?? row.revision, sourceHash: page.sourceHash ?? row.sourceHash } : source;
+          const page = pages.find(item => item.id === extraction.assetId);
+          const pageSource = page ? { assetId: page.id, revision: page.revision ?? row.revision, sourceHash: page.content_hash ?? row.sourceHash } : source;
           try { validateMaterialExtraction(extraction, pageSource); }
           catch (error) {
             // One page that fails structure checks must not roll back the pages that passed.

@@ -105,7 +105,10 @@ export function buildIntakeGroups(
       for (const parent of contextQuestions(question, paired)) for (const id of assetIds(parent)) related.add(id);
     }
     const used = [...related].map(id => known.get(id)).filter((face): face is AssetFace => !!face)
-      .sort((a, b) => Number(b.pageKind === 'answer_sheet') - Number(a.pageKind === 'answer_sheet') || (a.printedPage ?? a.pageIndex ?? 0) - (b.printedPage ?? b.pageIndex ?? 0) || a.id.localeCompare(b.id));
+      .sort((a, b) => Number(b.pageKind === 'answer_sheet') - Number(a.pageKind === 'answer_sheet')
+        || (a.printedPage ?? a.pageIndex ?? 0) - (b.printedPage ?? b.pageIndex ?? 0)
+        || (a.pageIndex ?? 0) - (b.pageIndex ?? 0)
+        || a.id.localeCompare(b.id));
     const candidates: IntakeCandidate[] = [];
     const questionsInGroup: IntakeQuestion[] = [];
     const ordered = rows.map(question => ({ question, verdict: intakeVerdict(question, store) }))
