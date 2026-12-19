@@ -467,7 +467,7 @@ export function ItemPage(): ReactNode {
           <IonTitle>{viewing?.title}</IonTitle>
         </IonToolbar></IonHeader>
         <IonContent>
-          <PhotoViewerBody viewing={viewing} loads={imageLoads} />
+          <PhotoViewerBody viewing={viewing} loads={imageLoads} open={viewerOpen} />
         </IonContent>
       </IonModal>
       <IonModal isOpen={editing} onDidDismiss={() => setEditing(false)}>
