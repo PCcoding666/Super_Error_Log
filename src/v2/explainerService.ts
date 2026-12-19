@@ -12,6 +12,7 @@ import { AiError } from '../ai/errors.js';
 import type { ExplainerProvider } from '../ai/provider.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
+import { categoryForItem, stageForItem, type Stage } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, learningCard } from '../learning/sources.js';
 import { PreemptedError } from '../studentHost/parentPermit.js';
@@ -64,6 +65,20 @@ let busyWith: string | null = null;
 /** 北京自然日 YYYY-MM-DD：固定 +08:00 偏移（无夏令时），不用 UTC 日期。 */
 function beijingDay(at: number = Date.now()): string {
   return new Date(at + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+/** 读题目学段（#330）；题目已删除返回 null，走删除路径：不记失败、不耗尝试。 */
+function readStage(itemId: string): Stage | null {
+  try { return stageForItem(itemId); } catch (error) {
+    if (error instanceof Error && error.message === '题目不存在') return null;
+    throw error;
+  }
+}
+
+/** 分类行的 updated_at（毫秒 ISO，editItemCategory 写入）：识别生成期间「改走又改回」——学段回到原值但分类被动过。 */
+function categoryUpdatedAt(itemId: string): string | null {
+  const row = getDb().prepare('SELECT updated_at FROM item_category WHERE item_id=?').get(itemId) as { updated_at: string } | undefined;
+  return row?.updated_at ?? null;
 }
 
 /** 现在还能不能开始一次尝试：配置 > 0 时，每题最近一小时或本学生今天（北京日）达到上限即拒绝；配置为 0 则不限制。 */
@@ -310,11 +325,21 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         return;
       }
 
+      // 学段（#330）：与解答请求同源（题目分类 grade），讲解按 insight 的学段解法讲。
+      // 在记尝试之前读：题目已删除走过期路径，不消耗尝试、不记失败。
+      const stage = readStage(itemId);
+      if (stage === null) {
+        skipCurrentTrace();
+        db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
+        return;
+      }
+      const categoryUpdatedAt0 = categoryUpdatedAt(itemId);
+      const subjectStart = categoryForItem(itemId).subject;
       attemptId = recordAttempt(itemId);
-      let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true });
+      let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true, stage });
       let validated = validateExplainerScript(normalizeExplainerScript(result.value));
       if (!validated.ok) {
-        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true });
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true, stage });
         validated = validateExplainerScript(normalizeExplainerScript(result.value));
         if (!validated.ok) {
           setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
@@ -329,7 +354,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         return;
       }
       if (estimateSeconds(script) > MAX_SECONDS) {
-        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true });
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true, stage });
         validated = validateExplainerScript(normalizeExplainerScript(result.value));
         if (!validated.ok) {
           setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
@@ -353,10 +378,45 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       db.prepare("UPDATE item_explainer SET stage = 'voice', updated_at = ? WHERE id = ?").run(now(), row.id);
       const audio = await synthesizeAll(script.lines, tts);
       const day = beijingDay();
+      // 生成期间学生改了分类学段（#330 审查）：不持久化、不消耗这次尝试，排回去按新学段重生成。
+      // 放在过期检查之前：改学段会连解答缓存一起清掉，先按学段变化处理才能退掉尝试计数。
+      const stageNow = readStage(itemId);
+      if (stageNow === null) {
+        skipCurrentTrace(); // 题目已删除：不记失败
+        try {
+          if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+          db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
+        } catch { /* 题目已不在 */ }
+        return;
+      }
+      if (stageNow !== stage) {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
+        if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+        // 这条按旧学段生成：墓碑化并转 superseded，ready_day 记今天——模型花费已发生，计入 5/天配额（round 4）；
+        // 尝试仍退（attempt 与配额是两本账）。再按既有语义重新发起：insight 未就绪（缓存随学段变更一起墓碑化）时
+        // requestExplainer 按既有语义返回提示，等解答按新学段重生成后再请求；insight 仍就绪时同一轮队列就会按新学段重做。
+        db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage', status = 'superseded', ready_day = ?, stage = NULL, updated_at = ? WHERE id = ?").run(beijingDay(), now(), row.id);
+        requestExplainer(itemId);
+        return;
+      }
       // 生成期间学生改了题、解答变了：这条已经过期，删掉自己就走，不动同题后来排上的新请求（Codex 审查发现原先会把新请求一起删掉）。
+      // 墓碑化后行还在：按库里的最新 basis_hash 比对，行被墓碑化/删除也算过期，避免把成果写进失效行。
       const current = basisOf(itemId);
-      if (!current || current.hash !== row.basis_hash) {
-        skipCurrentTrace();
+      const fresh = db.prepare('SELECT basis_hash FROM item_explainer WHERE id = ?').get(row.id) as { basis_hash: string } | undefined;
+      if (!current || !fresh || fresh.basis_hash !== row.basis_hash || current.hash !== fresh.basis_hash) {
+        // 过期原因判定（#330 审查 round 3）：学段变化已在上面的守卫处理（退尝试+blocked）；这里学段必然没变——
+        // 只改学科（updated_at 也会变）不算学段变化，保持既有 expired 语义：不退尝试、不记 stage_changed；
+        // 学科没变但分类被动过 → 学段改走又改回，退尝试并记 blocked；分类完全没动（改题文字等）保持既有语义。
+        // 已接受边缘（round 4，不改行为）：chapter-only 编辑与改题干并发时，updated_at 变化会被标成 stage_changed——
+        // 窄并发窗口、退尝试对学生无害，语义可辩护。
+        if (categoryForItem(itemId).subject !== subjectStart) {
+          skipCurrentTrace();
+        } else if (categoryUpdatedAt(itemId) !== categoryUpdatedAt0) {
+          setTraceOutcome({ outcome: 'blocked', ruleCode: 'explainer.stage_changed', ruleDetail: '分类在生成期间被改过（学段改走又改回），basis 已失效' });
+          if (attemptId) db.prepare('DELETE FROM item_explainer_attempt WHERE id = ?').run(attemptId);
+        } else {
+          skipCurrentTrace();
+        }
         db.prepare('DELETE FROM item_explainer WHERE id = ?').run(row.id);
         return;
       }

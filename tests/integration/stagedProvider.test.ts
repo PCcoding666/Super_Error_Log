@@ -65,9 +65,9 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
     const context = { questionNumber: '3', questionText: '解方程 2x = 1', subject: '数学' as const, chapter: '', knowledgeTags: [], questionType: '', requiresDiagram: false,
       observations: [{ id: 'o1', kind: 'student_work' as const, text: 'x = 2', regionId: null, confidence: .9 }], uncertainties: [] };
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
-    const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false });
+    const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false, stage: '初中' });
     expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figure: { kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>' } });
-    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v5', maxTokens: 16384 });
+    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v6', maxTokens: 16384 });
     // #235：explain 阶段必须携带 strict json_schema，防止 qwen4-max 在 json_object 下返回数组。
     expect(requests.at(-1)?.response_format).toEqual(EXPLAIN_RESPONSE_FORMAT);
     // 不再让模型推测错因（#213）：提示词里没有 mistake / cause；模型多给了也丢掉。

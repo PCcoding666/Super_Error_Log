@@ -31,7 +31,7 @@ function messages(prompt: string, text: string, input?: ExtractInput): Message[]
 
 const COACH_PROMPT = '基于完整题干、图示和诊断给出1到3条逐级提示，第一条只提示方法不泄露最终答案。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
 
-export const EXPLAIN_PROMPT_VERSION = 'item-explain-v5';
+export const EXPLAIN_PROMPT_VERSION = 'item-explain-v6';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
 /** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
 const EXPLAIN_MAX_TOKENS = 16384;
@@ -90,6 +90,7 @@ const EXPLAIN_PROMPT = [
   '你是中学错题讲解助手。材料是一道题：题目照片（裁图，可能含学生的手写和老师的批改），以及识别出的文字——题干 questionText，学生原作 student_work、订正 correction、老师批改 teacher_note、资料自带的参考答案 reference_answer、看不出是谁写的笔迹 unknown；providedAnswers 是学生自己拍照录入的答案。',
   '以照片为准：识别出的文字可能认错，和照片不一致时按照片，并在 uncertain 里写明哪里不一致。图形、坐标、表格都要看照片。',
   '独立解出这道题，核对条件、定义域、单位和全部小问。学生原作和订正可能是错的，不能照抄；老师批注不是标准答案；providedAnswers 和 reference_answer 用来核对，和你的结果不一致时以严谨推导为准，并在 uncertain 里写明。题干残缺无法解时，answer 写「题目条件不完整，无法确定」，solution 说明缺了什么。',
+  '硬规则（学段）：材料里的 stage 是学生的学段（初中/高中），解法必须落在该学段工具范围内；初中题优先用初中方法（面积割补、铅垂高×水平宽、平行线等积变换、构造相似/全等）；初中题若提及高中独有工具（点到直线距离公式、导数、向量），必须同时给出一种完整的初中替代解法。',
   '先写 solution 再写 answer：先把题完整解出来，再按最后的结论填答案栏。',
   'solution：完整解题过程，面向中学生讲清每一步的依据和思路，必要时补一句「为什么想到这一步」和易错点。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。最后单独一行写「**答案：……**」（选择题写选项字母）。',
   'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。必须和 solution 最后那一行「答案：」一致；推导中改了结论，answer 跟着改。',
@@ -155,6 +156,7 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   async explainItem(request: InsightRequest): Promise<StageResult<Insight>> {
     const e = validateLearningContext(request.context);
     const material = {
+      stage: request.stage,
       questionNumber: e.questionNumber, questionText: e.questionText, subject: e.subject, requiresDiagram: e.requiresDiagram,
       observations: e.observations.map(o => ({ kind: o.kind, text: o.text })), uncertainties: e.uncertainties, providedAnswers: request.providedAnswers,
     };
@@ -181,6 +183,7 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
     const e = validateLearningContext(request.context);
     const material = {
+      stage: request.stage,
       questionNumber: e.questionNumber, subject: e.subject,
       ...(e.chapter ? { chapter: e.chapter } : {}),
       ...(e.knowledgeTags.length ? { knowledgeTags: e.knowledgeTags } : {}),
