@@ -137,7 +137,7 @@ describe('print stage freeze and continuation (#334)', () => {
         getDb().exec(`CREATE TEMP TRIGGER fail_refreeze BEFORE UPDATE OF snapshot_json ON v2_print_snapshot
           WHEN NEW.snapshot_json IS NULL BEGIN SELECT RAISE(ABORT, 'injected snapshot failure'); END;`);
         try {
-            expect(requestPrint(id, retry.coach, 'all').body).toMatchObject({ status: 'failed', error: 'injected snapshot failure' });
+            expect(requestPrint(id, retry.coach, 'all')).toMatchObject({ body: { status: 'failed', error: 'injected snapshot failure' } });
             expect(frozen(id)).toBe(before);
             expect(snapshotJson(id)).toBe(partial);
             expect(retry.calls).toHaveLength(0);
