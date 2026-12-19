@@ -49,3 +49,44 @@ it('accepts 40000 Chinese characters through parent auth and rejects stale CAS, 
  expect((await a.post('/s/materials/answers/manual',body)).status).toBe(200);expect((await a.post('/s/materials/answers/manual',body)).status).toBe(409);expect((await a.post('/s/materials/answers/manual',{...body,text:'答'.repeat(40001)})).status).toBe(400);expect((await a.post('/s/materials/answers/manual',{...body,claimedSource:'源'.repeat(201)})).status).toBe(400);expect((await a.post('/s/materials/answers/manual',{...body,text:'x'.repeat(530000)})).status).toBe(413);
  const after=await g.snapshot();expect(after.material_answer!.find(r=>r.source==='manual')!.content_json).toContain('答'.repeat(40000));expect(after.material_job!.filter(j=>j.kind!=='extract')).toHaveLength(0);
 },60000);
+
+it('#346 searches only the signed-in student’s own notes, without including their text in notebook results', async () => {
+  const { g, a, b } = await setup();
+  const search = async (student: Browser, q: string, extra: Record<string, string> = {}) => {
+    const res = await student.request('/s/api/notebook?' + new URLSearchParams({ subject: '数学', grade: '全部', q, ...extra }));
+    expect(res.status).toBe(200);
+    return await res.json() as import('../../src/web/apiTypes.js').NotebookResponse;
+  };
+  const file = async (student: Browser, index: number) => {
+    const question = (await g.snapshot(index)).material_question![0]!;
+    const result = await student.post(`/s/materials/questions/${question.id}/inclusion`, {
+      included: true, expectedRevision: question.revision,
+    });
+    expect(result.status).toBe(200);
+    const notebook = await search(student, '');
+    expect(notebook.shown).toBe(1);
+    return notebook.groups[0]!.items[0]!;
+  };
+  // Same source image, different authenticated students with one filed item each.
+  const first = await file(a, 0);
+  const second = await file(b, 1);
+  expect(first.id).not.toBe(second.id);
+  const save = async (student: Browser, id: string, text: string) => {
+    const res = await student.post(`/s/api/items/${id}/remark`, { text });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ remark: { text } });
+  };
+  await save(a, first.id, 'Orbit346 我的合成笔记甲');
+  await save(b, second.id, 'Lunar346 我的合成笔记乙');
+  for (const [student, own, query, foreign] of [[a, first, 'orbit346', 'lunar346'], [b, second, 'lunar346', 'orbit346']] as const) {
+    const found = await search(student, query);
+    expect(found.groups.flatMap(group => group.items)).toEqual([own]);
+    // The query itself is echoed, so check the unqueried part of the saved text separately.
+    expect(JSON.stringify(found)).not.toContain('我的合成笔记');
+    expect(await search(student, foreign)).toMatchObject({ total: 1, shown: 0, groups: [] });
+    expect(await search(student, query, { tag: '未设置的测试标签' })).toMatchObject({ shown: 0, groups: [] });
+  }
+  await save(a, first.id, '');
+  expect(await search(a, 'orbit346')).toMatchObject({ total: 1, shown: 0, groups: [] });
+  expect((await search(b, 'lunar346')).shown).toBe(1);
+}, 60_000);

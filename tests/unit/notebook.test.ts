@@ -11,6 +11,13 @@ describe('notebook filters and safe return context',()=>{
     expect(matchesNotebook(item,{...filters,grade:'全部'})).toBe(true);
     expect(matchesNotebook({...item,grade:'高中'},{...filters,grade:'全部'})).toBe(true);
   });
+  it('#346 搜索也命中学生本人笔记；不传笔记时行为不变，且仍受其它筛选约束',()=>{
+    expect(matchesNotebook(item,{...filters,q:'符号抄反'},'','这次是粗心把符号抄反了')).toBe(true);
+    expect(matchesNotebook(item,{...filters,q:'符号抄反'},'','')).toBe(false);
+    expect(matchesNotebook(item,{...filters,q:'符号抄反',subject:'物理'},'','这次是粗心把符号抄反了')).toBe(false);
+    expect(matchesNotebook(item,{...filters,q:'ABC'},'','note ABC def')).toBe(true);
+    expect(matchesNotebook(item,{...filters,q:''},'','任意笔记')).toBe(true);
+  });
   it('preserves a bounded exact selection, including nine questions and an empty selection',()=>{
     const ids=Array.from({length:9},(_,i)=>`itm_${i.toString(16).padStart(16,'0')}`);
     const context=`${notebookUrl(filters)}&mode=select&${new URLSearchParams(ids.map(id=>['itemIds',id]))}#item-${item.id}`;

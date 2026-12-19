@@ -1,5 +1,5 @@
 import { IonButton, IonButtons, IonCheckbox, IonContent, IonHeader, IonIcon, IonItem, IonItemOption, IonItemOptions, IonItemSliding, IonLabel, IonList, IonPage, IonSpinner, IonTitle, IonToast, IonToggle, IonToolbar } from '@ionic/react';
-import { checkmark, chevronBack } from 'ionicons/icons';
+import { checkmark, chevronBack, chevronForward } from 'ionicons/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { initialUploadDayFilter, intakeListParams, intakeResponseMatches, intakeWaitsForUpload, reduceUploadDayFilter } from '../../../src/materials/dayFilter';
@@ -881,7 +881,7 @@ export function IntakePage(): ReactNode {
         <IonButton fill="clear" disabled={!filter.page} data-testid="day-filter-prev" onClick={() => dispatchFilter({ type: 'page', page: filter.page - 1 })}>上一页</IonButton>
         <IonButton fill="clear" disabled={!data?.hasMore} data-testid="day-filter-next" onClick={() => dispatchFilter({ type: 'page', page: filter.page + 1 })}>下一页</IonButton>
       </div> : null}
-      {earlier.length ? <details className="intake-earlier" open={earlierOpen} onToggle={event => setEarlierOpen(event.currentTarget.open)}><summary>更早的 {earlier.length} 张</summary>{earlierGroups.map(renderGroup)}{earlier.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}</details> : null}
+      {earlier.length ? <details className="intake-earlier" open={earlierOpen} onToggle={event => setEarlierOpen(event.currentTarget.open)}><summary><span>更早的 {earlier.length} 张</span><IonIcon icon={chevronForward} className="intake-earlier-chevron" aria-hidden="true" /></summary>{earlierGroups.map(renderGroup)}{earlier.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}</details> : null}
       <div className="bottom-space intake-space" data-testid="intake-scroll-pad" style={dockPad > 0 ? { height: dockPad } : undefined} />
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}

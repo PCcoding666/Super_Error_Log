@@ -14,3 +14,17 @@ export function isWeChatAgent(userAgent: string | undefined): boolean {
 export function isAndroidAgent(userAgent: string | undefined): boolean {
   return /Android/i.test(userAgent ?? '');
 }
+
+/** iPhone / iPad / iPod。iPadOS 13+ 的 Safari 默认伪装成 Macintosh，UA 无法可靠区分，交给 unknown 让学生自选。 */
+export function isIOSAgent(userAgent: string | undefined): boolean {
+  return /iPhone|iPad|iPod/i.test(userAgent ?? '');
+}
+
+export type InstallPlatform = 'ios' | 'android' | 'unknown';
+
+/** #347 安装说明按平台排序：只依据 User-Agent，判断不了就 unknown，保留两个平台入口让学生手动切换。 */
+export function installPlatformOf(userAgent: string | undefined): InstallPlatform {
+  if (isAndroidAgent(userAgent)) return 'android';
+  if (isIOSAgent(userAgent)) return 'ios';
+  return 'unknown';
+}

@@ -3,6 +3,7 @@ import { weekRangeText } from '../format.js';
 import { actionHref, type PhotoView, type TodayState } from '../state.js';
 import { actionKey, header, type Choice, type ConnectReason, type NextStepModel, type Step } from '../weekPlan.js';
 import { NextBar, Page, Phrased, Problem, WaitLine, quoted, type BarButton, type BarModel } from './layout.js';
+import type { InstallPlatform } from '../inAppBrowser.js';
 
 /** 与练习纸封面三条规则同一说法（printService.ts 55 行）。 */
 export const PAPER_RULES = '做的时候：不看答案，独立做；卡住先看一级提示，再看二级；做完打勾，写上做题日期。';
@@ -288,31 +289,43 @@ export function PairPage(props: { code: string; clientId: string; inAppBrowser: 
   );
 }
 
-/** invitation：邀请码登录的学生；旧的单人配对版仍按配对链接说明。 */
-export function InstallPage(props: { invitation?: boolean } = {}): ReactNode {
+/** invitation：邀请码登录的学生；旧的单人配对版仍按配对链接说明。platform：#347 按访问平台把对应步骤置顶。 */
+export function InstallPage(props: { invitation?: boolean; platform?: InstallPlatform } = {}): ReactNode {
   const bar: BarModel = { caption: '', primary: { title: '回到错题本', key: 'goHome', href: '/s/' }, secondary: [] };
+  const platform = props.platform ?? 'unknown';
+  const ios = (
+    <section className="card" id="install-ios" data-testid="install-ios">
+      <h2 className="card-title">iPhone · Safari，四步</h2>
+      <ol className="steps-text">
+        <li>用 <b>Safari</b> 打开错题本。</li>
+        <li>点屏幕下方的「分享」按钮（方框里一个向上的箭头）。</li>
+        <li>往下找「添加到主屏幕」，点它，再点右上角「添加」。</li>
+        <li>以后从主屏幕上的「错题本」图标打开。</li>
+      </ol>
+    </section>
+  );
+  const android = (
+    <section className="card" id="install-android" data-testid="install-android">
+      <h2 className="card-title">安卓 · Chrome，三步</h2>
+      <ol className="steps-text">
+        <li>用 <b>Chrome</b>（或手机自带的浏览器）打开错题本。</li>
+        <li>点右上角「⋮」，选「添加到主屏幕」（有的叫「安装应用」或「添加到桌面」），再点「添加」。</li>
+        <li>以后从桌面图标打开。安卓上它打开的还是浏览器页面——这样拍照和相册才能正常用。</li>
+      </ol>
+    </section>
+  );
   return (
     // #217：返回指向单页应用的设置页；不再显示旧设置齿轮。
     <Page title="放到主屏幕" back={{ href: '/s/me', label: '设置' }} showSettings={false} bar={bar}>
       <h1>放到主屏幕</h1>
       <p className="lead">放到主屏幕以后，错题本一点就开，不用每次找网址。要在浏览器里做：微信里打开的，先点右上角「…」→「在浏览器打开」（iPhone 上叫「在 Safari 中打开」）。</p>
-      <section className="card" data-testid="install-ios">
-        <h2 className="card-title">iPhone · Safari，四步</h2>
-        <ol className="steps-text">
-          <li>用 <b>Safari</b> 打开错题本。</li>
-          <li>点屏幕下方的「分享」按钮（方框里一个向上的箭头）。</li>
-          <li>往下找「添加到主屏幕」，点它，再点右上角「添加」。</li>
-          <li>以后从主屏幕上的「错题本」图标打开。</li>
-        </ol>
-      </section>
-      <section className="card" data-testid="install-android">
-        <h2 className="card-title">安卓 · Chrome，三步</h2>
-        <ol className="steps-text">
-          <li>用 <b>Chrome</b>（或手机自带的浏览器）打开错题本。</li>
-          <li>点右上角「⋮」，选「添加到主屏幕」（有的叫「安装应用」或「添加到桌面」），再点「添加」。</li>
-          <li>以后从桌面图标打开。安卓上它打开的还是浏览器页面——这样拍照和相册才能正常用。</li>
-        </ol>
-      </section>
+      {/* #347：判断不了平台时不臆断，两个平台入口都在，学生可手动跳到自己的步骤。 */}
+      <p className="hint install-switch" data-testid="install-switch">
+        <a href="#install-ios">我用 iPhone</a>
+        <span aria-hidden="true"> · </span>
+        <a href="#install-android">我用安卓</a>
+      </p>
+      {platform === 'android' ? <>{android}{ios}</> : <>{ios}{android}</>}
       <p className="hint">{props.invitation
         ? '如果从主屏幕打开后要你登录，重新输入自己的邀请码就好（或者再扫一次老师给的二维码），学习记录都还在。'
         : '如果主屏幕上的错题本打开后让你重新连接，请大人再给一个新链接，粘贴进去就好。'}</p>
