@@ -348,6 +348,10 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .candidate-source-toggle { display: block; width: 100%; min-height: 44px; border: 0; border-radius: 12px; background: var(--sel-line); color: inherit; font: inherit; }
 .candidate-source-link { display: inline-block; margin-top: 6px; min-height: 44px; line-height: 44px; font-size: 15px; }
 .candidate-stem { margin: 0 0 8px; }
+/* #360 你写的：标签单独一行，正文保留换行；表格沿用 stem-table-wrap，窄屏横向滑动。 */
+.candidate-work-line { margin: 0 0 8px; line-height: 1.5; }
+.candidate-detail .stem-text { overflow-wrap: anywhere; }
+.candidate-detail .candidate-work-label { margin: 0 0 2px; }
 .candidate-select { display: flex; align-items: flex-start; gap: 12px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--sel-line); }
 .candidate-select p { margin: 2px 0 0; }
 /* #292: single delete sits below the select card, separated by its own divider; the confirm sheet still guards it. */

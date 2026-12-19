@@ -66,7 +66,34 @@ function looseCells(line: string): string[] | null {
   return cells.length >= 3 && cells.every(cell => cell && !OPERATOR_CELL.test(cell)) ? cells : null;
 }
 
-export function stemBlocks(text: string): StemBlock[] {
+/** 候选详情里的行内公式保持原文。先保护公式里的竖线，再让 splitRow 处理转义和空单元格。 */
+function protectMathPipes(line: string): string {
+  return line.replace(/\$(?!\s)[^$]*[^\s$]\$(?!\d)/g, formula => formula.replace(/\|/g, '\\|'));
+}
+
+function candidateCells(line: string, header = true): string[] | null {
+  if (!line.includes('|')) return null;
+  const row = protectMathPipes(line.trim());
+  const bounded = outerPipes(row);
+  if (!bounded && (row.startsWith('|') || row.endsWith('|'))) return null;
+  const body = (bounded ? row.slice(1, -1) : row).trim();
+  // 分隔符两侧只能有空白或另一根竖线（空单元格）。避免把「求 |x| 的值」拆成三格。
+  const plain = body.replace(/\\\|/g, 'x');
+  if (!plain.includes('|') || /[^\s|]\||\|[^\s|]/.test(plain) || SUBQUESTION_START.test(body) || SENTENCE_END.test(body)) return null;
+  const cells = splitRow(row);
+  if (cells.length < 3 || cells.some(cell => OPERATOR_CELL.test(cell))) return null;
+  // 缺少外框和分隔行时，需要明确的数据列。整除链和带空白的绝对值仍作原文显示。
+  if (!bounded) {
+    if (/[=<>≤≥+\-−]$/.test(cells[0]!)) return null;
+    if (header && cells.every(cell => /^\d+$/.test(cell))) return null;
+    if (!header && cells.slice(1).some(cell => cell && !/\d/.test(cell))) return null;
+  }
+  return cells;
+}
+
+export function stemBlocks(text: string, options?: { looseBlanks?: boolean }): StemBlock[] {
+  const candidate = options?.looseBlanks === true;
+  const parseRow = candidate ? (line: string) => splitRow(protectMathPipes(line)) : splitRow;
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks: StemBlock[] = [];
   let pending: string[] = [];
@@ -78,15 +105,21 @@ export function stemBlocks(text: string): StemBlock[] {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]!;
     const align = line.includes('|') && index + 1 < lines.length ? delimiterAlign(lines[index + 1]!) : null;
-    const head = align ? splitRow(line) : null;
+    const head = align ? parseRow(line) : null;
     if (!align || !head || head.length !== align.length) {
-      const first = looseCells(line);
-      const second = first && index + 1 < lines.length ? looseCells(lines[index + 1]!) : null;
-      if (!first || !second || second.length !== first.length) { pending.push(line); continue; }
+      const first = candidate ? candidateCells(line) : looseCells(line);
+      if (!first?.some(Boolean)) { pending.push(line); continue; }
+      const piped = outerPipes(line);
+      const nextRow = (row: string) => {
+        if (!candidate) return looseCells(row);
+        return outerPipes(row) === piped ? candidateCells(row, false) : null;
+      };
+      const second = nextRow(lines[index + 1] ?? '');
+      if (!second || second.length !== first.length) { pending.push(line); continue; }
       flush();
       const rows: string[][] = [second];
       index += 2;
-      for (let cells = looseCells(lines[index] ?? ''); cells?.length === first.length; cells = looseCells(lines[index] ?? '')) {
+      for (let cells = nextRow(lines[index] ?? ''); cells?.length === first.length; cells = nextRow(lines[index] ?? '')) {
         rows.push(cells);
         index += 1;
       }
@@ -101,7 +134,7 @@ export function stemBlocks(text: string): StemBlock[] {
     while (index < lines.length) {
       const row = lines[index]!;
       if (!row.includes('|') || (piped && !outerPipes(row))) break;
-      const cells = splitRow(row);
+      const cells = parseRow(row);
       if (cells.length !== head.length) break;
       rows.push(cells);
       index += 1;

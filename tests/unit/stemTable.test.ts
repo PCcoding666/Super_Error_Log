@@ -119,6 +119,112 @@ describe('pipe rows without a delimiter row (what the model wrote on a real phot
   });
 });
 
+describe('#360 opt-in looseBlanks: blank cells in delimiter-less rows (candidate detail only)', () => {
+  const BLANKS = [
+    '观察下表：',
+    '|  | 周一 | 周二 |',
+    '| 上午 | 语文 | 数学 |',
+    '| 下午 |  | 英语 |',
+    '答：下午第一节为空。',
+  ].join('\n');
+
+  it('draws leading and inner blank cells as real cells, first row as the header', () => {
+    const blocks = stemBlocks(BLANKS, { looseBlanks: true });
+    expect(blocks.map(block => block.kind)).toEqual(['text', 'table', 'text']);
+    expect(blocks[1]).toEqual({
+      kind: 'table',
+      head: ['', '周一', '周二'],
+      align: [null, null, null],
+      rows: [['上午', '语文', '数学'], ['下午', '', '英语']],
+    });
+    expect(blocks[0]).toEqual({ kind: 'text', text: '观察下表：' });
+    expect(blocks[2]).toEqual({ kind: 'text', text: '答：下午第一节为空。' });
+  });
+
+  it('keeps a trailing blank cell written with outer pipes', () => {
+    const [table] = stemBlocks('| x | 1 | 2 | 3 |\n| y |  | 4 |  |', { looseBlanks: true });
+    expect(table).toMatchObject({ kind: 'table', head: ['x', '1', '2', '3'], rows: [['y', '', '4', '']] });
+  });
+
+  it('stays text by default, so other views and summaries keep the strict semantics', () => {
+    expect(stemBlocks(BLANKS).every(block => block.kind === 'text')).toBe(true);
+    expect(withoutTableRows(BLANKS)).toBe(BLANKS);
+    expect(questionExcerpt(BLANKS)).toBe(BLANKS.slice(0, 80));
+  });
+
+  it('GFM tables with blank cells keep working with and without the opt-in', () => {
+    const gfm = '| a | b | c |\n|---|---|---|\n| 1 |  | 3 |';
+    for (const options of [undefined, { looseBlanks: true }]) {
+      const [table] = stemBlocks(gfm, options);
+      expect(table).toMatchObject({ kind: 'table', head: ['a', 'b', 'c'], rows: [['1', '', '3']] });
+    }
+  });
+
+  it('still reads delimiter-less rows without blanks when the opt-in is on', () => {
+    const [table] = stemBlocks('年入流量X | 40 < X < 80 | X > 120\n发电机台数 | 1 | 3', { looseBlanks: true });
+    expect(table).toMatchObject({ kind: 'table', head: ['年入流量X', '40 < X < 80', 'X > 120'], rows: [['发电机台数', '1', '3']] });
+  });
+
+  it('keeps adjacent empty cells in bounded rows and accepts an empty data row after a clear header', () => {
+    const text = '|| U/V | I/A | P/W ||\n|| 3 | 0.2 | 0.6 ||\n||||||';
+    expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{
+      kind: 'table', head: ['', 'U/V', 'I/A', 'P/W', ''],
+      rows: [['', '3', '0.2', '0.6', ''], ['', '', '', '', '']],
+    }]);
+    // 原有摘要把前两行当作普通无分隔行表格，最后一行仍保留原文。
+    expect(questionExcerpt(text)).toBe('||||||');
+  });
+
+  it('keeps pipes inside inline math and escaped text in their own cells', () => {
+    for (const divider of ['', '|---|---|---|\n']) {
+      const text = '| x | $|x|$ | 备注 |\n' + divider + '| -1 | $|x-1|$ | a \\| b |\n| 2 | $\\vert x\\vert$ | a \\mid b |';
+      expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{
+        kind: 'table', head: ['x', '$|x|$', '备注'],
+        rows: [['-1', '$|x-1|$', 'a | b'], ['2', '$\\vert x\\vert$', 'a \\mid b']],
+      }]);
+    }
+  });
+
+  it('keeps distinct prices in separate GFM cells', () => {
+    const text = '| 项目 | 甲 | 乙 |\n| --- | --- | --- |\n| 单价 | $5 | $8 |';
+    expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{ kind: 'table', rows: [['单价', '$5', '$8']] }]);
+  });
+
+  it('never treats consecutive absolute values or divisibility expressions as student tables', () => {
+    for (const text of [
+      '求 |x| 的值\n求 |y| 的值',
+      '当 x ≥ 0 时 |x| + 1 = x + 1\n当 x < 0 时 |x| + 1 = -x + 1',
+      '由 |x| = 2\n得 |x| = -2',
+      '求 | x | 的值\n求 | y | 的值',
+      '求 | x - 1 | 的值\n求 | y + 2 | 的值',
+      '令 y = |x| + 1\n令 z = |x| - 2',
+      '1 | 2 | 4\n2 | 4 | 8',
+      'a | b | c\nd | e | f',
+      'a| b | c\nd| e | f',
+      '|x| + 1 = |y|\n|u| + 2 = |v|',
+    ]) {
+      expect(stemBlocks(text, { looseBlanks: true }), text).toEqual([{ kind: 'text', text }]);
+    }
+  });
+
+  it('does not mistake absolute values, prose, divisibility, tight pipes or all-blank rows for tables', () => {
+    for (const text of [
+      '|x-1|+|y|=3\n|x-1| = |y+2|',
+      '求 | x | + | y | 的最小值。\n求 | x | - | y | 的最大值。',
+      '(1) 若 2 | a\n(2) 若 3 | b',
+      'a | b\nc | d',
+      '年入流量X | 40 | 80 | 120',
+      '|  |  |  |\n|  |  |  |',
+      '|1|2|3|\n|4|5|6|',
+      'a | b | c\nd | e',
+      'a | + | b\nc | - | d',
+      '(1) x | 1 | 2\n(2) y | 3 | 4',
+    ]) {
+      expect(stemBlocks(text, { looseBlanks: true }), text).toEqual([{ kind: 'text', text }]);
+    }
+  });
+});
+
 describe('withoutTableRows / questionExcerpt', () => {
   it('drops the whole table, including header and delimiter, but keeps prose', () => {
     expect(withoutTableRows(QUESTION_10).split('\n')).toEqual([
