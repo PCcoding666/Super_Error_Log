@@ -36,7 +36,7 @@ const SOLUTION = [
   `| 步骤 | 说明 | 公式 |\n| --- | --- | --- |\n| 移项 | 合并同类项 | $${longTex(510, T.table)}$ |`,
 ].join('\n');
 const SCANNED = `转写：$${longTex(410, T.scanInline)}$。\n\n$$${longTex(440, T.scanBlock)}$$`;
-const INSIGHT: ItemInsight = { state: 'ready', answer: ANSWER, solution: SOLUTION, warnings: [], figureUrl: null };
+const INSIGHT: ItemInsight = { state: 'ready', answer: ANSWER, solution: SOLUTION, warnings: [], figures: [], figureUrl: null };
 const DETAIL: ItemDetailResponse = {
   item: { id: 'syn-275', shortId: null, subject: '数学', grade: '初中', chapter: '代数式', knowledgeTags: [], excerpt: PAPER, thumb: '', intakeDay: '2026-01-01' },
   questionText: PAPER, badge: 'ok', textOnly: true, revision: null, images: [], work: [], marking: [], sourceAnswers: [],
