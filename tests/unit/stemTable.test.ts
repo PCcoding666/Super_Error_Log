@@ -233,6 +233,32 @@ describe('#360 opt-in looseBlanks: blank cells in delimiter-less rows (candidate
       expect(stemBlocks(text, { looseBlanks: true }), text).toEqual([{ kind: 'text', text }]);
     }
   });
+
+  it('keeps a single-letter variable cell in a delimiter-less data row', () => {
+    for (const head of [['x', '1', '2', '3'], ['x', '−2', '0', '1.5']]) {
+      const text = [head.join(' | '), 'y | 2 | m | 6', 'z | a+b | -4 | 6'].join('\n');
+      expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{
+        kind: 'table', head, rows: [['y', '2', 'm', '6'], ['z', 'a+b', '-4', '6']],
+      }]);
+    }
+  });
+
+  it('keeps row labels and blank cells alongside symbolic data', () => {
+    const text = 'x | -1 | 0 | 1\n频数 | 2 | | m\nf(x) | a×b | 3 | 4';
+    expect(stemBlocks(text, { looseBlanks: true })).toMatchObject([{
+      kind: 'table', rows: [['频数', '2', '', 'm'], ['f(x)', 'a×b', '3', '4']],
+    }]);
+  });
+
+  it('keeps a later symbolic row but stops before same-width absolute-value prose', () => {
+    for (const tail of ['当 x ≥ 2 时 | x - 2 | = x - 2', '若 | t | + 1 = 4', '求 | x | 最小值']) {
+      const text = `x | 1 | 2\ny | 3 | 4\nz | a+b | 5\n${tail}`;
+      expect(stemBlocks(text, { looseBlanks: true }), tail).toMatchObject([
+        { kind: 'table', head: ['x', '1', '2'], rows: [['y', '3', '4'], ['z', 'a+b', '5']] },
+        { kind: 'text', text: tail },
+      ]);
+    }
+  });
 });
 
 describe('withoutTableRows / questionExcerpt', () => {

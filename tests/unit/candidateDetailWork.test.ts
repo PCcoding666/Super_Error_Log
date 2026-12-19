@@ -78,6 +78,16 @@ describe('#360 候选答案：宽松表格允许空格，标签与过期提示�
     expect(html).not.toContain('| 上午 | 语文 |');
   });
 
+  it('renders single-letter and symbolic answer cells as a real table without swallowing prose', () => {
+    const text = 'x | 1 | 2\ny | 2 | m\nz | a+b | 5\n当 x ≥ 2 时 | x - 2 | = x - 2';
+    const html = render(detail({ answers: [{ text, source: 'manual', stale: false, claimedSource: null, fromPhoto: false }] }));
+    expect(html).toContain('<th>x</th>');
+    expect(html).toContain('<tr><td>y</td><td>2</td><td>m</td></tr>');
+    expect(html).toContain('<tr><td>z</td><td>a+b</td><td>5</td></tr>');
+    expect(html).toContain('当 x ≥ 2 时 | x - 2 | = x - 2');
+    expect(html).not.toContain('<td>当 x ≥ 2 时</td>');
+  });
+
   it('still renders a GFM table with a delimiter row', () => {
     const html = render(detail({ answers: [{ text: '| a | b |\n|---|---|\n| 1 |  |', source: 'ai', stale: false, claimedSource: null, fromPhoto: false }] }));
     expect(html).toContain('AI 给的');

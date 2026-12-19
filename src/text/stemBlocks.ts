@@ -56,6 +56,12 @@ const SUBQUESTION_START = /^(?:[(（][0-9一二三四五六七八九十ⅠⅡⅢ
 const SENTENCE_END = /[。？！；?!;]$/u;
 const OPERATOR_CELL = /^[+\-−–×÷*/=<>≤≥≠±·,，.。;；:：]+$/u;
 
+// 「x | −2 | 0 | 1.5」有行标签和数值列，和「1 | 2 | 4」这样的整除链区分开。
+const NUMERIC_CELL = /^[+−-]?\d+(?:\.\d+)?$/;
+function isNumericTableHeader(cells: string[]): boolean {
+  return !NUMERIC_CELL.test(cells[0]!) && cells.slice(1).every(cell => NUMERIC_CELL.test(cell));
+}
+
 /** 没有分隔行的竖线分隔行：「空格|空格」隔开、至少 3 个非空格；外侧的 | 可有可无。 */
 function looseCells(line: string): string[] | null {
   let body = line.trim();
@@ -71,7 +77,7 @@ function protectMathPipes(line: string): string {
   return line.replace(/\$(?!\s)[^$]*[^\s$]\$(?!\d)/g, formula => formula.replace(/\|/g, '\\|'));
 }
 
-function candidateCells(line: string, header = true): string[] | null {
+function candidateCells(line: string, mode: 'header' | 'data' | 'numeric' = 'header'): string[] | null {
   if (!line.includes('|')) return null;
   const row = protectMathPipes(line.trim());
   const bounded = outerPipes(row);
@@ -85,8 +91,12 @@ function candidateCells(line: string, header = true): string[] | null {
   // 无外框时保留普通文字列，但不把整除链、绝对值的上下文或半截算式当作数据。
   if (!bounded) {
     if (/[=<>≤≥+\-−]$/.test(cells[0]!) || cells.some(cell => /^(?:的|[=<>≤≥])/.test(cell))) return null;
-    if (header && cells.every(cell => /^\d+$/.test(cell))) return null;
-    if (!header && cells.slice(1).some(cell => /^[a-z]$|[=<>≤≥×÷*]|\S\s*[+\-−]/i.test(cell))) return null;
+    if (mode === 'header' && cells.every(cell => /^\d+$/.test(cell))) return null;
+    // 数值表头下的 m、a+b 可以是数据。保留首列标签，只检查后面的格子，
+    // 避免把「若 | t | + 1 = 4」「求 | x | 最小值」等正文并入表格。
+    const values = cells.slice(1);
+    const symbolicData = mode === 'numeric' && values.every(cell => !/[=<>≤≥\p{Script=Han}]|^[×÷*]|^[+−-]\s/u.test(cell));
+    if (mode !== 'header' && !symbolicData && values.some(cell => /^[a-z]$|[=<>≤≥×÷*]|\S\s*[+\-−]/i.test(cell))) return null;
   }
   return cells;
 }
@@ -110,9 +120,10 @@ export function stemBlocks(text: string, options?: { looseBlanks?: boolean }): S
       const first = candidate ? candidateCells(line) : looseCells(line);
       if (!first?.some(Boolean)) { pending.push(line); continue; }
       const piped = outerPipes(line);
+      const numericHeader = candidate && !piped && isNumericTableHeader(first);
       const nextRow = (row: string) => {
         if (!candidate) return looseCells(row);
-        return outerPipes(row) === piped ? candidateCells(row, false) : null;
+        return outerPipes(row) === piped ? candidateCells(row, numericHeader ? 'numeric' : 'data') : null;
       };
       const second = nextRow(lines[index + 1] ?? '');
       if (!second || second.length !== first.length) { pending.push(line); continue; }
