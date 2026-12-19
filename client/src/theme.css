@@ -529,6 +529,29 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 .item-section ion-label > ion-button { margin: 0 0 6px; }
 .text-edit { padding: 16px 20px; }
 .text-edit ion-textarea { --background: var(--ion-item-background); --padding-start: 12px; --padding-end: 12px; --padding-top: 10px; --padding-bottom: 10px; border-radius: 12px; font-size: 17px; }
+/* #344 题干编辑「对照原卷」：折叠入口 + 裁图/整页/整题切换。全部用主题变量，明暗模式自适应；
+   控件紧凑、可换行，360/390/430px 不横向溢出；保存在固定标题栏，不会被图片顶掉。
+   来源选择是原生 button（IonButton 影子按钮的 aria-pressed 序列化有障碍），选中/未选中都用主题色 token，
+   深色下选中底用 primary-shade 保证白字对比度 ≥ 4.5:1；点按高度 44px。 */
+.question-compare { margin-top: 14px; }
+.question-compare-toggle { display: flex; align-items: center; gap: 8px; width: 100%; padding: 10px 12px; border: .5px solid var(--sel-line); border-radius: 12px; background: var(--ion-item-background); color: var(--ion-text-color); font-size: 15px; line-height: 1.35; text-align: start; cursor: pointer; }
+.question-compare-toggle ion-icon { flex: none; font-size: 18px; color: var(--ion-color-primary); }
+.question-compare-toggle .question-compare-chevron { margin-inline-start: auto; color: var(--sel-muted); }
+.question-compare-sources { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.question-compare-source { appearance: none; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; margin: 0; padding: 6px 16px; border: 1px solid var(--sel-line); border-radius: 999px; background: var(--ion-item-background); color: var(--ion-text-color); font: inherit; font-size: 13px; font-weight: 600; line-height: 1.3; cursor: pointer; touch-action: manipulation; }
+.question-compare-source[aria-pressed="true"] { border-color: var(--ion-color-primary); background: var(--ion-color-primary); color: var(--ion-color-primary-contrast); }
+.question-compare-source:active { opacity: .72; }
+.question-compare-source:focus-visible { outline: 3px solid var(--ion-color-primary); outline-offset: 2px; }
+@media (prefers-color-scheme: dark) {
+  .question-compare-source[aria-pressed="true"] { border-color: var(--ion-color-primary-shade); background: var(--ion-color-primary-shade); }
+}
+.question-compare-pager { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 8px 0; }
+.question-compare-pager ion-button { margin: 0; }
+.question-compare-count { font-size: 14px; color: var(--sel-muted); }
+.question-compare-empty { margin: 8px 0; font-size: 14px; line-height: 1.45; }
+.question-compare-note { margin: 8px 0 0; font-size: 13px; line-height: 1.45; }
+.question-compare-photo { margin-top: 10px; }
+.question-compare-photo .item-photo { width: 100%; margin: 0; border-radius: 16px; }
 .item-remove { margin: 24px 20px; }
 .note-sheet, .solution { padding: 20px; }
 .note-sheet h2 { margin: 0 0 12px; font-size: 20px; }
