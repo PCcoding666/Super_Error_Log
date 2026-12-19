@@ -67,15 +67,21 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
     const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false });
     expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figure: { kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>' } });
-    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v5', maxTokens: 16384 });
+    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v6', maxTokens: 16384 });
     // #235：explain 阶段必须携带 strict json_schema，防止 qwen4-max 在 json_object 下返回数组。
     expect(requests.at(-1)?.response_format).toEqual(EXPLAIN_RESPONSE_FORMAT);
     // 不再让模型推测错因（#213）：提示词里没有 mistake / cause；模型多给了也丢掉。
     const system = String((requests.at(-1)?.messages as Array<{ role: string; content: unknown }>)[0]!.content);
     expect(system).toContain('solution');
+    expect(system).toContain('最后一个能验证的正确步骤');
+    expect(system).toContain('为什么能想到下一步');
+    expect(system).toContain('nextSteps');
+    expect(system).toContain('空白、看不清');
+    expect(system).toContain('第一处不成立');
     expect(system).not.toMatch(/mistake|cause|错因/);
     const sent = JSON.stringify(requests.at(-1)?.messages);
     expect(sent).toContain('x = 2');
+    expect(sent).toContain('confidence');
     expect(sent).toContain('x = 1/2');
     expect(sent).toContain('data:image/jpeg;base64,');
   });
