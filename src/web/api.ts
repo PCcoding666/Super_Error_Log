@@ -112,7 +112,7 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
       // 按小问下发（#331）：kind none 的小问 url 为 null、caption 给理由；figureUrl 兼容小程序，取第一张可渲染的图。
       const figures = insight.figures.map((figure, index) => ({
         part: figure.part,
-        caption: figure.caption ?? null,
+        caption: figure.kind === 'solid' ? null : figure.caption ?? null, // 立体图说明已在 iframe 内 #cap 显示，外层置空避免重复。
         url: figure.kind === 'none' ? null : figureUrl(figure, index),
       }));
       const renderable = firstRenderableFigure(insight.figures);

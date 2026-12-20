@@ -382,6 +382,8 @@ test('详情页：立体图由程序画，能拖动旋转', async ({ page }) => 
   const figure = sheet.frameLocator('[data-testid="solution-figure"]');
   await expect(figure.locator('#s line')).not.toHaveCount(0);
   await expect(figure.locator('#cap')).toHaveText('【mock】红线是 BD');
+  // 图内已有说明，外层卡片不再重印同一句。
+  await expect(sheet.getByTestId('solution-figure-card')).not.toContainText('【mock】红线是 BD');
   const before = await figure.locator('#s circle').first().getAttribute('cx');
   // svg 默认只在画出来的面上接指针。外接矩形中心是空白，按在那里不会开始拖动。
   // 按下落在面上，松手落在图下方的说明上：这段位移不在图上，要靠 setPointerCapture 送回 svg。

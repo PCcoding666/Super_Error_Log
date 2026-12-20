@@ -529,7 +529,7 @@ describe('按小问的交互图（#331）', () => {
 
   it('toItemInsight + figureUrlFor：每小问各自的地址（序号与哈希不同），kind none 的地址为 null', async () => {
     const item = seed(evidence([WORK]));
-    const html = { part: '(1)', kind: 'html' as const, html: '<svg id="a"></svg>', caption: null };
+    const html = { part: '(1)', kind: 'html' as const, html: '<svg id="a"></svg>', caption: '平面图' };
     const solid = { part: '(2)', kind: 'solid' as const, points: { A: [0, 0, 0], B: [1, 0, 0], C: [0, 1, 0] } as Record<string, [number, number, number]>, edges: [['A', 'B'], ['B', 'C'], ['C', 'A']] as Array<[string, string]>, highlights: [], faces: [], caption: '三角形' };
     const none = { part: '(3)', kind: 'none' as const, caption: '纯计算，看图无益' };
     stub.insight = { ...INSIGHT, figures: [html, solid, none] };
@@ -537,6 +537,7 @@ describe('按小问的交互图（#331）', () => {
     const view = toItemInsight(insightState(item), false, figureUrlFor(item));
     if (view.state !== 'ready') throw new Error('expected ready');
     expect(view.figures.map(f => f.part)).toEqual(['(1)', '(2)', '(3)']);
+    expect(view.figures.map(f => f.caption)).toEqual(['平面图', null, '纯计算，看图无益']);
     expect(view.figures[2]).toEqual({ part: '(3)', caption: '纯计算，看图无益', url: null });
     const url0 = view.figures[0]!.url!;
     const url1 = view.figures[1]!.url!;
