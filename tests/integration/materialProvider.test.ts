@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import sharp from 'sharp';
-import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, VERIFY_REGION_NOTE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, READ_UNCERTAINTIES_NOTE, SET_LOCATE_MAX_EDGE, VERIFY_REGION_NOTE, VERIFY_UNCERTAINTIES_NOTE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
 import { markOutcome } from '../../src/materials/markText.js';
 import { MAX_SET_PAGES } from '../../src/materials/setLimits.js';
 import { MAX_INPUT_TOKEN_RESERVATION, reserveImageTokens } from '../../src/ai/chatClient.js';
@@ -158,7 +158,7 @@ describe('grounded material provider protocol', () => {
     const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
     expect(result.fragments.map(x => [x.role, x.text, x.check])).toEqual([['question', 'visible q', 'passed'], ['student_work', 'visible w', 'passed']]);
     expect(result.fragments.every(x => x.sourceHash === source.sourceHash)).toBe(true);
-    expect(result.runs.every(r => r.promptVersion === 'material-v1.6')).toBe(true);
+    expect(result.runs.every(r => r.promptVersion === 'material-v1.7')).toBe(true);
     expect(f.requests[0]!.messages[0]!.content).toContain('不要外包schema');
   });
 
@@ -246,6 +246,125 @@ describe('grounded material provider protocol', () => {
     expect(result.fragments[0]!.uncertainties).toContain(marker);
   });
 
+  // #377: read and both verify calls carry the substantive-only uncertainties guidance; locate never does.
+  // The teacher_mark read keeps READ_MARK_NOTE alongside the new guidance.
+  it('carries uncertainties guidance on read and primary/recovered verify, never on locate (#377)', async () => {
+    type GuidanceContext = ReturnType<typeof context> & { uncertaintiesInstruction?: string; markInstruction?: string; schema?: { uncertainties?: string[] } };
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') { send(res, response(body, [candidate('q-main', 'question', 0), candidate('m-aux', 'teacher_mark', 1)])); return; }
+      if (c.operation === 'verify' && c.candidate?.key === 'q-main') {
+        // A deduction mark seen elsewhere triggers the recovered verify call.
+        send(res, { candidateKey: 'q-main', check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [],
+          regions: [{ candidateKey: null, role: 'teacher_mark', box: { x: 0.8, y: 0.5, width: 0.1, height: 0.05 }, text: '-1', number: '1', subpart: null, check: null, uncertainties: [] }] });
+        return;
+      }
+      send(res, response(body));
+    });
+    await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const reads = f.requests.filter(request => context(request).operation === 'read').map(request => context(request) as GuidanceContext);
+    expect(reads).toHaveLength(2);
+    expect(reads.map(read => read.candidate?.key).sort()).toEqual(['m-aux', 'q-main']);
+    for (const read of reads) {
+      expect(read.uncertaintiesInstruction).toBe(READ_UNCERTAINTIES_NOTE);
+      expect(read.schema?.uncertainties?.[0]).toContain('substantive');
+      expect(read.schema?.uncertainties?.[0]).toContain('[]');
+    }
+    const markRead = reads.find(read => read.candidate?.key === 'm-aux')!;
+    const questionRead = reads.find(read => read.candidate?.key === 'q-main');
+    expect(markRead.markInstruction).toBe(READ_MARK_NOTE);
+    expect(questionRead).toBeDefined();
+    expect(questionRead).not.toHaveProperty('markInstruction');
+    const verifies = f.requests.filter(request => context(request).operation === 'verify').map(request => context(request) as GuidanceContext);
+    expect(verifies).toHaveLength(3);
+    expect(verifies.map(verify => verify.candidate?.key).sort()).toEqual(['m-aux', 'q-main', 'recovered_1']);
+    for (const verify of verifies) {
+      expect(verify.uncertaintiesInstruction).toBe(VERIFY_UNCERTAINTIES_NOTE);
+      expect(verify.schema?.uncertainties?.[0]).toContain('substantive');
+      expect(verify.schema?.uncertainties?.[0]).toContain('MUST be []');
+    }
+    for (const request of f.requests) {
+      const c = context(request) as GuidanceContext;
+      if (c.operation === 'locate') expect(c).not.toHaveProperty('uncertaintiesInstruction');
+    }
+    // The guidance names no stage, keeps the teacher_mark exception, and demands [] for a clear/passed region.
+    for (const note of [READ_UNCERTAINTIES_NOTE, VERIFY_UNCERTAINTIES_NOTE]) {
+      expect(note).not.toMatch(/初中|高中|小学/);
+      expect(note).toContain('区域里没有老师批改');
+      expect(note).toContain('[]');
+    }
+    expect(VERIFY_UNCERTAINTIES_NOTE).toContain('passed');
+    expect(VERIFY_UNCERTAINTIES_NOTE).toContain('complete');
+  });
+
+  // #377: the multi-page locate-set call is an inventory, not a read or verify: no uncertainties guidance there.
+  it('never puts read/verify uncertainties guidance into locate-set (#377)', async () => {
+    type GuidanceContext = ReturnType<typeof context> & { uncertaintiesInstruction?: string };
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate-set') { send(res, { pages: [{ assetId: source.assetId, document, candidates: [candidate('q', 'question')], warnings: [] }] }); return; }
+      send(res, { ...response(body), source: c.source });
+    });
+    await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({
+      assetId: source.assetId, revision: 1, bytes: await image(), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2 },
+      pages: [{ assetId: 'paper', pageIndex: 1, pageKind: 'paper', bytes: await image() }, { assetId: source.assetId, pageIndex: 2, pageKind: null, bytes: await image() }],
+    }, new AbortController().signal);
+    const contexts = f.requests.map(request => context(request) as GuidanceContext);
+    expect(contexts.some(c => c.operation === 'locate-set')).toBe(true);
+    for (const c of contexts) {
+      if (c.operation === 'locate-set') expect(c).not.toHaveProperty('uncertaintiesInstruction');
+      else expect(c.uncertaintiesInstruction).toBe(c.operation === 'read' ? READ_UNCERTAINTIES_NOTE : VERIFY_UNCERTAINTIES_NOTE);
+    }
+  });
+
+  // #377: the guidance changes wording only. Any non-empty uncertainties — even a harmless confirmed
+  // detail — still blocks passed, whether it came from read or from an otherwise fully passed verify.
+  it.each([
+    { label: 'read uncertainties', readUncertainties: ['字迹模糊无法辨认'], verifyUncertainties: [] as string[], marker: '字迹模糊无法辨认' },
+    { label: 'harmless verify remarks', readUncertainties: [] as string[], verifyUncertainties: ['区域清晰完整，背景为横线纸'], marker: '区域清晰完整，背景为横线纸' },
+  ])('keeps interpretVerify strict: $label downgrades a fully passed check to low (#377)', async ({ readUncertainties, verifyUncertainties, marker }) => {
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'read') { send(res, { candidateKey: c.candidate!.key, text: 'visible q', uncertainties: readUncertainties }); return; }
+      if (c.operation === 'verify') { send(res, { candidateKey: c.candidate!.key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: verifyUncertainties, regions: [] }); return; }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(result.fragments[0]!.check).toBe('low');
+    expect(result.fragments[0]!.uncertainties).toContain(marker);
+  });
+
+  // #377: recoverMarks keeps its gate too. A recovered region stating passed with non-empty uncertainties
+  // is low, never passed; a decisive cross still gets its own verify, which cannot rescue it with remarks.
+  it('keeps recoverMarks strict: a recovered passed region with uncertainties stays low (#377)', async () => {
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'verify' && c.candidate?.key === 'q') {
+        send(res, { candidateKey: 'q', check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [], regions: [
+          { candidateKey: null, role: 'teacher_mark', box: { x: 0.8, y: 0.5, width: 0.1, height: 0.05 }, text: '×', number: '1', subpart: null, check: 'passed', uncertainties: ['批改痕迹边缘模糊'] },
+          { candidateKey: null, role: 'correction', box: { x: 0.2, y: 0.6, width: 0.2, height: 0.05 }, text: '订正', number: '1', subpart: null, check: 'passed', uncertainties: ['订正字迹模糊'] },
+        ] });
+        return;
+      }
+      if (c.operation === 'verify' && String(c.candidate?.key).startsWith('recovered_')) {
+        // The recovered cross is re-checked and again states passed, but with a substantive remark.
+        send(res, { candidateKey: c.candidate!.key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: ['框内批改不完整'], regions: [] });
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    // The correction never gets a verify of its own: recoverMarks itself downgraded passed + remarks to low.
+    expect(result.fragments.find(item => item.role === 'correction' && item.text === '订正')).toMatchObject({ check: 'low', uncertainties: ['订正字迹模糊'] });
+    // The decisive cross was re-checked once; its passed-with-remarks answer is still low, not passed.
+    const recoveredChecks = f.requests.filter(request => context(request).operation === 'verify' && String(context(request).candidate?.key).startsWith('recovered_'));
+    expect(recoveredChecks).toHaveLength(1);
+    const cross = result.fragments.find(item => item.role === 'teacher_mark' && item.text === '×')!;
+    expect(cross.check).toBe('low');
+    expect(cross.uncertainties).toContain('框内批改不完整');
+    expect(result.fragments.filter(item => item.role === 'teacher_mark' && item.check === 'passed')).toEqual([]);
+  });
+
   it('cancels the active HTTP request and does not issue later requests', async () => {
     const f = await local(() => {}); const controller = new AbortController();
     const running = createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, controller.signal);
@@ -299,8 +418,8 @@ describe('grounded material provider protocol', () => {
     expect(later.length).toBeGreaterThan(0);
     expect(later.every(request => (request.messages[1]!.content as { type: string }[]).filter(part => part.type === 'image_url').length === 1)).toBe(true);
     expect(later.every(request => JSON.stringify(request.messages).includes(MULTI_PAGE_READ_NOTE))).toBe(true);
-    expect(result.runs[0]?.promptVersion).toBe('material-v1.6');
-    expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.6')).toBe(true);
+    expect(result.runs[0]?.promptVersion).toBe('material-v1.7');
+    expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.7')).toBe(true);
   });
 
   // #372: the cap is exactly 15 pages. The fake model inventories every page it sees, so one locate-set

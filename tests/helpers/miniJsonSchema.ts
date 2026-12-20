@@ -11,6 +11,8 @@ export type SchemaNode = {
   additionalProperties?: boolean;
   items?: SchemaNode;
   enum?: unknown[];
+  /** Model-facing prose only (#377); never part of validation. */
+  description?: string;
 };
 function typeMatches(type: string, value: unknown): boolean {
   switch (type) {

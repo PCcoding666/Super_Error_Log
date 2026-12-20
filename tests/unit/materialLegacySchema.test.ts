@@ -295,3 +295,52 @@ describe('legacy schemas are strict-mode shaped and encode no value rules (#220)
     expect(Object.keys(verifyRoot.properties!).sort()).toEqual(['candidateKey', 'check', 'coverage', 'regions', 'roleMatches', 'textMatches', 'uncertainties']);
   });
 });
+
+/**
+ * #377: uncertainties descriptions tell the model that only substantive obstacles belong there and a
+ * clear / fully passed region must answer []. The shared STRING_LIST_JSON_SCHEMA (locate warnings)
+ * stays untouched, and no description may name a school stage.
+ */
+describe('uncertainties descriptions carry substantive-only semantics (#377)', () => {
+  const readUncertainties = readRoot.properties!.uncertainties!;
+  const verifyUncertainties = verifyRoot.properties!.uncertainties!;
+  const recoveredUncertainties = verifyRoot.properties!.regions!.items!.properties!.uncertainties!;
+
+  it('read, verify and recovered uncertainties descriptions are non-empty, substantive-only, [] when clear/passed, and stage-free', () => {
+    for (const [name, node] of [['read', readUncertainties], ['verify', verifyUncertainties], ['recovered', recoveredUncertainties]] as const) {
+      expect(typeof node.description, `${name} description`).toBe('string');
+      expect(node.description!.length, `${name} description non-empty`).toBeGreaterThan(0);
+      expect(node.description, `${name} substantive-only`).toMatch(/substantive/i);
+      expect(node.description, `${name} empty when clear`).toContain('[]');
+      expect(node.description, `${name} no harmless remarks`).toMatch(/never harmless/i);
+      expect(node.description, `${name} stage-free`).not.toMatch(/初中|高中|小学/);
+    }
+    // read keeps the READ_MARK_NOTE exception: a teacher_mark crop without a visible mark is substantive.
+    expect(readUncertainties.description).toMatch(/clear and completely readable/i);
+    expect(readUncertainties.description).toContain('teacher_mark');
+    expect(readUncertainties.description).toContain('区域里没有老师批改');
+    // verify ties the mandatory [] to the fully passed combination.
+    expect(verifyUncertainties.description).toMatch(/passed/i);
+    expect(verifyUncertainties.description).toMatch(/complete/i);
+    expect(verifyUncertainties.description).toMatch(/textMatches/i);
+    expect(verifyUncertainties.description).toMatch(/roleMatches/i);
+    // recovered regions judge only themselves.
+    expect(recoveredUncertainties.description).toMatch(/this recovered region only/i);
+    expect(recoveredUncertainties.description).toMatch(/clear and unambiguous/i);
+  });
+
+  it('descriptions do not change the uncertainties shapes: still plain string arrays', () => {
+    for (const node of [readUncertainties, verifyUncertainties, recoveredUncertainties]) {
+      expect(node.type).toBe('array');
+      expect(node.items).toEqual({ type: 'string' });
+    }
+  });
+
+  it('locate and locate-set warnings keep the shared STRING_LIST_JSON_SCHEMA without a description', () => {
+    const shared = { type: 'array', items: { type: 'string' } };
+    expect(locateRoot.properties!.warnings).toEqual(shared);
+    expect(setPageNode.properties!.warnings).toEqual(shared);
+    expect(Object.hasOwn(locateRoot.properties!.warnings!, 'description')).toBe(false);
+    expect(Object.hasOwn(setPageNode.properties!.warnings!, 'description')).toBe(false);
+  });
+});
