@@ -18,6 +18,7 @@ import { checkAnswerConsistency } from '../ai/answerConsistency.js';
 import type { Insight } from '../ai/evidence.js';
 import type { InsightProvider } from '../ai/provider.js';
 import { getDb, newId, now } from '../db/connection.js';
+import { stageForItem, type Stage } from '../classification/itemCategories.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { getLearningContext, getLearningSource, learningImageFragments, learningIncluded, materialStoreForItem } from '../learning/sources.js';
 import { readFragmentImage } from '../materials/media.js';
@@ -137,6 +138,10 @@ function stateFor(itemId: string, basis: Basis): InsightState {
   if (priority.some(entry => entry.itemId === itemId && (entry.manual || record.failures < AUTO_ATTEMPTS))) return { state: 'queued' };
   if (requested.has(itemId) && record.failures < AUTO_ATTEMPTS) return { state: 'queued' };
   const limited = rateLimited(itemId);
+  // 限流期间 GET 状态与 POST 重试一致（#330 审查 round 3）：返回 failed/rateLimited，不再说「none（会生成）」。
+  // 已接受边缘（round 4，不改行为）：限流即 failed 的 UI 语义——学生短暂看到「失败/限流」而非「排队」，
+  // 与 POST 重试一致、语义可辩护。
+  if (limited) return { state: 'failed', rateLimited: true };
   if (record.failures >= AUTO_ATTEMPTS || (record.failures > 0 && limited)) return { state: 'failed', rateLimited: limited };
   return { state: record.failures > 0 ? 'queued' : 'none' };
 }
@@ -170,8 +175,21 @@ function recordInsight(itemId: string, hash: string, content: StoredInsight | nu
   try {
     getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
       .run(newId('ins'), itemId, hash, content ? JSON.stringify(content) : null, error, now());
-    audit(content ? 'item_insight_ready' : 'item_insight_failed', 'item', itemId);
+    if (content) {
+      // 墓碑行（学段变更丢弃的成功，hash 以 ':stage' 结尾）未服务，不进 ready 遥测（#330 审查 round 4）；正常行不变。
+      if (!hash.endsWith(':stage')) audit('item_insight_ready', 'item', itemId);
+    } else {
+      audit('item_insight_failed', 'item', itemId);
+    }
   } catch { /* 题目已不在 */ }
+}
+
+/** 读题目学段（#330）；题目已删除返回 null，走删除路径：不记失败、不耗尝试。 */
+function readStage(itemId: string): Stage | null {
+  try { return stageForItem(itemId); } catch (error) {
+    if (error instanceof Error && error.message === '题目不存在') return null;
+    throw error;
+  }
 }
 
 /** manual：学生点了重试；名额被前台抢走时原样排回去，不把学生的重试降成自动的。 */
@@ -179,11 +197,14 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
   running.set(itemId, basis.hash);
   try {
     await runWithTrace({ kind: 'insight', entityType: 'item', entityId: itemId }, async () => {
+      // 学段（#330）：题目分类 grade 优先，落库时已从学生档案 grade 取值；解法须落在该学段工具范围内。
+      const stage = readStage(itemId);
+      if (stage === null) { skipCurrentTrace(); return; } // 题目已删除：不记失败
       let content: StoredInsight | null = null;
       let error: string | null = null;
       try {
         const images = await questionImages(itemId);
-        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true };
+        const request = { context: basis.context, images, providedAnswers: basis.providedAnswers, background: true, stage };
         let value = (await explainer.explainItem(request)).value;
         // 答案栏和解题过程的结论对不上（#232）：这次记成失败（inconsistent），带上哪里不一致立即重解一次；
         // 还对不上也记失败，不给学生看、也不拿去做讲解视频。两次调用各记一行，自动尝试就此用完，不会再从头重来。
@@ -220,6 +241,18 @@ async function runInsight(itemId: string, basis: Basis, explainer: InsightProvid
           ruleCode: isRule ? 'explain.invalid_output' : null,
           ruleDetail: caught instanceof Error ? caught.message : undefined,
         });
+      }
+      // 生成期间学生改了分类学段（#330 审查）：只拦「成功结果的持久化」，排回去按新学段重生成；
+      // 本次已失败（model_failed/rule_failed）则保留原失败 trace 与失败行会计，不覆盖成 blocked。#232 重解与重试路径不受影响。
+      const stageNow = readStage(itemId);
+      if (stageNow === null) { skipCurrentTrace(); return; } // 题目已删除：不记失败
+      if (stageNow !== stage && content) {
+        setTraceOutcome({ outcome: 'blocked', ruleCode: 'insight.stage_changed', ruleDetail: `${stage} → ${stageNow}` });
+        // 丢弃的成功调用也进 6/小时账本（#330 审查 round 3）：以墓碑 hash 持久化——created_at 计数，
+        // 但永不匹配当前 hash、不会 served；失败路径保持原样（失败行按本次 basis hash 记账）。
+        recordInsight(itemId, `${basis.hash}:stage`, content, null);
+        prioritizeInsight(itemId);
+        return;
       }
       recordInsight(itemId, basis.hash, content, error);
     });
@@ -264,9 +297,10 @@ function eligibleItems(options: InsightQueueOptions, onlyWithoutInsight: boolean
   const days = options.backfillDays ?? 30;
   if (days <= 0) return [];
   const since = new Date(Date.now() - days * 86_400_000).toISOString();
+  // 墓碑行（basis_hash 以 ':stage' 结尾，学段变更失效）不算「已有解答」：快速补生成仍要按新学段重做（#330 审查 round 2）。
   return (getDb().prepare(`SELECT id FROM error_item WHERE student_id = ? AND created_at >= ?
     AND NOT (status = 'archived_not_worth_review' AND archived_reason = 'not_a_mistake')
-    ${onlyWithoutInsight ? 'AND NOT EXISTS (SELECT 1 FROM item_insight s WHERE s.item_id = error_item.id)' : ''}
+    ${onlyWithoutInsight ? "AND NOT EXISTS (SELECT 1 FROM item_insight s WHERE s.item_id = error_item.id AND s.basis_hash NOT LIKE '%:stage')" : ''}
     ORDER BY created_at DESC, id`).all(ensureStudentProfile().id, since) as Array<{ id: string }>).map(row => row.id);
 }
 

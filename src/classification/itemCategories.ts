@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { getDb } from '../db/connection.js';
+import { getDb, now } from '../db/connection.js';
 import { JUNIOR_CATALOG } from './juniorCatalog.js';
 import { matchPepChapter } from './pepTextbook.js';
-import { isStage, STAGE_REQUIRED_MESSAGE } from './stages.js';
+import { isStage, STAGE_REQUIRED_MESSAGE, type Stage } from './stages.js';
 
 export { STAGE_REQUIRED_MESSAGE, STAGES, isStage, stageChoices, type Stage } from './stages.js';
 export interface ItemCategory { grade: string; subject: string; chapter: string }
@@ -79,8 +79,25 @@ export function editItemCategory(db: DatabaseSync, studentId: string, itemId: st
   // override; an untouched prefilled chapter stays computed, so a stage change can reclassify it.
   const keep = (value: string, shown: string, override: string | null): string | null =>
     override === null && value === shown ? null : value;
-  db.prepare('UPDATE item_category SET grade=?,subject=?,chapter=?,updated_at=CURRENT_TIMESTAMP WHERE item_id=? AND student_id=?')
-    .run(grade, keep(subject.trim(), current.subject, stored.subject), keep(chapter.trim(), current.chapter, stored.chapter), itemId, studentId);
+  db.exec('SAVEPOINT edit_item_category');
+  try {
+    db.prepare('UPDATE item_category SET grade=?,subject=?,chapter=?,updated_at=? WHERE item_id=? AND student_id=?')
+      .run(grade, keep(subject.trim(), current.subject, stored.subject), keep(chapter.trim(), current.chapter, stored.chapter), now(), itemId, studentId);
+    if (grade !== current.grade) {
+      // 学段变了：派生缓存「墓碑化」——basis_hash 追加 ':stage'（当前/未来 hash 是 64 位 hex，永不匹配墓碑），
+      // 行保留，限流/配额账本不被抹掉（insight 6/小时按 created_at 计数、自动尝试按 null-content 行计数；
+      // explainer 5/天按 ready/superseded + ready_day 计数）。insightState/explainerState 按当前 hash 取行
+      // → 墓碑后 state none，后台按新学段重生成（#330 审查 round 2）。
+      // 证据、备注、答案照片、尝试计数与 ai_trace 不动；墓碑行的配音没有地方再播放，显式清掉 blob（账本行保留，round 3）。
+      db.prepare("UPDATE item_insight SET basis_hash = basis_hash || ':stage' WHERE item_id=?").run(itemId);
+      db.prepare("UPDATE item_explainer SET basis_hash = basis_hash || ':stage' WHERE item_id=?").run(itemId);
+      db.prepare('DELETE FROM item_explainer_audio WHERE explainer_id IN (SELECT id FROM item_explainer WHERE item_id=?)').run(itemId);
+    }
+    db.exec('RELEASE edit_item_category');
+  } catch (error) {
+    db.exec('ROLLBACK TO edit_item_category; RELEASE edit_item_category');
+    throw error;
+  }
   return null;
 }
 
@@ -127,4 +144,10 @@ export function categoryForItem(itemId: string): ItemCategory {
   const owner = db.prepare('SELECT student_id FROM error_item WHERE id=?').get(itemId) as {student_id:string}|undefined;
   if (!owner) throw new Error('题目不存在');
   return readItemCategory(db, owner.student_id, itemId)!;
+}
+
+/** 解答/讲解提示词用的学段（#330）：题目分类 grade（首次读取时从学生档案 grade 落库），异常值兜底初中。 */
+export function stageForItem(itemId: string): Stage {
+  const grade = categoryForItem(itemId).grade;
+  return isStage(grade) ? grade : '初中';
 }

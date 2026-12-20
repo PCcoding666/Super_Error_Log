@@ -72,7 +72,7 @@ function choiceScript(finalLetter: string): ExplainerScript {
 beforeAll(async () => {
   ensureStudentProfile();
   const ctx = { questionNumber: '7', questionText: QUESTION, subject: '物理' as const, chapter: '', knowledgeTags: [], questionType: '选择', requiresDiagram: false, observations: [], uncertainties: [] };
-  BASE_SCRIPT = (await new MockAiProvider().writeExplainerScript({ context: ctx, insight: { answer: 'B', solution: 's' }, background: true })).value as ExplainerScript;
+  BASE_SCRIPT = (await new MockAiProvider().writeExplainerScript({ context: ctx, insight: { answer: 'B', solution: 's' }, background: true, stage: '高中' })).value as ExplainerScript;
 });
 beforeEach(() => {
   clearPracticeFixtures();
