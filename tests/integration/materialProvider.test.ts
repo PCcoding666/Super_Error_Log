@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import http from 'node:http';
 import sharp from 'sharp';
-import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
+import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, VERIFY_REGION_NOTE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
 import { markOutcome } from '../../src/materials/markText.js';
 import { MAX_SET_PAGES } from '../../src/materials/setLimits.js';
 import { MAX_INPUT_TOKEN_RESERVATION, reserveImageTokens } from '../../src/ai/chatClient.js';
@@ -158,7 +158,7 @@ describe('grounded material provider protocol', () => {
     const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
     expect(result.fragments.map(x => [x.role, x.text, x.check])).toEqual([['question', 'visible q', 'passed'], ['student_work', 'visible w', 'passed']]);
     expect(result.fragments.every(x => x.sourceHash === source.sourceHash)).toBe(true);
-    expect(result.runs.every(r => r.promptVersion === 'material-v1.5')).toBe(true);
+    expect(result.runs.every(r => r.promptVersion === 'material-v1.6')).toBe(true);
     expect(f.requests[0]!.messages[0]!.content).toContain('不要外包schema');
   });
 
@@ -192,6 +192,55 @@ describe('grounded material provider protocol', () => {
     });
     const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
     expect(result.fragments[0]!.check).toBe('low'); expect(result.fragments[0]!.uncertainties).toContain('cut off');
+  });
+
+  // #375: verify sees the whole page but must judge only candidate.box. Both the primary candidate verify and
+  // the recovered-mark verify carry the region note; locate and read never do.
+  it('scopes verify to the candidate box: primary and recovered verify carry the region note, locate and read do not', async () => {
+    const verifyPassed = (key: string) => ({ candidateKey: key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] });
+    const f = await local((body, res) => {
+      const c = context(body);
+      if (c.operation === 'locate') { send(res, response(body, [candidate('q-main', 'question')])); return; }
+      if (c.operation === 'verify' && c.candidate?.key === 'q-main') {
+        // A separate deduction mark near a subpart of the same question, seen while checking the stem.
+        send(res, [verifyPassed('q-main'), { role: 'teacher_mark', text: '-1', number: '1', box: { x: 0.8, y: 0.5, width: 0.1, height: 0.05 } }]);
+        return;
+      }
+      send(res, response(body));
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    const verifies = f.requests.filter(request => context(request).operation === 'verify').map(request => context(request) as ReturnType<typeof context> & { verifyInstruction?: string });
+    expect(verifies).toHaveLength(2);
+    const primary = verifies.find(c => c.candidate?.key === 'q-main');
+    const recovered = verifies.find(c => c.candidate?.key === 'recovered_1');
+    expect(primary).toBeDefined(); expect(recovered).toBeDefined();
+    expect(primary!.verifyInstruction).toBe(VERIFY_REGION_NOTE);
+    expect(recovered!.verifyInstruction).toBe(VERIFY_REGION_NOTE);
+    for (const request of f.requests) {
+      const c = context(request);
+      if (c.operation === 'locate' || c.operation === 'read') expect(c).not.toHaveProperty('verifyInstruction');
+    }
+    // The note names no stage or grade.
+    expect(VERIFY_REGION_NOTE).not.toMatch(/初中|高中|小学/);
+    // The recovered deduction mark keeps its own passed check under the question it belongs to.
+    expect(result.fragments.find(item => item.role === 'teacher_mark' && item.text === '-1')).toMatchObject({ check: 'passed', number: '1' });
+  });
+
+  // #375: the region note guides the model, but interpretVerify's strict gates stay intact.
+  it.each([
+    { label: 'incomplete coverage', patch: { coverage: 'incomplete' }, marker: 'incomplete_coverage' },
+    { label: 'text mismatch', patch: { textMatches: false }, marker: 'text_mismatch' },
+    { label: 'role mismatch', patch: { roleMatches: false }, marker: 'role_mismatch' },
+    { label: 'non-empty uncertainties', patch: { uncertainties: ['another mark elsewhere on the page'] }, marker: 'another mark elsewhere on the page' },
+  ])('keeps the strict verify gate: $label can never become passed', async ({ patch, marker }) => {
+    const f = await local((body, res) => {
+      const value = response(body) as any;
+      if (context(body).operation === 'verify') Object.assign(value, { check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true, uncertainties: [] }, patch);
+      send(res, value);
+    });
+    const result = await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
+    expect(result.fragments[0]!.check).toBe('low');
+    expect(result.fragments[0]!.uncertainties).toContain(marker);
   });
 
   it('cancels the active HTTP request and does not issue later requests', async () => {
@@ -247,8 +296,8 @@ describe('grounded material provider protocol', () => {
     expect(later.length).toBeGreaterThan(0);
     expect(later.every(request => (request.messages[1]!.content as { type: string }[]).filter(part => part.type === 'image_url').length === 1)).toBe(true);
     expect(later.every(request => JSON.stringify(request.messages).includes(MULTI_PAGE_READ_NOTE))).toBe(true);
-    expect(result.runs[0]?.promptVersion).toBe('material-v1.5');
-    expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.5')).toBe(true);
+    expect(result.runs[0]?.promptVersion).toBe('material-v1.6');
+    expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.6')).toBe(true);
   });
 
   // #372: the cap is exactly 15 pages. The fake model inventories every page it sees, so one locate-set
