@@ -190,6 +190,7 @@ export function CandidateDetailModal(props: {
         <div>
           <b>勾选这道题</b>
           <p className="muted">{props.submitted ? (props.terminal && props.detail?.status !== 'verified' ? '已保存选择，但暂未收录。请重试或补拍清楚的照片。' : '已保存选择，校验通过后会加入错题本。') : '只是勾选，还不会加入错题本。'}</p>
+          {!showLegacy && !props.loading && !props.error && props.detail && !props.submitted ? <p className="muted">收录后，在错题本打开这道题，到「讲解视频」查看状态。</p> : null}
         </div>
       </div></section>}
       {/* #292: 单题删除与勾选分隔，放在详情底部；题号就在旁边，确认前不会动列表。 */}

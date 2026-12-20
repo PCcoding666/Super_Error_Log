@@ -66,6 +66,8 @@ test('terminal uncertain selection explains why it was not filed and how to reco
     await expect(sheet).toContainText('暂未收录');
     await expect(sheet).toContainText('补拍');
     await expect(sheet).not.toContainText('校验通过后会加入');
+    await expect(sheet.getByTestId('candidate-stem')).toContainText('看不清的条件');
+    await expect(sheet).not.toContainText('讲解视频');
     expect((await g.snapshot()).error_item).toHaveLength(0);
   } finally { await g.close(); }
 });
