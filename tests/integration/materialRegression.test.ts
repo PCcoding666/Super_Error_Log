@@ -202,6 +202,22 @@ describe('multi-page regression surfaces a dropped page (#374)', () => {
     expect(result.warnings).toContain('set_page_missing:2');
     expect(result.warnings).not.toContain('set_page_missing:1');
     expect(result.numbers).toEqual(['11']);
+    const summary = summarizeRegression([result], { startedAt: '2026-12-20T00:00:00.000Z', finishedAt: '2026-12-20T00:00:05.000Z', manifest: 'm.json', models: { material_extract: 'm' } });
+    expect(summary.totals.partial).toBe(1);
+    const md = regressionMarkdown(summary);
+    expect(md).toContain('部分完成');
+    expect(md).toContain('set_page_missing:2');
+  });
+
+  it('does not warn set_page_missing when a sibling page locate recovers the failed page', async () => {
+    // Page 1's own locate fails, but page 2's locate returns inventories for both pages.
+    const baseUrl = await stubSetModel(pageIndex => pageIndex === 1
+      ? { pages: [{ ...setInventory('setrec-p1', 1, '31'), candidates: 'not-a-list' }] }
+      : { pages: [setInventory('setrec-p1', 1, '31'), setInventory('setrec-p2', 2, '32')] });
+    const result = await runRegressionCase(twoPageCase('setrec', [await pageFile('setrec-1.jpg'), await pageFile('setrec-2.jpg')]), runOptions(baseUrl));
+    expect(result.status).toBe('ok');
+    expect(result.warnings.some(warning => warning.startsWith('set_page_missing'))).toBe(false);
+    expect(result.numbers).toEqual(['31', '32']);
   });
 
   it('accepts the wrapped [{pages:[…]}] locate-set shape and keeps both pages and their numbers', async () => {
