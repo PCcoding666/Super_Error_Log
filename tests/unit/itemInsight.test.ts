@@ -221,9 +221,9 @@ describe('解答状态给学生看的样子', () => {
     const view = toItemInsight({ state: 'ready', insight: { ...insight, figures }, requiresDiagram: false, images: 1 }, false, (figure, index) => `/fig/${index}?v=${figure.kind}`);
     if (view.state !== 'ready') throw new Error('expected ready');
     expect(view.figures).toEqual([
-      { part: '(1)', caption: null, url: '/fig/0?v=html' },
-      { part: '(2)', caption: '三角形', url: '/fig/1?v=solid' },
-      { part: '(3)', caption: '纯计算，看图无益', url: null },
+      { part: '(1)', kind: 'html', caption: null, url: '/fig/0?v=html' },
+      { part: '(2)', kind: 'solid', caption: '三角形', url: '/fig/1?v=solid' },
+      { part: '(3)', kind: 'none', caption: '纯计算，看图无益', url: null },
     ]);
     // 兼容字段指向第一张可渲染的图。
     expect(view.figureUrl).toBe('/fig/0?v=html');

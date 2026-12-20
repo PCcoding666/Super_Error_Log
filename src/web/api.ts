@@ -109,10 +109,11 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
         ...(state.requiresDiagram && state.images === 0 ? ['这题有图，但 AI 没看到照片，只看了文字。'] : []),
         ...(insight.uncertain ? [insight.uncertain] : []),
       ];
-      // 按小问下发（#331）：kind none 的小问 url 为 null、caption 给理由；figureUrl 兼容小程序，取第一张可渲染的图。
+      // 按小问下发（#331）：kind none 的小问 url 为 null、caption 给理由；caption 一律保留，solid 的外层重复由客户端按 kind 抑制；figureUrl 兼容小程序，取第一张可渲染的图。
       const figures = insight.figures.map((figure, index) => ({
         part: figure.part,
-        caption: figure.kind === 'solid' ? null : figure.caption ?? null, // 立体图说明已在 iframe 内 #cap 显示，外层置空避免重复。
+        kind: figure.kind,
+        caption: figure.caption ?? null,
         url: figure.kind === 'none' ? null : figureUrl(figure, index),
       }));
       const renderable = firstRenderableFigure(insight.figures);

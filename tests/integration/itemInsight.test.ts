@@ -537,8 +537,8 @@ describe('按小问的交互图（#331）', () => {
     const view = toItemInsight(insightState(item), false, figureUrlFor(item));
     if (view.state !== 'ready') throw new Error('expected ready');
     expect(view.figures.map(f => f.part)).toEqual(['(1)', '(2)', '(3)']);
-    expect(view.figures.map(f => f.caption)).toEqual(['平面图', null, '纯计算，看图无益']);
-    expect(view.figures[2]).toEqual({ part: '(3)', caption: '纯计算，看图无益', url: null });
+    expect(view.figures.map(f => f.caption)).toEqual(['平面图', '三角形', '纯计算，看图无益']);
+    expect(view.figures[2]).toEqual({ part: '(3)', kind: 'none', caption: '纯计算，看图无益', url: null });
     const url0 = view.figures[0]!.url!;
     const url1 = view.figures[1]!.url!;
     expect(url0).toMatch(new RegExp(`^/s/api/items/${item}/figure/0\\?v=[0-9a-f]{12}$`));

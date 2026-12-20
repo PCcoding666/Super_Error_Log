@@ -83,7 +83,8 @@ export function SolutionModal(props: {
         {ready.figures.map((figure, index) => <section key={`${figure.part}-${index}`} className="sheet-card solution-figure-card" data-testid="solution-figure-card">
           <h3>看图理解 · {figure.part}</h3>
           {figure.url ? <FigureFrame src={figure.url} /> : <p className="muted" data-testid="solution-figure-none">{figure.caption}</p>}
-          {figure.url && figure.caption ? <p className="muted">{figure.caption}</p> : null}
+          {/* solid 的说明已在 FigureFrame 内 #cap 显示，外层不重复；旧部署无 kind 时照旧显示。 */}
+          {figure.url && figure.caption && figure.kind !== 'solid' ? <p className="muted">{figure.caption}</p> : null}
         </section>)}
         <section className="sheet-card solution-steps-card" data-testid="solution-steps"><h3>解题过程</h3><Md text={ready.solution} /></section>
       </> : insight?.state === 'failed' ? <section className="sheet-card insight-failed">

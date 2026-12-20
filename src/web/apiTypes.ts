@@ -81,8 +81,9 @@ export type ItemInsight =
     /** 提醒：题目可能认错、AI 没看到照片、要对照原题核实的地方。 */
     warnings: string[];
     /** 按小问的交互图（#331）：part 是小问标识（如 "(1)"，整题一张图为 "整题"）；
-     * kind none 的小问 url 为 null，caption 是「无需图」的一句理由；有图时 caption 可为 null。 */
-    figures: Array<{ part: string; caption: string | null; url: string | null }>;
+     * kind none 的小问 url 为 null，caption 是「无需图」的一句理由；有图时 caption 可为 null（solid 的说明也在 iframe 内 #cap 显示）。
+     * kind 区分图的类型，客户端据此抑制 solid 的外层重复；旧部署可能缺省，缺省时外层 caption 照旧显示。 */
+    figures: Array<{ part: string; kind?: 'none' | 'solid' | 'html'; caption: string | null; url: string | null }>;
     /** 旧接口字段：第一张可渲染图的地址（小程序仍在用）；没有可渲染的图时为 null。 */
     figureUrl: string | null;
     trace?: DebugTraceBadge | null;

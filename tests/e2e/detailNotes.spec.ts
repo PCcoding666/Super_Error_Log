@@ -178,7 +178,7 @@ test('解答按小问配图（#331）：两小问各一张卡片，有图的跑 
   const twoParts: ItemInsight = {
     state: 'ready', answer: 'x = 4', solution: '移项得 x = 4。', warnings: [],
     figures: [
-      { part: '(1)', caption: null, url: `/s/api/items/${id}/figure/0?v=synthetic` },
+      { part: '(1)', kind: 'html', caption: '沿图中的虚线作高。', url: `/s/api/items/${id}/figure/0?v=synthetic` },
       { part: '(2)', caption: '纯代数小问，看图无益。', url: null },
     ],
     figureUrl: `/s/api/items/${id}/figure/0?v=synthetic`,
@@ -192,6 +192,7 @@ test('解答按小问配图（#331）：两小问各一张卡片，有图的跑 
   await expect(page.getByTestId('solution-figure-card')).toHaveCount(2);
   await expect(page.getByTestId('solution-figure-card').nth(0)).toContainText('看图理解 · (1)');
   await expect(page.getByTestId('solution-figure-card').nth(1)).toContainText('看图理解 · (2)');
+  await expect(page.getByTestId('solution-figure-card').first()).toContainText('沿图中的虚线作高。');
   // 有图的小问：只有一个 iframe（另一问声明无需图），沙箱页里的脚本真的跑起来了。
   await expect(page.locator('iframe[data-testid="solution-figure"]')).toHaveCount(1);
   await expect(page.frameLocator('[data-testid="solution-figure"]').locator('#t')).toContainText('mock 交互图已运行');
