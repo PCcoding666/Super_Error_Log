@@ -786,10 +786,20 @@ export function IntakePage(): ReactNode {
       } catch (caught) { notify(caught instanceof Error ? caught.message : '没加进去'); }
       await reload();
     }));
+    // #372：1–2 张缩略图仍内联在标题行；≥3 张时同一条 .intake-thumbs 移到标题行正下方、失败提示之上，
+    // 成为可触摸横滑的独立条（键盘可聚焦），320px 下 15 张也不挤占标题/状态/全选本题。顺序与尺寸不变。
+    const manyThumbs = group.thumbs.length >= 3;
+    const thumbs = group.thumbs.length ? <div
+      slot={manyThumbs ? undefined : 'start'}
+      className={manyThumbs ? 'intake-thumbs intake-thumbs-strip' : 'intake-thumbs'}
+      tabIndex={manyThumbs ? 0 : undefined}
+      role={manyThumbs ? 'group' : undefined}
+      aria-label={manyThumbs ? `本题照片，共 ${group.thumbs.length} 张，可左右滑动查看` : undefined}
+    >{group.thumbs.map(thumb => <img key={thumb.src} src={thumb.src} alt="" />)}</div> : null;
     return <section key={group.id} className="intake-photo" data-testid="intake-question-card" data-question={group.title}>
       <IonList inset lines="full">
         <IonItem lines="full" className="intake-head" detail={false}>
-          <div slot="start" className="intake-thumbs">{group.thumbs.map(thumb => <img key={thumb.src} src={thumb.src} alt="" />)}</div>
+          {manyThumbs ? null : thumbs}
           <IonLabel><h2>{group.title}</h2><p data-testid="intake-group-status">{group.grading ? `${group.status} · AI 正在批改` : group.status}</p></IonLabel>
           {displayed.length ? <button
             slot="end"
@@ -803,6 +813,7 @@ export function IntakePage(): ReactNode {
           >{pickState === 'all' ? '取消全选' : '全选本题'}</button> : null}
           {group.grading === true ? <IonSpinner slot="end" name="lines-small" /> : null}
         </IonItem>
+        {manyThumbs ? thumbs : null}
         {failedPhotos.map(photo => <IonItem key={photo.id} lines="none" className="intake-failure" data-testid="intake-group-failure">
           <IonLabel className="ion-text-wrap"><p className="tone-red">{photo.failure?.detail}</p><TraceBadge trace={photo.trace} /></IonLabel>
           {photo.failure?.retryable ? <IonButton slot="end" fill="clear" data-testid="intake-group-retry" onClick={() => { void api.retry(photo.id).then(reload).catch(caught => notify(caught instanceof Error ? caught.message : '没重试成功')); }}>重试</IonButton> : null}

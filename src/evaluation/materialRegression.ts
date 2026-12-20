@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { ChatOptions, ChatTrace } from '../ai/chatClient.js';
 import { markOutcome } from '../materials/learning.js';
+import { MAX_SET_PAGES } from '../materials/setLimits.js';
 import { createMaterialProvider, type ExtractedMaterial, type MaterialPageImage, type MaterialRequestExecutor } from '../materials/provider.js';
 import type { CapturePageKind, Extraction, Fragment } from '../materials/contracts.js';
 import { MODEL_CATALOG } from './catalog.js';
@@ -50,7 +51,7 @@ export function validateRegressionManifest(value: unknown): RegressionManifest {
     if (typeof c.title !== 'string' || !c.title.trim()) return fail(`${c.id} 缺少 title`);
     if (c.mode !== 'single' && c.mode !== 'multi') return fail(`${c.id} 的 mode 只能是 single 或 multi`);
     if (c.source !== 'generated' && c.source !== 'real') return fail(`${c.id} 的 source 只能是 generated 或 real`);
-    if (!Array.isArray(c.files) || !c.files.length || c.files.length > 8 || c.files.some(file => typeof file !== 'string' || !file.trim())) return fail(`${c.id} 的 files 必须是 1–8 个路径`);
+    if (!Array.isArray(c.files) || !c.files.length || c.files.length > MAX_SET_PAGES || c.files.some(file => typeof file !== 'string' || !file.trim())) return fail(`${c.id} 的 files 必须是 1–${MAX_SET_PAGES} 个路径`);
     if (c.mode === 'single' && c.files.length !== 1) return fail(`${c.id} 单页只能有一个文件`);
     if (c.source === 'real' && c.files.some(file => !(file as string).startsWith('local:'))) return fail(`${c.id} 是真实照片，只能用 local: 引用本机文件`);
     const kinds = c.pageKinds;

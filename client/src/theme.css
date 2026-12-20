@@ -289,7 +289,11 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-actions .intake-local-submit { min-height: 44px; margin: 0; font-size: 14px; --padding-start: 8px; --padding-end: 8px; }
 .intake-candidates { background: var(--ion-item-background); }
 .intake-thumbs { display: flex; gap: 4px; }
-.intake-thumbs img { width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: #e5e5ea; }
+.intake-thumbs img { width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: #e5e5ea; flex: none; }
+/* #372：≥3 张时同一条缩略图移到标题行下方独立横滑（尺寸不变，只滚动不挤压），标题/状态/全选本题
+   在 320px 保持可见可点；tabIndex=0 可聚焦，方向键滚动，焦点环走主题色。 */
+.intake-thumbs-strip { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; padding: 8px 16px; background: var(--ion-item-background); }
+.intake-thumbs-strip:focus-visible { outline: 3px solid var(--ion-color-primary); outline-offset: -3px; }
 /* #292：题干优先的候选行。左侧复选框单独表达本次勾选；轻量首行放题号、判断标签和查看详情，
    题干在下方用整个正文列、最多两行（大字允许增高）。无文字、明确提图或待复核的题另起一行可读裁图。 */
 .intake-candidate {

@@ -27,6 +27,15 @@ describe('regression page set manifest', () => {
     expect(manifest.cases.filter(c => c.source === 'real').every(c => c.files.every(file => file.startsWith('local:')))).toBe(true);
   });
 
+  it('allows replay of all 15 pages and rejects an oversized set before loading any files', () => {
+    const files = Array.from({ length: 15 }, (_, i) => `page-${i + 1}.jpg`);
+    const validate = (paths: string[]) => validateRegressionManifest({
+      version: 1, cases: [{ id: 'full', title: 'Full paper', files: paths, mode: 'multi', source: 'generated' }],
+    });
+    expect(validate(files).cases[0]!.files).toEqual(files);
+    expect(() => validate([...files, 'overflow.jpg'])).toThrow('1–15');
+  });
+
   it('rejects a real photo by repository path, duplicate ids and a single page with two files', () => {
     const base = { id: 'x', title: 't', files: ['a.jpg'], mode: 'single', source: 'generated' };
     expect(() => validateRegressionManifest({ version: 1, cases: [{ ...base, source: 'real' }] })).toThrow('local:');

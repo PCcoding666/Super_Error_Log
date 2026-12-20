@@ -13,7 +13,7 @@ export type CaptureHints = {
   captureMode?: CaptureMode;
   /** 1-based position in a multi-page submission. */
   pageIndex?: number;
-  /** How many pages the student submitted together. At most 8. */
+  /** How many pages the student submitted together. At most MAX_SET_PAGES (15, see setLimits.ts). */
   pageCount?: number;
   pageKind?: CapturePageKind;
 };

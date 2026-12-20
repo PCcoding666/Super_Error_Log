@@ -2,7 +2,7 @@ import { api } from './api';
 import { getToken, onSessionReset } from './auth';
 import { API_ORIGIN } from './config';
 
-export const MAX_SET_PAGES = 8;
+export const MAX_SET_PAGES = 15;
 export const MAX_UPLOAD_EDGE = 4096;
 export const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MODE_KEY = 'sel_mp_capture_mode';
