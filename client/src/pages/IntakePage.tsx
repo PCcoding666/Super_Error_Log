@@ -7,7 +7,7 @@ import type { IntakeCandidate, IntakeCandidateDetail, IntakeGroup, IntakePhoto, 
 import { INTAKE_SELECT_LIMIT, intakePickKey, pagePickState, prunePhotoPicks, selectDisplayedPage, selectionTotals } from '../../../src/web/intakeSelection';
 import { intakeSelectedLine } from '../lib/intakeBottomBar';
 import { applyCandidateHide, createDeleteQueue, deleteFailureMessage, matchDismissResult, reconcileHidden, restoreCandidateHide, type CandidateDeleteBatch } from '../lib/intakeDelete';
-import { createSubmitGate, finishButtonAriaLabel, finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, localSubmitLabel, lockedWhileFinishing, terminalLookup } from '../lib/intakeFinish';
+import { createSubmitGate, finishButtonAriaLabel, finishButtonLabel, finishIntake, finishPlanCount, intakeFinishPlan, localSubmitLabel, lockedWhileFinishing, stagedPagesNotice, terminalLookup } from '../lib/intakeFinish';
 import { canAddCandidate, failedGroupPhotos, focusScrollPlan, isFocusVerdict, orderCandidates, processLabel, readVerdict, showsVerdictGroups, verdictGroups, type OrderedCandidate } from '../lib/intakeVerdict';
 import { intakeActionableCounts, intakeExtraNumbers, intakeStatusText, partitionIntakePhotos } from '../lib/intakeGrouping';
 import { migratePhotoPicks, preselectBatchPicks, stablePickKey, uniqueSourceKeys } from '../lib/intakePreselect';
@@ -15,7 +15,7 @@ import { intakePickMemory } from '../lib/intakePickMemory';
 import { listedCandidate, rowVisual } from '../lib/intakeRow';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
 import { CaptureDock } from '../components/CaptureDock';
-import { useCaptureSession } from '../lib/captureSession';
+import { captureSession, useCaptureSession } from '../lib/captureSession';
 import { Problem } from '../components/Problem';
 import { StageGate } from '../components/StageGate';
 import { TraceBadge } from '../components/TraceBadge';
@@ -265,6 +265,8 @@ export function IntakePage(): ReactNode {
   // #128: the count lives in the main button; the separate line only shows for hidden picks.
   const selectedLine = intakeSelectedLine(totals.total, listReady ? totals.hidden : 0);
   const selectedText = selectedLine.text;
+  // #357: 托盘里还有未上传的照片时，全局完成明确禁用并说明张数与出路；勾选状态行照常保留，局部加入不受影响。
+  const stagedNotice = stagedPagesNotice(capture.pages.length);
 
   // 只丢掉这份列表里已经对不上的勾选。换筛选时看不见的照片留着，避免把别的页悄悄取消。
   // #288: 候选 id 变了（预览 → 正式、版本刷新）先把勾选按一一对应的来源迁过去；拆分 / 合并迁不动的提示重新勾选。
@@ -509,6 +511,9 @@ export function IntakePage(): ReactNode {
   // 主按钮：先把没提交的勾选按照片逐张交给现有的 api.select，全部成功才 finishBatch 回首页。
   // 任何一张失败就留在录入页，保留那一张的勾选并提示原因。pending 照常算成功，提示带到首页显示。
   const finish = (): Promise<void | undefined> => submit(async () => {
+    // #357: 托盘交给上传（take）后会被清空，只看托盘会漏掉请求中途交出去的照片：
+    // 记下开跑时的上传 key，收尾前出现任何新 key（哪怕已传完）都留在录入页，不关批、不跳转。
+    const uploadKeys = new Set(uploader.entries.map(entry => entry.key));
     const outcome = await finishIntake({
       plan: intakeFinishPlan(picksRef.current, listReady ? data?.photos ?? [] : []),
       selectLimit,
@@ -527,6 +532,9 @@ export function IntakePage(): ReactNode {
         setPicked({});
       },
       goHome: notice => navigate('/', { replace: true, state: notice ? { intakeNotice: notice } : null }),
+      // #357: 读实时托盘而不是按下按钮那一刻的快照：请求中途新拍的照片也不能被完成/跳转丢下。
+      stagedPages: () => captureSession.pages.length,
+      uploadsAdded: () => uploader.entries.some(entry => !uploadKeys.has(entry.key)),
     });
     if (!outcome.finished) await reload();
   });
@@ -888,9 +896,10 @@ export function IntakePage(): ReactNode {
         {finishing ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-finish-progress"><IonSpinner name="lines-small" /> 正在加入…</p> : null}
         {intakeUndo.count > 0 ? <IntakeRemovalUndo count={intakeUndo.count} onUndo={intakeUndo.undo} /> : null}
         <p className={selectedLine.visible ? 'intake-selected' : 'intake-selected intake-selected-quiet'} role="status" data-testid="intake-selected">{selectedText}</p>
+        {stagedNotice ? <p className="intake-selected" role="status" data-testid="intake-staged-notice">{stagedNotice}</p> : null}
         <div className="intake-bar">
           <CaptureDock placement="inline" />
-          <IonButton shape="round" size="large" className="intake-done" disabled={finishing} onClick={() => { void finish(); }} data-testid="intake-done" aria-label={finishButtonAriaLabel(finishCount)}><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
+          <IonButton shape="round" size="large" className="intake-done" disabled={finishing || !!stagedNotice} onClick={() => { void finish(); }} data-testid="intake-done" aria-label={finishButtonAriaLabel(finishCount, capture.pages.length)}><IonIcon icon={checkmark} slot="start" />{finishButtonLabel(finishCount)}</IonButton>
         </div>
       </div>
       <IonToast isOpen={!!toast} message={toast ?? ''} duration={toastMs} onDidDismiss={() => setToast(null)} />
