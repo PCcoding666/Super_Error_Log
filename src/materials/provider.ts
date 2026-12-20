@@ -51,7 +51,7 @@ export const READ_MARK_NOTE = '这个区域是老师的批改：text 只写老�
 /** #377: uncertainties is for substantive reading obstacles only; harmless remarks must not downgrade a clear region. */
 export const READ_UNCERTAINTIES_NOTE = 'uncertainties 只写影响文字读取的实质障碍：字迹模糊无法辨认、文字被裁切或截断、符号含糊有歧义、与图片不符等。区域清晰且完整可读时必须填 []，不要写无害的背景描述、排版说明或已确认的内容。teacher_mark 区域例外：区域里看不到老师批改时，必须在 uncertainties 里写明「区域里没有老师批改」，这是实质不确定性，仍要报告。';
 /** #377: a fully passed verification must carry no uncertainties; harmless observations are not obstacles. */
-export const VERIFY_UNCERTAINTIES_NOTE = 'uncertainties 只写影响文字准确性、区域完整性或角色判断的实质障碍：字迹模糊无法辨认、内容缺失或被裁切截断、文字或角色与图片不符等。当 check 为 passed、coverage 为 complete、textMatches 与 roleMatches 均为 true 时，uncertainties 必须填 []；不要写无害的观察、背景描述、排版说明或已确认的细节。teacher_mark 区域里看不到老师批改时，仍须在 uncertainties 里写明「区域里没有老师批改」。';
+export const VERIFY_UNCERTAINTIES_NOTE = 'uncertainties 只写影响文字准确性、区域完整性或角色判断的实质障碍：字迹模糊无法辨认、内容缺失或被裁切截断、文字或角色与图片不符等。当 check 为 passed、coverage 为 complete 或 null、textMatches 与 roleMatches 均为 true 时，uncertainties 必须填 []；不要写无害的观察、背景描述、排版说明或已确认的细节。teacher_mark 区域里看不到老师批改时，仍须在 uncertainties 里写明「区域里没有老师批改」。';
 /** Recovered marks that can settle a question get a check of their own; at most this many per page. */
 export const MAX_RECOVERED_VERIFIES = 12;
 export const LOCATE_MARK_NOTE = '可见的老师批改（红勾、红叉、圈出的选项、错、扣分）和学生手写必须各自输出区域：teacher_mark 框住批改痕迹，student_work 框住学生笔迹。只含选项（A/B/C/D）的一行并入该印刷题号的 question，不要另立一道同题号的题。';
@@ -564,7 +564,7 @@ export const VERIFY_JSON_SCHEMA = {
     check: { type: 'string', enum: [...VERIFY_CHECKS] },
     coverage: { type: ['string', 'null'], enum: [...VERIFY_COVERAGE, null] },
     textMatches: { type: 'boolean' }, roleMatches: { type: 'boolean' },
-    uncertainties: { ...STRING_LIST_JSON_SCHEMA, description: 'Substantive accuracy, completeness or role obstacles only: illegible text, missing or cut-off content, text/role mismatch. MUST be [] when check is passed, coverage is complete, textMatches is true and roleMatches is true; never harmless observations, background descriptions or confirmed details.' },
+    uncertainties: { ...STRING_LIST_JSON_SCHEMA, description: 'Substantive accuracy, completeness or role obstacles only: illegible text, missing or cut-off content, text/role mismatch, or a missing teacher mark in a teacher_mark crop (report 区域里没有老师批改). MUST be [] when check is passed, coverage is complete or null, textMatches is true and roleMatches is true; never harmless observations, background descriptions or confirmed details.' },
     regions: {
       type: 'array', items: RECOVERED_REGION_JSON_SCHEMA,
       description: 'Teacher marks, student work or corrections seen elsewhere on the page that are not this region; [] if none.',

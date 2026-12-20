@@ -264,14 +264,17 @@ describe('grounded material provider protocol', () => {
     await createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct }).extract({ assetId: 'asset', revision: 1, bytes: await image(), hints: {} }, new AbortController().signal);
     const reads = f.requests.filter(request => context(request).operation === 'read').map(request => context(request) as GuidanceContext);
     expect(reads).toHaveLength(2);
+    expect(reads.map(read => read.candidate?.key).sort()).toEqual(['m-aux', 'q-main']);
     for (const read of reads) {
       expect(read.uncertaintiesInstruction).toBe(READ_UNCERTAINTIES_NOTE);
       expect(read.schema?.uncertainties?.[0]).toContain('substantive');
       expect(read.schema?.uncertainties?.[0]).toContain('[]');
     }
     const markRead = reads.find(read => read.candidate?.key === 'm-aux')!;
+    const questionRead = reads.find(read => read.candidate?.key === 'q-main');
     expect(markRead.markInstruction).toBe(READ_MARK_NOTE);
-    expect(reads.find(read => read.candidate?.key === 'q-main')).not.toHaveProperty('markInstruction');
+    expect(questionRead).toBeDefined();
+    expect(questionRead).not.toHaveProperty('markInstruction');
     const verifies = f.requests.filter(request => context(request).operation === 'verify').map(request => context(request) as GuidanceContext);
     expect(verifies).toHaveLength(3);
     expect(verifies.map(verify => verify.candidate?.key).sort()).toEqual(['m-aux', 'q-main', 'recovered_1']);
