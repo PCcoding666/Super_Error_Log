@@ -577,6 +577,8 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 .note-sheet pre, .solution pre { margin: 0; white-space: pre-wrap; font: inherit; line-height: 1.6; }
 .solution-badge { display: inline-block; margin: 0 0 12px; padding: 3px 10px; border-radius: 999px; background: rgba(120, 120, 128, 0.12); font-size: 13px; color: var(--sel-muted); }
 .solution .item-hint { margin: 0 0 12px; }
+.solution-guide { border-bottom: 1px solid var(--ion-color-light-shade); padding-bottom: 10px; }
+.solution-guide summary { color: var(--ion-color-primary); font-weight: 600; cursor: pointer; padding: 12px 0; }
 
 /* ---------- #250：SolutionModal & CandidateDetailModal iOS 分组卡片 ---------- */
 .solution-modal ion-content, .candidate-detail-modal ion-content { --background: #f2f2f7; }

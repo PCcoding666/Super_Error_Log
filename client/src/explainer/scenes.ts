@@ -61,8 +61,11 @@ export function buildStage(root: HTMLElement, script: ExplainerScript, tl: Timel
     appendCaption(span, line.sub);
     cap.appendChild(span);
     captions.appendChild(cap);
-    const out = next && next.start - line.end < 0.9 ? next.start - 0.02 : line.end + 0.35;
-    engine.anim(cap, [{ opacity: 0, transform: 'translateY(14px) scale(.97)' }, { opacity: 1, transform: 'none' }], line.start - 0.06, 0.16, 'out');
+    // #359：极短句（<0.11s）的渐入/渐隐必须在 line.end 前收完，否则停在提问处会把上句半渐隐的字幕冻在当前问题后面。
+    // 渐隐起点收进 next.end - 0.13（0.12s 时长恰在 next.end 前 0.01s 收完）；渐入仅对极短句缩短。
+    // 时间轴保证句间 ≥0.2s，故渐隐仍晚于本句渐入结束（单调）；正常长度字幕时序不变。
+    const out = next && next.start - line.end < 0.9 ? Math.min(next.start - 0.02, next.end - 0.13) : line.end + 0.35;
+    engine.anim(cap, [{ opacity: 0, transform: 'translateY(14px) scale(.97)' }, { opacity: 1, transform: 'none' }], line.start - 0.06, Math.min(0.16, line.end - line.start + 0.05), 'out');
     engine.anim(cap, [{ opacity: 1 }, { opacity: 0 }], out, 0.12, 'linear');
   });
 

@@ -3,6 +3,7 @@
  * 只放类型，不放实现：客户端用 Bundler 解析直接引用这个文件。
  */
 import type { ExplainerScript } from '../explainer/script.js';
+import type { NextStep } from '../ai/evidence.js';
 
 /** requestId：这次请求的编号（响应头 x-sel-request-id 同一个值）；页面上显示成「错误编号」，排查时在服务器日志里按它找。 */
 export interface ApiError { error: { code: string; message: string; requestId?: string } }
@@ -76,6 +77,8 @@ export type ItemInsight =
     state: 'ready';
     /** 各小问的最终答案（可含 $…$ 公式）。 */
     answer: string;
+    /** 每个待完成的小问的引导。旧解答没有此字段。 */
+    nextSteps?: NextStep[];
     /** Markdown 解题过程，公式用 $…$ / $$…$$。 */
     solution: string;
     /** 提醒：题目可能认错、AI 没看到照片、要对照原题核实的地方。 */

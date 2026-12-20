@@ -146,7 +146,7 @@ export interface ExplainerProvider {
 /** stage：学生学段（#330），与 insight 请求同源；讲解按 insight 的学段解法讲。 */
 export interface ExplainerRequest {
   context: LearningContext;
-  insight: { answer: string; solution: string };
+  insight: Pick<Insight, 'answer' | 'solution' | 'nextSteps'>;
   fixErrors?: string[];
   background: boolean;
   stage: Stage;

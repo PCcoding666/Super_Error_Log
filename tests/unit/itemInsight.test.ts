@@ -22,6 +22,34 @@ describe('详情页 AI 解答的契约', () => {
     expect(validateInsight(valid)).toEqual(valid);
   });
 
+  it('逐问引导只保留起点、问题和理由，旧解答可读，已完成的题可无引导', () => {
+    const step = { part: '第（2）问', start: '已列出平方关系。', question: '哪些数平方后是 121？', why: '先把括号看成一个数，再用题目条件判断正负。' };
+    const insight = validateInsight({ ...valid, nextSteps: [{ ...step, cause: '不得转发', remark: '不得转发' }] });
+    expect(insight.nextSteps).toEqual([step]);
+    expect(toItemInsight({ state: 'ready', insight, images: 1, requiresDiagram: false }, false)).toMatchObject({ nextSteps: [step] });
+    expect(validateInsight({ ...valid, nextSteps: [] }).nextSteps).toEqual([]);
+    expect(() => validateInsight({ ...valid, nextSteps: [{ ...step, why: ' ' }] })).toThrow();
+  });
+
+  it('逐问引导最多 10 条：10 条原样保留、11 条拒绝，strict schema 只约束形状 (#359)', () => {
+    // 讲解脚本最多 40 句且末句不能带 hint，每条引导要占提问+理由两句：引导上限与 #331 每小问预算一致。
+    const steps = (n: number) => Array.from({ length: n }, (_, i) => ({
+      part: `第（${i + 1}）问`, start: `R359 起点 ${i + 1}`, question: `R359 第 ${i + 1} 问先动哪一步？`, why: `R359 理由 ${i + 1}`,
+    }));
+    const ten = steps(10);
+    expect(validateInsight({ ...valid, nextSteps: ten }).nextSteps).toEqual(ten);
+    expect(() => validateInsight({ ...valid, nextSteps: steps(11) })).toThrow();
+    const root = EXPLAIN_JSON_SCHEMA as JsonSchemaNode;
+    const nextSteps = root.properties?.nextSteps;
+    // 仓库约定（同 fastExtractSchema / materialLegacySchema）：strict schema 只编码形状，条数上限归 validateInsight 与提示词。
+    expect(nextSteps?.type).toBe('array');
+    expect(nextSteps?.items?.type).toBe('object');
+    expect(Object.hasOwn(nextSteps ?? {}, 'maxItems'), 'strict schema must not encode maxItems').toBe(false);
+    // 旧缓存没有 nextSteps、空数组仍合法；超限是拒绝，不是静默截断。
+    expect(validateInsight(valid).nextSteps).toBeUndefined();
+    expect(validateInsight({ ...valid, nextSteps: [] }).nextSteps).toEqual([]);
+  });
+
   it('答案或解题过程为空、超长都判失败', () => {
     expect(() => validateInsight({ ...valid, answer: ' ' })).toThrow();
     expect(() => validateInsight({ ...valid, solution: '' })).toThrow();
@@ -120,7 +148,7 @@ describe('详情页 AI 解答的契约', () => {
   it('explain strict json_schema：顶层强制为对象、所有对象节点闭合、拒绝数组与回显输入 (#235)', () => {
     const root = EXPLAIN_JSON_SCHEMA as JsonSchemaNode;
     expect(root.type).toBe('object');
-    expect(root.required).toEqual(['solution', 'answer', 'uncertain', 'figures']);
+    expect(root.required).toEqual(['nextSteps', 'solution', 'answer', 'uncertain', 'figures']);
     const nodes = collectObjectNodes(root);
     expect(nodes.length).toBeGreaterThanOrEqual(4);
     for (const node of nodes) {

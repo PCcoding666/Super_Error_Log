@@ -61,7 +61,8 @@ export function ItemPage(): ReactNode {
     setValues(options.includes(next.chapter) ? next : { ...next, chapter: '' });
   };
   const [traceKind, setTraceKind] = useState<'work' | 'marking' | null>(null);
-  const [solutionOpen, setSolutionOpen] = useState(false);
+  // 关闭引导时保留原内容，避免收起动画中闪出答案。
+  const [solution, setSolution] = useState({ open: false, guided: false });
   const [textEdit, setTextEdit] = useState<TextEdit | null>(null);
   const [deleting, setDeleting] = useState<ItemAnswerPhoto | null>(null);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
@@ -355,7 +356,10 @@ export function ItemPage(): ReactNode {
 
         <h2 className="item-section-title">正确答案</h2>
         <IonList inset lines="full" className="item-section">
-          <IonItem className="detail-status" button detail onClick={() => setSolutionOpen(true)} data-testid="item-answer">
+          {ready?.nextSteps?.length ? <IonItem className="detail-status" button detail onClick={() => setSolution({ open: true, guided: true })} data-testid="item-guide">
+            <IonLabel className="ion-text-wrap">下一步怎么想？<p><span className="detail-note">从已知步骤开始，按需看提示</span></p></IonLabel>
+          </IonItem> : null}
+          <IonItem className="detail-status" button detail onClick={() => setSolution({ open: true, guided: false })} data-testid="item-answer">
             <IonLabel className="ion-text-wrap">查看答案和解题过程<p><span className="detail-note">{answerNote}</span></p><TraceBadge trace={insight?.trace} label="解答" /></IonLabel>
             {insight?.state === 'failed' && insight.retryable ? <IonButton slot="end" size="small" onClick={event => { event.stopPropagation(); retryInsight(); }} data-testid="insight-retry">重试</IonButton> : null}
           </IonItem>
@@ -449,7 +453,8 @@ export function ItemPage(): ReactNode {
           </section>)}
         </div></IonContent>
       </IonModal>
-      <SolutionModal open={solutionOpen} onClose={() => setSolutionOpen(false)} insight={insight} sourceAnswers={data?.sourceAnswers ?? []} answerPhotos={data?.answerPhotos ?? []}
+      <SolutionModal open={solution.open} guided={solution.guided} onContinue={() => setSolution({ open: true, guided: false })}
+        onClose={() => setSolution(current => ({ ...current, open: false }))} insight={insight} sourceAnswers={data?.sourceAnswers ?? []} answerPhotos={data?.answerPhotos ?? []}
         imageLoads={imageLoads}
         onEditSource={data?.editable ? trace => editRecognized('参考答案', trace.id, trace.text, TEXT_HINT) : undefined}
         onViewPhoto={photo => view({ url: photo.imageUrl, fullUrl: photo.imageUrl, title: '答案照片' })}

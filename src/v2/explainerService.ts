@@ -1,8 +1,8 @@
 /**
  * 学生端详情页：讲解短视频（浏览器里播放）。服务器只产「脚本 JSON + 每句一条配音」，不产视频文件、不跑 ffmpeg/无头浏览器。
- * 内容只讲这道题怎么解：原题 → 详细解题过程（选择题加逐项分析）→ 答案（2026-12-07 维护者决定，不要停顿、避坑、小挑战、「3 天后」结尾）。
+ * 连续讲解与交互模式共用同一份脚本和配音。是否在提问后等待，由学生端决定。
  * 全部在后台排队做，一次一条；只在 AI 解答（item_insight）就绪后生成，脚本答案必须和解答一致。
- * 按「解答答案/过程 + 题干」指纹缓存：解答改了旧讲解自然失效。每个学生每个北京自然日最多 5 条（失败不计）。
+ * 按「解答答案/过程 + 题干 + 逐问引导」指纹缓存。每个学生每个北京自然日最多 5 条（失败不计）。
  * 失败自动再试一次（共 2 次），还不行等学生点重试。脚本、音频只给学生本人看：audit 只记 ID。
  */
 import { createHash } from 'node:crypto';
@@ -10,6 +10,8 @@ import { config } from '../config.js';
 import { getExplainerProvider } from '../ai/index.js';
 import { AiError } from '../ai/errors.js';
 import type { ExplainerProvider } from '../ai/provider.js';
+import type { NextStep } from '../ai/evidence.js';
+import { originalWork } from '../ai/teaching.js';
 import { synthesizeLine, type SynthesizedAudio } from '../ai/tts.js';
 import { getDb, newId, now } from '../db/connection.js';
 import { categoryForItem, stageForItem, type Stage } from '../classification/itemCategories.js';
@@ -25,8 +27,7 @@ import type { ItemExplainer } from '../web/apiTypes.js';
 import { readRateLimitReset, recordAiTrace, runWithTrace, setTraceErrorOutcome, setTraceOutcome, skipCurrentTrace } from '../observability/aiTrace.js';
 import { isDebugStudent } from '../observability/debugMode.js';
 
-/** 改了提示词或输入形状就升版本，旧缓存随之失效。 */
-const BASIS_VERSION = 'explainer-v2';
+const BASIS_VERSION = 'explainer-v3';
 /** 后台自动尝试次数（每个内容版本）；用完了等学生点重试。 */
 const AUTO_ATTEMPTS = 2;
 const TTS_RETRIES = 2;
@@ -56,7 +57,7 @@ export interface ExplainerQueueOptions {
 }
 
 interface Row { id: string; item_id: string; basis_hash: string; status: 'queued' | 'generating' | 'ready' | 'failed' | 'superseded'; stage: string | null; script_json: string | null; error: string | null; attempts: number; ready_day: string | null; created_at: string; updated_at: string }
-interface Basis { hash: string; answer: string; solution: string; context: LearningContext }
+interface Basis { hash: string; answer: string; solution: string; nextSteps?: NextStep[]; context: LearningContext }
 
 let queue: { options: ExplainerQueueOptions; timer: NodeJS.Timeout | null } | null = null;
 let draining: Promise<void> | null = null;
@@ -147,9 +148,16 @@ function basisOf(itemId: string): Basis | null {
   if (insight.state !== 'ready') return null;
   const current = getLearningContext(itemId);
   if (!current?.context.questionText.trim()) return null;
-  const { answer, solution } = insight.insight;
-  const hash = createHash('sha256').update(JSON.stringify([BASIS_VERSION, answer, solution, current.context.questionText])).digest('hex');
-  return { hash, answer, solution, context: current.context };
+  const { answer, solution, nextSteps } = insight.insight;
+  const content = [answer, solution, current.context.questionText];
+  const digest = (inputs: unknown[]) => createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+  let hash = digest([BASIS_VERSION, ...content, nextSteps ?? originalWork(current.context)]);
+  // 旧版视频从未引用原作。题干和解答未改时继续播放已付费成片，不触发重新生成。
+  if (nextSteps === undefined) {
+    const legacy = digest(['explainer-v2', ...content]);
+    if (latestRow(itemId, legacy)?.status === 'ready') hash = legacy;
+  }
+  return { hash, answer, solution, nextSteps, context: current.context };
 }
 
 function latestRow(itemId: string, hash: string): Row | null {
@@ -314,7 +322,7 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       return;
     }
     db.prepare("UPDATE item_explainer SET status = 'generating', stage = 'script', updated_at = ? WHERE id = ?").run(now(), row.id);
-    const insightInput = (basis: Basis) => ({ answer: basis.answer, solution: basis.solution });
+    const insightInput = ({ answer, solution, nextSteps }: Basis) => ({ answer, solution, ...(nextSteps && { nextSteps }) });
     let attemptId: string | null = null;
     try {
       const basis = basisOf(itemId);
@@ -337,10 +345,11 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
       const subjectStart = categoryForItem(itemId).subject;
       attemptId = recordAttempt(itemId);
       let result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), background: true, stage });
-      let validated = validateExplainerScript(normalizeExplainerScript(result.value));
+      const checkScript = (raw: unknown) => validateExplainerScript(normalizeExplainerScript(raw), basis.nextSteps?.length);
+      let validated = checkScript(result.value);
       if (!validated.ok) {
         result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: validated.errors, background: true, stage });
-        validated = validateExplainerScript(normalizeExplainerScript(result.value));
+        validated = checkScript(result.value);
         if (!validated.ok) {
           setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
           failRow(row, 'invalid_script');
@@ -354,8 +363,8 @@ async function runExplainer(row: Row, provider: ExplainerProvider, tts: (text: s
         return;
       }
       if (estimateSeconds(script) > MAX_SECONDS) {
-        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话、保留每个解题步骤，精简到 180 秒以内后重新输出完整 JSON。'], background: true, stage });
-        validated = validateExplainerScript(normalizeExplainerScript(result.value));
+        result = await provider.writeExplainerScript({ context: basis.context, insight: insightInput(basis), fixErrors: ['脚本太长了，估算超过 180 秒。请合并重复的话，保留各问起点、关键提问、提示和选这一步的理由，精简到 180 秒以内后重新输出完整 JSON。'], background: true, stage });
+        validated = checkScript(result.value);
         if (!validated.ok) {
           setTraceOutcome({ outcome: 'rule_failed', ruleCode: 'explainer.invalid_script', errorCode: 'invalid_script', ruleDetail: validated.errors.slice(0, 3).join('; ') });
           failRow(row, 'invalid_script');

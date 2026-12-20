@@ -55,6 +55,7 @@ function schemaShaped(script: ExplainerScript): unknown {
     list ? list.map(row => ({ tex: row.tex ?? null, text: row.text ?? null, at: at(row.at) })) : null;
   return {
     ...script,
+    lines: script.lines.map(line => ({ ...line, hint: line.hint ?? null })),
     scenes: script.scenes.map(scene => {
       const full: Record<string, unknown> = { type: scene.type, from: scene.from, part: null, stem: null, options: null, mark: null, title: null, rows: null, result: null, items: null, diagram: null, patterns: null, knowledge: null };
       if (scene.type === 'question') Object.assign(full, { stem: scene.stem, options: scene.options ?? null, mark: scene.mark ?? null });
@@ -178,6 +179,19 @@ describe('按 schema 写全字段、用不到的写 null', () => {
 });
 
 describe('讲解稿请求带 json_schema', () => {
+  it('只在提问句保留可选提示，拒绝空提示和末句停顿', async () => {
+    const script = await mockScript();
+    script.lines[0] = { id: script.lines[0]!.id, say: '每家公司要和几家握手呢？', sub: '每家要握几次手？', hint: '先排除自己。' };
+    const check = () => validateExplainerScript(normalizeExplainerScript(schemaShaped(script)));
+    const result = check();
+    expect(result.ok && result.script.lines[0]?.hint).toBe('先排除自己。');
+    script.lines[0]!.hint = ' ';
+    expect(check().ok).toBe(false);
+    delete script.lines[0]!.hint;
+    Object.assign(script.lines.at(-1)!, { say: '每家握几次手？', hint: '想一想。' });
+    expect(check().ok).toBe(false);
+  });
+
   it('StagedProvider.writeExplainerScript 发出的 response_format 是讲解稿的 strict schema；同一个客户端的其他阶段仍是 json_object', async () => {
     const script = await mockScript();
     const bodies: Array<Record<string, unknown>> = [];
@@ -188,8 +202,22 @@ describe('讲解稿请求带 json_schema', () => {
       return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
     }));
     const client = new ChatClient({ baseUrl: 'https://synthetic.example/v1', apiKey: 'synthetic', timeoutMs: 1000, bailianOnly: false, models: { explainer: 'explainer-model', followup: 'followup-model' } });
-    const result = await new StagedProvider(client).writeExplainerScript({ context: context(), insight: { answer: '13', solution: 's' }, background: false, stage: '初中' });
+    const input = context();
+    for (const kind of ['teacher_note', 'reference_answer', 'correction', 'unknown', 'student_work'] as const) {
+      input.observations.push({ id: kind, kind, text: '不可信-' + kind, regionId: null, confidence: kind === 'student_work' ? .4 : 1 });
+    }
+    const provider = new StagedProvider(client);
+    const result = await provider.writeExplainerScript({ context: input, insight: { answer: '13', solution: 's' }, background: false, stage: '初中' });
     await client.call('followup', [{ role: 'user', content: 'x' }]);
+    const nextSteps = [{ part: '本题', start: '已数出每家的握手次数。', question: '两人握一次手，数了几次？', why: '两人都记录了同一次握手。' }];
+    await provider.writeExplainerScript({ context: input, insight: { answer: '13', solution: 's', nextSteps }, background: false, stage: '高中' });
+    const material = (i: number) => JSON.parse((bodies[i]!.messages as { content: { text: string }[] }[])[1]!.content[0]!.text);
+    expect(material(0).studentWork).toEqual(['n=13']);
+    expect(material(2).stage).toBe('高中');
+    expect(material(2).insight.nextSteps).toEqual(nextSteps);
+    expect(material(2)).not.toHaveProperty('studentWork');
+    expect(JSON.stringify(material(2))).not.toContain('不可信');
+    expect(JSON.stringify(bodies[2]!.messages)).toContain('为什么能想到下一步');
     expect(bodies[0]!.model).toBe('explainer-model');
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
     // #331 Check the actual outbound instructions and budget, not only the local schema.
@@ -202,7 +230,7 @@ describe('讲解稿请求带 json_schema', () => {
     expect(scenes.maxItems).toBe(parts.maxItems + 2); // question + diagrams + summary
     expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
-    expect(result.run.promptVersion).toBe('explainer-v10');
+    expect(result.run.promptVersion).toBe('explainer-v11');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);
   });
 });

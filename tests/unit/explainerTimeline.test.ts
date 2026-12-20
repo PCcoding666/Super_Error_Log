@@ -3,7 +3,7 @@
  * lineAt(t) 与 seek 到句子中间时 playbackPlan 的 when/offset。不碰 DOM、不碰音频设备。
  */
 import { describe, expect, it } from 'vitest';
-import { atTime, buildTimeline, lineAt, playbackPlan, wordTime } from '../../client/src/explainer/timeline.js';
+import { atTime, buildTimeline, lineAt, playbackPlan, thinkingPoints, wordTime } from '../../client/src/explainer/timeline.js';
 import type { ExplainerScript } from '../../src/explainer/script.js';
 
 /** 四个场景各一句：question(h1) → steps(g1) → steps(x1) → options(e1)。 */
@@ -55,6 +55,35 @@ describe('buildTimeline：与 make.mjs「2. 时间轴」同一套规则', () => 
 
 describe('lineAt / playbackPlan：seek 到任意时刻', () => {
   const tl = buildTimeline(script(), [1, 1, 1, 1]);
+
+  it('交互在问句末尾截断排程，继续时跳过已听的问句；连续听时不截断', () => {
+    const s = script();
+    s.lines[0]!.hint = '观察已知量';
+    s.lines[2]!.hint = '检查成立条件';
+    const points = thinkingPoints(s, tl);
+    expect(points.map(p => p.end)).toEqual([1.45, 4.55]);
+    expect(playbackPlan(tl, 0, points[0]!.end).map(c => c.lineId)).toEqual(['h1']);
+    expect(playbackPlan(tl, points[0]!.end, points[1]!.end).map(c => c.lineId)).toEqual(['g1', 'x1']);
+    expect(playbackPlan(tl, points[1]!.end).map(c => c.lineId)).toEqual(['e1']);
+    expect(playbackPlan(tl, 0)).toHaveLength(4);
+    expect(thinkingPoints(script(), tl).map(p => p.end)).toEqual([1.45]);
+  });
+
+  it('老讲稿无 hint：原有问句各停一次；显式 hint 优先于问句；读题兜底提示看标注条件', () => {
+    const s = script();
+    s.lines[0]!.say = '这题考什么？'; s.lines[0]!.sub = '这题考什么？';
+    s.lines[2]!.say = '符号怎么定？'; s.lines[2]!.sub = '符号怎么定？';
+    const byQuestion = thinkingPoints(s, tl);
+    expect(byQuestion.map(p => p.end)).toEqual([1.45, 4.55]);
+    expect(byQuestion[0]!.hint).toBe('从要求的量往回想一步，还缺哪个条件或关系？');
+    s.lines[1]!.hint = '看开口方向';
+    const marked = thinkingPoints(s, tl);
+    expect(marked.map(p => p.end)).toEqual([3.0]);
+    expect(marked[0]!.hint).toBe('看开口方向');
+    const intro = script();
+    (intro.scenes[0] as Extract<ExplainerScript['scenes'][number], { type: 'question' }>).mark = '关键条件';
+    expect(thinkingPoints(intro, tl)[0]!.hint).toBe('看看标出的条件能帮你确定哪个量。');
+  });
 
   it('lineAt 返回正在念的那一句；间隙 / 开头 / 结尾返回 null', () => {
     expect(lineAt(tl, 0.5)?.id).toBe('h1');

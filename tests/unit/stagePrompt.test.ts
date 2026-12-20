@@ -44,7 +44,7 @@ const userTextOf = (entry: Captured): string => {
 };
 
 describe('explainItem：学段进材料，提示词带学段硬规则（#330）', () => {
-  it('stage 初中：user 材料带「初中」，system 带学段硬规则关键词，版本号升到 item-explain-v7', async () => {
+  it('stage 初中：user 材料带「初中」，system 带学段硬规则关键词，版本号升到 item-explain-v8', async () => {
     const captured = stubCalls();
     const result = await provider().explainItem({ context: context(), images: [], providedAnswers: [], background: true, stage: '初中' });
     expect(captured).toHaveLength(1);
@@ -58,7 +58,7 @@ describe('explainItem：学段进材料，提示词带学段硬规则（#330）'
     expect(system).toContain('构造相似/全等');
     expect(system).toContain('点到直线距离公式');
     expect(system).toContain('必须同时给出一种完整的初中替代解法');
-    expect(result.run.promptVersion).toBe('item-explain-v7');
+    expect(result.run.promptVersion).toBe('item-explain-v8');
   });
 
   it('stage 高中：user 材料带「高中」而不是「初中」（透传，不是常量）', async () => {
@@ -71,7 +71,7 @@ describe('explainItem：学段进材料，提示词带学段硬规则（#330）'
 });
 
 describe('writeExplainerScript：学段进材料，提示词带学段硬规则（#330）', () => {
-  it('stage 初中：user 材料带「初中」，system 要求按 insight 的学段解法讲，版本号升到 explainer-v10', async () => {
+  it('stage 初中：user 材料带「初中」，system 要求按 insight 的学段解法讲，版本号升到 explainer-v11', async () => {
     const captured = stubCalls();
     const result = await provider().writeExplainerScript({ context: context(), insight: { answer: '$\\dfrac{27}{8}$', solution: '铅垂高×水平宽' }, background: true, stage: '初中' });
     expect(captured).toHaveLength(1);
@@ -85,7 +85,7 @@ describe('writeExplainerScript：学段进材料，提示词带学段硬规则�
     // 审查发现 4：insight 解法与学段不一致时的优先级——按学段重讲，但答案仍跟 insight 一致。
     expect(system).toContain('insight 的解法与学段不一致时，按学段工具重讲');
     expect(system).toContain('最终答案仍须与 insight.answer 一致');
-    expect(result.run.promptVersion).toBe('explainer-v10');
+    expect(result.run.promptVersion).toBe('explainer-v11');
   });
 
   it('stage 高中：user 材料带「高中」而不是「初中」（透传，不是常量）', async () => {

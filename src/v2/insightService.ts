@@ -132,8 +132,10 @@ function recordFor(itemId: string, hash: string): { content: StoredInsight | nul
 
 /** 旧缓存直接 JSON.parse 出来用，不经过 validateInsight：旧单图 figure 在读时归一为按小问数组（#331）。 */
 function readStoredInsight(content: StoredInsight): Insight {
+  // #359：已核实无需引导的 [] 和历史记录缺少该字段不同。仅后者可复用旧版已生成视频。
   const figures = Array.isArray(content.figures) ? content.figures : legacyFigureToParts((content as { figure?: unknown }).figure);
-  return { answer: content.answer, solution: content.solution, uncertain: content.uncertain ?? null, figures };
+  return { answer: content.answer, solution: content.solution, uncertain: content.uncertain ?? null, figures,
+    ...(content.nextSteps !== undefined && { nextSteps: content.nextSteps }) };
 }
 
 function stateFor(itemId: string, basis: Basis): InsightState {

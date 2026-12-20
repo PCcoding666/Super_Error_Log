@@ -4,6 +4,7 @@ import { config } from '../../src/config.js';
  * 合成学习记录 + 确定性模型/配音桩（统计调用次数），不调真实模型、不连网络、不读 .env 与 data/。
  */
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -215,6 +216,105 @@ describe('讲解视频：北京自然日限额（需求 4）', () => {
 });
 
 describe('讲解视频：完整管线（需求 5）', () => {
+  it('联合验证：高中两小问的配图、引导和修稿共存，提示不配音', async () => {
+    const item = seed('（1）求 y=x+2 与 y=6 的交点。（2）用代入验证。');
+    categoryForItem(item);
+    getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+    const nextSteps = [
+      { part: '(1)', start: '已画出两条直线。', question: '交点的两个纵坐标有什么关系？', why: '两条直线共用同一个交点。' },
+      { part: '(2)', start: '已求得交点。', question: '把横坐标代回哪两个式子？', why: '两个式子同时成立才是交点。' },
+    ];
+    const figures: Insight['figures'] = [
+      { part: '(1)', kind: 'html', html: '<svg></svg>', caption: '两条直线的交点' },
+      { part: '(2)', kind: 'none', caption: '只需代入检验。' },
+    ];
+    insightStub.insight = { answer: 'x = 4', solution: '联立，再代回检验。', uncertain: null, figures, nextSteps };
+    const script = cloneScript(VALID_SCRIPT);
+    script.answer = 'x = 4';
+    script.parts = [{ label: '(1)', diagram: true }, { label: '(2)', diagram: false }];
+    Object.assign(script.lines[0]!, { say: nextSteps[0]!.question, sub: nextSteps[0]!.question, hint: '看交点的高度。' });
+    const partial = cloneScript(script);
+    Object.assign(script.lines[4]!, { say: nextSteps[1]!.question, sub: nextSteps[1]!.question, hint: '考察两条直线。' });
+    explainerStub.queue = [partial, script];
+    await readyInsight(item);
+    expect(insightStub.explains[0]?.stage).toBe('高中');
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { nextSteps, figures } });
+    const visible = await (await fetch(`${base}/s/api/items/${item}/insight`)).json();
+    expect(visible).toMatchObject({ state: 'ready', nextSteps, figures: [
+      { part: '(1)', url: expect.stringContaining('/figure/0') },
+      { part: '(2)', url: null, caption: '只需代入检验。' },
+    ] });
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls).toHaveLength(2);
+    expect(explainerStub.calls[1]?.fixErrors?.join('')).toContain('至少 2 处');
+    for (const call of explainerStub.calls) expect(call).toMatchObject({ stage: '高中', insight: { nextSteps } });
+    expect(explainerState(item)).toMatchObject({ state: 'ready', script: { parts: script.parts, lines: script.lines } });
+    expect(ttsCalls).toEqual(script.lines.map(line => line.say));
+    expect(requestExplainer(item).state).toBe('ready');
+    expect(explainerStub.calls).toHaveLength(2);
+  });
+
+  it('联合验证：缓存中的空引导数组仍为空，不会退回旧解答的无引导路径', async () => {
+    const item = seed();
+    insightStub.insight = { ...INSIGHT, nextSteps: [] };
+    await readyInsight(item);
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { figures: [], nextSteps: [] } });
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls[0]?.insight.nextSteps).toEqual([]);
+    expect(explainerState(item).state).toBe('ready');
+  });
+
+  it('逐问引导传入脚本并参与缓存，提示不配音，两种播放方式复用成片', async () => {
+    const step = { part: '本题', start: '已经按每家公司计数。', question: '一对公司握手会被记几次？', why: '两边都计了数。' };
+    insightStub.insight = { ...INSIGHT, nextSteps: [step] };
+    const script = cloneScript(VALID_SCRIPT);
+    Object.assign(script.lines[0]!, { say: step.question, sub: step.question, hint: '想想两边各记了什么。' });
+    explainerStub.queue = [VALID_SCRIPT, script]; // 第一份缺思考点，配音前先要求修稿。
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls[0]?.insight.nextSteps).toEqual([step]);
+    expect(explainerStub.calls[1]?.fixErrors?.join('')).toContain('hint');
+    expect(explainerStub.calls[1]?.insight.nextSteps).toEqual([step]);
+    expect(explainerState(item)).toMatchObject({ state: 'ready', script: { lines: script.lines } });
+    expect(ttsCalls).not.toContain(script.lines[0]!.hint);
+    expect(requestExplainer(item).state).toBe('ready');
+    expect(explainerStub.calls).toHaveLength(2);
+    expect(ttsCalls).toHaveLength(script.lines.length);
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...INSIGHT, nextSteps: [{ ...step, why: '同一对被记录两次。' }] }), item);
+    expect(explainerState(item).state).toBe('none');
+  });
+
+  it('旧解答已配好音的视频仍能直接播放，不重复生成', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const legacy = createHash('sha256').update(JSON.stringify(['explainer-v2', INSIGHT.answer, INSIGHT.solution, QUESTION])).digest('hex');
+    getDb().prepare('UPDATE item_explainer SET basis_hash = ? WHERE item_id = ?').run(legacy, item);
+    expect(requestExplainer(item).state).toBe('ready');
+    expect(explainerAudio(item, 'q1')).not.toBeNull();
+    expect(explainerStub.calls).toHaveLength(1);
+  });
+
+  it('旧成片复用只限仍无逐问引导的旧解答：新增 nextSteps 后不复用旧缓存', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const legacy = createHash('sha256').update(JSON.stringify(['explainer-v2', INSIGHT.answer, INSIGHT.solution, QUESTION])).digest('hex');
+    getDb().prepare('UPDATE item_explainer SET basis_hash = ? WHERE item_id = ?').run(legacy, item);
+    expect(requestExplainer(item).state).toBe('ready');
+    const step = { part: '第（2）问', start: '已沿对称轴写出顶点。', question: '把顶点坐标代回哪个式子？', why: '顶点在抛物线上，坐标满足解析式。' };
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?').run(JSON.stringify({ ...INSIGHT, nextSteps: [step] }), item);
+    expect(explainerState(item).state).toBe('none');
+    expect(requestExplainer(item).state).toBe('queued');
+    expect(explainerStub.calls).toHaveLength(1);
+  });
+
   it('ready_day 是今天、audit 只记 ID、每句音频恰好对应那一句', async () => {
     const item = seed();
     await readyInsight(item);

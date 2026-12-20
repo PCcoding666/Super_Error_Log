@@ -117,7 +117,8 @@ export function toItemInsight(state: InsightState, low: boolean, figureUrl: (fig
         url: figure.kind === 'none' ? null : figureUrl(figure, index),
       }));
       const renderable = firstRenderableFigure(insight.figures);
-      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figures, figureUrl: renderable ? figureUrl(renderable, insight.figures.indexOf(renderable)) : null, ...withTrace };
+      return { state: 'ready', answer: insight.answer, solution: insight.solution, warnings, figures, figureUrl: renderable ? figureUrl(renderable, insight.figures.indexOf(renderable)) : null,
+        ...(insight.nextSteps?.length && { nextSteps: insight.nextSteps.map(({ part, start, question, why }) => ({ part, start, question, why })) }), ...withTrace };
     }
     default: return { ...state, ...withTrace };
   }
