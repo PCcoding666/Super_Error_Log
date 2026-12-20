@@ -26,7 +26,7 @@ import {
 import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
-const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figure: null };
+const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figures: [] };
 const QUESTION = '有 n 家公司，每两家公司握一次手，一共握了 78 次手，求 n。';
 
 function evidence(questionText = QUESTION): Evidence {
@@ -86,7 +86,7 @@ beforeAll(async () => {
   ensureStudentProfile();
   const mock = new MockAiProvider();
   const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
-  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true })).value as ExplainerScript;
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true, stage: '初中' })).value as ExplainerScript;
   scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
     inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
     recognizeQuestion: async () => { throw new Error('unused'); },

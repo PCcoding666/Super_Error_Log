@@ -88,6 +88,22 @@ test('生成 → 播放 → 字幕 → 暂停冻结 → 关闭；成功后当天
   await expect(page.getByTestId('explainer-player')).toBeVisible();
   await expect(page.getByTestId('explainer-toggle')).toBeEnabled({ timeout: 15000 });
 
+  // #331 按小问的 diagram 覆盖：parts 里声明要图的小问，都有 part 指向它的 diagram 场景；
+  // diagram 场景的 part 都是声明过的 label；播放器里 diagram 标题标明小问。
+  const scriptJson = await (await page.request.get(`${WEB}/s/api/items/${ids[0]}/explainer`, { headers: { accept: 'application/json' } })).json() as
+    { state: string; script: { parts?: Array<{ label: string; diagram: boolean }>; scenes: Array<{ type: string; part?: string }> } };
+  expect(scriptJson.state).toBe('ready');
+  const parts = scriptJson.script.parts ?? [];
+  expect(parts.length, '脚本必须声明小问划分 parts').toBeGreaterThan(0);
+  const diagramScenes = scriptJson.script.scenes.filter(scene => scene.type === 'diagram');
+  for (const part of parts.filter(entry => entry.diagram)) {
+    expect(diagramScenes.some(scene => scene.part === part.label), `小问「${part.label}」声明需要图示，却没有 part 指向它的 diagram 场景`).toBe(true);
+  }
+  for (const scene of diagramScenes) {
+    expect(parts.some(entry => entry.label === scene.part), `diagram 场景的 part「${scene.part}」未在 parts 里声明`).toBe(true);
+  }
+  await expect(page.locator('.xp-stage .diagram-scene .g-title').first()).toContainText('(1)');
+
   // 1080×1920 的舞台要整体缩进视口（弹层内容晚于挂载进 DOM，曾经没缩放、只露出左上角）。
   const stageBox = (await page.locator('.xp-stage').boundingBox())!;
   const viewBox = (await page.getByTestId('explainer-stage-tap').boundingBox())!;

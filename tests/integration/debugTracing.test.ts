@@ -168,7 +168,7 @@ describe('debug tracing across pipelines + SEL_DEBUG_STUDENT_IDS + /admin/traces
 
   it('traces explainer answer gate blocks', async () => {
     const itemId = seedItem();
-    const readyInsight: Insight = { answer: 'A', solution: '1. 分析\n2. 选 A', uncertain: null, figure: null };
+    const readyInsight: Insight = { answer: 'A', solution: '1. 分析\n2. 选 A', uncertain: null, figures: [] };
     const okInsightProvider: InsightProvider = {
       async explainItem() { return { value: readyInsight, run: { stage: 'explain', model: 'm', durationMs: 1, promptTokens: 1, completionTokens: 1, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
       async readAnswerPhoto() { return { value: { found: false, text: null }, run: { stage: 'answer_read', model: 'm', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
@@ -186,6 +186,7 @@ describe('debug tracing across pipelines + SEL_DEBUG_STUDENT_IDS + /admin/traces
       },
       insight: { answer: 'A', solution: '选 A' },
       background: true,
+      stage: '初中',
     })).value as ExplainerScript;
 
     const mismatchScript: ExplainerScript = {
@@ -346,7 +347,7 @@ describe('debug tracing across pipelines + SEL_DEBUG_STUDENT_IDS + /admin/traces
     // Seed ready insight on a fresh item so explainer queue picks it up and hits BackgroundFallbackBlockedError
     const explainerItemId = seedItem();
     const okInsightProvider: InsightProvider = {
-      async explainItem() { return { value: { answer: 'A', solution: '1. 分析\n2. 选 A', uncertain: null, figure: null }, run: { stage: 'explain', model: 'm', durationMs: 1, promptTokens: 1, completionTokens: 1, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
+      async explainItem() { return { value: { answer: 'A', solution: '1. 分析\n2. 选 A', uncertain: null, figures: [] }, run: { stage: 'explain', model: 'm', durationMs: 1, promptTokens: 1, completionTokens: 1, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
       async readAnswerPhoto() { return { value: { found: false, text: null }, run: { stage: 'answer_read', model: 'm', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false, promptVersion: 'p' } }; },
     };
     const stopSeedInsight = startInsightQueue({ busy: () => false, provider: okInsightProvider, intervalMs: 0, backfillDays: 0 });

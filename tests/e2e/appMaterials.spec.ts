@@ -114,12 +114,43 @@ test('邀请码登录后拍照收录，详情显示整页原图、AI 判断和�
   const typed = '下次想试试在草稿上画图。';
   await note.fill(typed);
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');
-  // 录音带打开本页时的会话标记，转写结果追加到打字记录的笔记。
-  await page.getByTestId('voice-button').click();
-  await expect(page.getByTestId('voice-button')).toContainText(/说完了 0:0[1-9]/);
+  // #351 两个胶囊保留各自的高度和按压色，外层点击区域不随内部外观缩小。
+  const voicePill = page.getByTestId('voice-button');
+  const stemPill = page.getByTestId('stem-edit');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  for (const [pill, height, pressed] of [
+    [stemPill, '34px', 'rgba(0, 102, 214, 0.18)'],
+    [voicePill, '36px', 'rgba(0, 102, 214, 0.2)'],
+  ] as const) {
+    await expect(pill).toBeVisible();
+    const box = await pill.boundingBox();
+    expect(box?.width).toBeGreaterThanOrEqual(44);
+    expect(box?.height).toBeGreaterThanOrEqual(44);
+    const native = pill.locator('.button-native');
+    await expect(native).toHaveCSS('height', height);
+    await pill.hover();
+    await page.mouse.down();
+    try {
+      // Ionic 的 clear 按钮通过整个按钮的透明度提供按压反馈，底色变量仍由不同变体指定。
+      await expect(pill).toHaveCSS('opacity', '0.4');
+      await expect(native).toHaveCSS('background-color', pressed, { pseudo: 'after' });
+    } finally {
+      await page.mouse.move(0, 0);
+      await page.mouse.up();
+    }
+  }
+  // 动态切换「减少动态」只去掉录音脉冲，保留红色提示和语音转写。
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await voicePill.click();
+  await expect(voicePill).toContainText(/说完了 0:0[1-9]/);
+  await expect(voicePill).toHaveCSS('animation-name', 'voice-pulse');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(voicePill).toHaveCSS('animation-name', 'none');
+  await expect(voicePill.locator('.button-native')).toHaveCSS('background-color', 'rgb(255, 59, 48)');
   const voiceResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/s/voice');
-  await page.getByTestId('voice-button').click();
+  await voicePill.click();
   expect((await voiceResponse).status()).toBe(200);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   const combined = `${typed}\n${MOCK_TRANSCRIPT}`;
   await expect(note).toHaveValue(combined);
   await expect(page.getByTestId('remark-status')).toHaveText('已保存');

@@ -46,7 +46,7 @@ export function VoiceButton(props: { onText: (text: string) => void; onError: (m
   return <IonButton
     size="small"
     fill="clear"
-    className={`voice-pill${phase === 'recording' ? ' is-recording' : ''}`}
+    className={`action-pill voice-pill${phase === 'recording' ? ' is-recording' : ''}`}
     disabled={phase === 'starting' || phase === 'transcribing'}
     onClick={() => void toggle()}
     data-testid="voice-button"

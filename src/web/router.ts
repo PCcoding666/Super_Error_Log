@@ -33,6 +33,7 @@ import { setQuestionIncluded } from '../materials/learning.js';
 import { getLearningWeek } from '../learning/queries.js';
 import type { LearningCard as V2WeekItem } from '../learning/contracts.js';
 import { getItemFullCrop } from '../v2/fullCrop.js';
+import { prioritizeInsight } from '../v2/insightService.js';
 import { acceptCorrection, directCorrection, getEvidenceView, proposeCorrection } from '../v2/correctionService.js';
 import { TRANSCRIBE_MAX_BYTES, transcribeClip } from '../v2/transcribe.js';
 import { registerStaticAssets } from './staticAssets.js';
@@ -511,9 +512,14 @@ export function createWebClientRouter(options: WebClientOptions): Router {
     const item = findItem(String(request.params.id));
     const returnTo = itemNotebookReturn(request.body?.returnTo,item);
     const values = {grade:str(request.body?.grade),subject:str(request.body?.subject),chapter:str(request.body?.chapter)};
+    const gradeChanged = values.grade !== item.grade;
     const error = editItemCategory(getDb(), requireProfile().id, item.id, values);
     if (error) { render(response, CategoryEditPage({item,values,error,returnTo}), 400); return; }
-    if (values.grade !== item.grade) clearCookie(request, response, COOKIE.itemsGrade);
+    if (gradeChanged) {
+      clearCookie(request, response, COOKIE.itemsGrade);
+      // 与学生 API 相同：成功改学段后按普通语义重新排队，旧题不再依赖回填（#330 审查 r4905716544）。
+      prioritizeInsight(item.id);
+    }
     audit('item_category_updated', 'item', item.id);
     response.redirect(303, itemContextUrl(item,returnTo));
   }));

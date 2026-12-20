@@ -22,6 +22,7 @@ import type {
 } from './provider.js';
 import { FOLLOWUP_FALLBACK_QUESTION, validateAnswerReading, validateInsight, validateLearningContext, type AnswerReading, type Coaching, type Insight, type Diagnosis, type FollowupAsk, type FollowupSummarize, type CorrectionProposalResult } from './evidence.js';
 import { ATTEMPT_STATES, CAUSES, type Subject } from '../domain/types.js';
+import { isStage, type Stage } from '../classification/stages.js';
 import type { StageResult } from './chatClient.js';
 import type { ExplainerScript } from '../explainer/script.js';
 
@@ -80,7 +81,7 @@ function scriptedHelpInsight(questionText: string): Insight | null {
     answer: hit.answer,
     solution: hit.solution,
     uncertain: null,
-    figure: null,
+    figures: [],
   });
 }
 
@@ -227,11 +228,12 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
    * T4e 确定性修订建议：按指令关键词选择字段，产出必然通过校验的修改。
    * 文字类字段附 find/replace 片段；学生原作只改最后一个字符（小幅转写纠错）；无法判断时只反问。
    */
-  /** T5 确定性打印辅导：一级说考什么、二级给第一步；答案标注 AI 参考。 */
-  async coachForPrint(evidence: LearningContext, _diagnosis: Diagnosis): Promise<Coaching> {
+  /** T5 确定性打印辅导：一级说考什么、二级给第一步；答案标注 AI 参考。#334：带冻结学段时二级提示注明学段方法；无学段（历史 v1）保持旧文案。 */
+  async coachForPrint(evidence: LearningContext, _diagnosis: Diagnosis, stage?: Stage): Promise<Coaching> {
     const e = validateLearningContext(evidence);
+    if (stage !== undefined && !isStage(stage)) throw new AiError('invalid_json', '打印学段不合法：必须是初中或高中');
     return {
-      hints: [`先想想这题考的是「${e.knowledgeTags[0] ?? '相关知识点'}」`, '把已知条件列出来，再决定第一步怎么算'],
+      hints: [`先想想这题考的是「${e.knowledgeTags[0] ?? '相关知识点'}」`, stage === undefined ? '把已知条件列出来，再决定第一步怎么算' : `把已知条件列出来，再决定第一步怎么算（只用${stage}课内方法）`],
       solution: '按定义与已知条件逐步推导。',
       answer: `【mock】第 ${e.questionNumber} 题参考答案`,
       source: 'ai_generated',
@@ -262,10 +264,14 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
         ...(request.providedAnswers.length ? ['', `对照你拍的答案：${request.providedAnswers[0]!.slice(0, 40)}`] : []),
       ].join('\n'),
       uncertain: null,
-      // 有三角形的题给立体图数据（程序画、能拖动旋转），其他给一段会运行脚本的 HTML：两条路都有确定的样子可测。
-      figure: /△|三角形/.test(e.questionText)
-        ? { kind: 'solid', points: { A: [0, 0, 0], B: [2, 0, 0], C: [0, 2, 0], D: [0, 0, 2] }, edges: [['A', 'B'], ['B', 'C'], ['C', 'A'], ['A', 'D'], ['B', 'D'], ['C', 'D']], highlights: [{ from: 'B', to: 'D', label: 'BD' }], faces: [['A', 'B', 'C']], caption: '【mock】红线是 BD' }
-        : { kind: 'html', html: '<div style="font:14px system-ui"><svg viewBox="0 0 200 80" width="100%" height="120"><line x1="10" y1="60" x2="190" y2="60" stroke="currentColor"/><circle cx="100" cy="40" r="8" fill="#0a84ff"/></svg><p id="t">mock</p><script>document.getElementById("t").textContent = "mock 交互图已运行（看到 ' + String(request.images.length) + ' 张照片）";</script></div>' },
+      // #331 按小问数组：mock 整题一张图（part 整题）。有三角形的题给立体图数据（程序画、能拖动旋转），
+      // 其他给一段会运行脚本的 HTML：两条路都有确定的样子可测，且只有一张 html 图（e2e 严格模式定位器不变）。
+      figures: [{
+        part: '整题',
+        ...(/△|三角形/.test(e.questionText)
+          ? { kind: 'solid', points: { A: [0, 0, 0], B: [2, 0, 0], C: [0, 2, 0], D: [0, 0, 2] }, edges: [['A', 'B'], ['B', 'C'], ['C', 'A'], ['A', 'D'], ['B', 'D'], ['C', 'D']], highlights: [{ from: 'B', to: 'D', label: 'BD' }], faces: [['A', 'B', 'C']], caption: '【mock】红线是 BD' }
+          : { kind: 'html', html: '<div style="font:14px system-ui"><svg viewBox="0 0 200 80" width="100%" height="120"><line x1="10" y1="60" x2="190" y2="60" stroke="currentColor"/><circle cx="100" cy="40" r="8" fill="#0a84ff"/></svg><p id="t">mock</p><script>document.getElementById("t").textContent = "mock 交互图已运行（看到 ' + String(request.images.length) + ' 张照片）";</script></div>', caption: null }),
+      }],
     });
     return { value, run: { stage: 'explain', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
@@ -276,7 +282,8 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
     return { value, run: { stage: 'answer_read', model: 'mock', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 0, thinking: false, promptVersion: 'mock' } };
   }
 
-  /** 确定性讲解脚本：question（题干前 60 字）+ steps（tex x+2=6），answer 用传入的 insight 答案；必然通过 validateExplainerScript。 */
+  /** 确定性讲解脚本：question（题干前 60 字）+ diagram（小问 (1) 的示意图，#331）+ steps（tex x+2=6），
+   * answer 用传入的 insight 答案；parts 声明小问 (1) 需要图示；必然通过 validateExplainerScript。 */
   async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
     const e = validateLearningContext(request.context);
     const scripted = scriptedHelpExplainer(e.questionText);
@@ -287,6 +294,7 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
       version: 1,
       title: '这道题怎么解',
       answer: request.insight.answer,
+      parts: [{ label: '(1)', diagram: true }],
       lines: [
         { id: 'q1', say: '这道题要求未知数，已知条件都写在题干里。', sub: '求未知数，条件在题干里' },
         { id: 'q2', say: '题目告诉我们，一个数加上二等于六。', sub: '一个数加 2 等于 6' },
@@ -299,6 +307,11 @@ export class MockAiProvider implements AiProvider, FollowupProvider, CorrectionP
       ],
       scenes: [
         { type: 'question', from: 'q1', stem: e.questionText.slice(0, 60) },
+        { type: 'diagram', from: 'q2', part: '(1)', title: '看图列方程', diagram: {
+          xRange: [-1, 7], yRange: [0, 8], showAxes: true,
+          curves: [{ kind: 'linear', a: 1, b: 2, color: 'blue', label: 'y = x + 2', at: { line: 'q2' } }, { kind: 'linear', a: 0, b: 6, color: 'orange', label: 'y = 6', at: { line: 'q2' } }],
+          segments: [], points: [{ x: 4, y: 6, label: 'x = 4', color: 'red', at: { line: 'q2' } }], labels: [],
+        } },
         { type: 'steps', from: 's1', title: '列式求解', rows: [{ text: '设这个数为 x', at: { line: 's1' } }, { tex: 'x+2=6', at: { line: 's2' } }, { tex: 'x=6-2', at: { line: 's3' } }, { tex: 'x=4', at: { line: 's4' } }, { tex: '4+2=6', at: { line: 's5' } }], result: { text: 'x=4', at: { line: 's6' } } },
       ],
     };

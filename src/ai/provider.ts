@@ -1,4 +1,5 @@
 import type { LearningContext } from '../learning/contracts.js';
+import type { Stage } from '../classification/stages.js';
 import type { AttemptState, Cause, ReviewValue, Subject } from '../domain/types.js';
 import type { Coaching, Diagnosis, Evidence, FollowupAsk, FollowupSummarize, Insight, AnswerReading, QuestionRegion, CorrectionProposalResult } from './evidence.js';
 import type { StageResult, StageRun } from './chatClient.js';
@@ -99,13 +100,18 @@ export interface CorrectionProvider {
 
 // ---------- v2.0 T5：打印快照辅导 ----------
 
+/** #334：打印专用提示词版本（按冻结学段约束提示与答案）；记录在新打印清单上。非打印 coach() 不受影响。 */
+export const PRINT_COACH_PROMPT_VERSION = 'print-coach-v2';
+
 /**
  * 打印快照的提示/答案能力（T5）。诊断对象由服务器按规则合成（复盘错因或 null），
  * 不满足 validateDiagnosis 的 findings 不变量，因此实现方不得再校验诊断。
  * 每份练习包每题至多调用 1 次，不重试；失败由调用方留空处理。
+ * stage（#334）：该题冻结的学段，单独传入且必须是 初中/高中 之一；提示、解法与答案都须符合该学段。
+ * 可选仅为兼容没有学段的历史 v1 打印清单——不传时保持旧行为，不套用学段规则。
  */
 export interface CoachProvider {
-  coachForPrint(evidence: LearningContext, diagnosis: Diagnosis): Promise<Coaching>;
+  coachForPrint(evidence: LearningContext, diagnosis: Diagnosis, stage?: Stage): Promise<Coaching>;
 }
 
 // ---------- 学生端详情页：答案与解题过程（不推测错因） ----------
@@ -121,7 +127,8 @@ export interface InsightProvider {
 
 /** images：题目照片（旧流程整题图或材料裁图，JPEG）；providedAnswers：学生拍照录入的答案转写；background：后台任务，排在前台请求之后。 */
 /** fixErrors：上一版答案栏和解题过程结论不一致（#232），带着具体说明重新解一遍。 */
-export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[] }
+/** stage：学生学段（#330），取题目分类 grade，缺省回退学生档案 grade；解法必须落在该学段工具范围内。 */
+export interface InsightRequest { context: LearningContext; images: Buffer[]; providedAnswers: string[]; background: boolean; fixErrors?: string[]; stage: Stage }
 export interface AnswerPhotoRequest { context: LearningContext; photo: Buffer; background: boolean }
 
 // ---------- 学生端详情页：讲解短视频脚本 ----------
@@ -136,9 +143,11 @@ export interface ExplainerProvider {
 }
 
 /** insight：这道题已就绪的 AI 解答（答案/过程）；fixErrors：上一版脚本的校验错误，要求全部改掉后重输出；background：后台任务。 */
+/** stage：学生学段（#330），与 insight 请求同源；讲解按 insight 的学段解法讲。 */
 export interface ExplainerRequest {
   context: LearningContext;
   insight: Pick<Insight, 'answer' | 'solution' | 'nextSteps'>;
   fixErrors?: string[];
   background: boolean;
+  stage: Stage;
 }

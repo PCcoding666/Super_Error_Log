@@ -262,7 +262,7 @@ export function ItemPage(): ReactNode {
     <StemText text={data.questionText.trim() ? data.questionText : missingText} />
     {data.editable ? (
       <div className="item-stem-actions">
-        <IonButton size="small" fill="clear" className="stem-edit-pill" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">
+        <IonButton size="small" fill="clear" className="action-pill stem-edit-pill" onClick={() => editRecognized('题目文字', 'question', data.questionText, TEXT_HINT)} data-testid="stem-edit">
           <IonIcon slot="start" icon={createOutline} aria-hidden="true" />
           识别错了？改
         </IonButton>

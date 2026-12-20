@@ -26,7 +26,10 @@ const STEPS = [
 ];
 const READY: Extract<ItemInsight, { state: 'ready' }> = {
   state: 'ready', answer: '最小值 $3$；对称点 $B(3,0)$', solution: '1. 配方\n2. 用对称性', warnings: ['请对照原题核实'],
-  figureUrl: null, nextSteps: STEPS,
+  figureUrl: null, nextSteps: STEPS, figures: [
+    { part: '第（1）问', caption: '纯代数，只需配方。', url: null },
+    { part: '第（2）问', caption: '比较两个点到对称轴的距离。', url: '/s/synthetic-figure/2' },
+  ],
 };
 const TRACES: ItemTrace[] = [
   { id: 'trc_a', label: null, text: '参考答案：最小值 $3$。' },
@@ -64,6 +67,7 @@ describe('#359: 引导模式只给逐问起点，理由折叠，答案不抢先'
     expect(html).not.toContain('data-testid="solution-answer"');
     expect(html).not.toContain('data-testid="solution-steps"');
     expect(html).not.toContain('照片里的参考答案');
+    expect(html).not.toContain('solution-figure-card');
   });
 });
 
@@ -75,6 +79,9 @@ describe('#359: 完整模式保留主分支内容，顺序按有无引导区分'
     const steps = indexOf(html, 'data-testid="solution-steps"');
     const answer = indexOf(html, 'data-testid="solution-answer"');
     expect(steps).toBeLessThan(answer);
+    expect(indexOf(html, '纯代数，只需配方。')).toBeLessThan(steps);
+    expect(indexOf(html, '比较两个点到对称轴的距离。')).toBeLessThan(steps);
+    expect(html.match(/data-testid="solution-figure-card"/g)).toHaveLength(2);
     expect(indexOf(html, '照片里的参考答案')).toBeLessThan(steps);
     expect(indexOf(html, 'data-testid="answer-photos"')).toBeLessThan(steps);
     expect(html).toContain('请对照原题核实');

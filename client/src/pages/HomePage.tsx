@@ -18,9 +18,6 @@ import { useIntakeRemovalUndo } from '../lib/useIntakeRemovalUndo';
 import { IntakeRemovalUndo } from '../components/IntakeRemovalUndo';
 import { useLoad, useLocalPreference } from '../lib/hooks';
 import { notebookRowText } from '../lib/notebookRow';
-import { useGlassEnabled } from '../lib/useGlassEnabled';
-import { GlassButton } from '@/components/liquid-glass/glass-button';
-import { GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass/glass-button-group';
 
 function dateLabel(day: string | null, groupKey: string): string {
   if (groupKey === 'today') return '今天';
@@ -88,7 +85,6 @@ export function HomePage(): ReactNode {
   const intakeUndo = useIntakeRemovalUndo('/', message => showToast(message), reload);
   const [menuEvent, setMenuEvent] = useState<Event | null>(null);
   const capture = useCaptureSession();
-  const glassEnabled = useGlassEnabled();
   const cancelTouch = useRef<{ x: number; y: number; t: number } | null>(null);
   // ionCancel 在 touchstart 就会收起搜索，原处马上变成设置或筛选。按实际落点判断，
   // 不按按钮中心猜测（系统字体可能令取消键变宽）。别处的点击和键盘操作照常响应。
@@ -364,15 +360,10 @@ export function HomePage(): ReactNode {
             patch({ q: input.value });
           }
         }}>
-        <div className={`capsule${searchVisible ? ' capsule-hidden' : ''}${glassEnabled ? ' is-glass' : ''}`} ref={capsuleEl}
+        <div role="group" aria-label="错题本工具" className={`capsule${searchVisible ? ' capsule-hidden' : ''}`} ref={capsuleEl}
           onPointerDownCapture={guardCancelTap} onClickCapture={guardCancelTap}>
-          {glassEnabled ? <GlassButtonGroup material="clear" deferGlass={first} size="lg" aria-label="错题本工具" className="home-glass-capsule">
-            <GlassButtonGroupItem aria-label="视图与筛选" data-testid="notebook-filters" className="home-glass-icon" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={optionsOutline} /></GlassButtonGroupItem>
-            <GlassButtonGroupItem aria-label="设置" data-testid="settings-link" className="home-glass-icon" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} /></GlassButtonGroupItem>
-          </GlassButtonGroup> : <>
-            <IonButton fill="clear" aria-label="视图与筛选" data-testid="notebook-filters" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={optionsOutline} slot="icon-only" /></IonButton>
-            <IonButton fill="clear" type="button" aria-label="设置" data-testid="settings-link" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} slot="icon-only" /></IonButton>
-          </>}
+          <IonButton fill="clear" aria-label="视图与筛选" data-testid="notebook-filters" onClick={event => setMenuEvent(event.nativeEvent)}><IonIcon icon={optionsOutline} slot="icon-only" /></IonButton>
+          <IonButton fill="clear" type="button" aria-label="设置" data-testid="settings-link" onPointerDown={onSettingsPointerDown} onPointerUp={onSettingsPointerUp} onClick={onSettingsClick}><IonIcon icon={settingsOutline} slot="icon-only" /></IonButton>
         </div>
         {/* #300: 等高搜索条替换吸顶胶囊，框和取消都在可见视口。无托盘时预挂载隐藏且不可聚焦，点击手势里同步显示并聚焦。 */}
         {mountSearchbar ? <IonSearchbar key={searchSession} ref={setSearchbar} value={query.q} placeholder="搜索" debounce={300} inputmode="search" showCancelButton="always" cancelButtonText="取消"
@@ -446,9 +437,7 @@ export function HomePage(): ReactNode {
       {!selecting ? <>
         {/* #291: 托盘开着时「新增」占住左下角，搜索浮钮连同焦点入口一起让位（条件渲染，不是 CSS 隐藏），托盘收起后恢复。搜索条与筛选条件不受影响。 */}
         {capture.pages.length === 0 ? <IonFab vertical="bottom" horizontal="start" slot="fixed">
-          {glassEnabled
-            ? <GlassButton material="clear" deferGlass={first} size="lg" pull={false} className="corner corner-search home-glass-search" aria-label="搜索" data-testid="corner-search" onClick={openSearch}><IonIcon icon={searchOutline} /></GlassButton>
-            : <IonFabButton size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={openSearch}><IonIcon icon={searchOutline} /></IonFabButton>}
+          <IonFabButton size="small" className="corner corner-search" aria-label="搜索" data-testid="corner-search" onClick={openSearch}><IonIcon icon={searchOutline} /></IonFabButton>
         </IonFab> : null}
         <CaptureDock placement="corner" showAdd={!freshEmpty} />
       </> : <IonFab vertical="bottom" horizontal="end" slot="fixed"><IonFabButton color="danger" className="corner" aria-label="移除所选" data-testid="discard-selected" disabled={!selected.size} onClick={() => setConfirming(true)}><IonIcon icon={trashOutline} /></IonFabButton></IonFab>}

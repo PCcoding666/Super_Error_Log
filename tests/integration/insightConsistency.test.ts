@@ -17,8 +17,8 @@ import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
 const QUESTION = '如图是甲、乙两个电学元件的电流与电压关系图像，下列说法正确的是（　）A. 甲的电阻随电压增大而增大 B. 乙的电阻随电压增大而增大 C. 乙的电阻是 5 Ω D. 甲是小灯泡';
-const CONTRADICTORY: Insight = { answer: 'A', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**综上，正确答案为 B。**', uncertain: null, figure: null };
-const CONSISTENT: Insight = { answer: 'B', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**答案：B**', uncertain: null, figure: null };
+const CONTRADICTORY: Insight = { answer: 'A', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**综上，正确答案为 B。**', uncertain: null, figures: [] };
+const CONSISTENT: Insight = { answer: 'B', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**答案：B**', uncertain: null, figures: [] };
 
 function evidence(): Evidence {
   return {
@@ -72,7 +72,7 @@ function choiceScript(finalLetter: string): ExplainerScript {
 beforeAll(async () => {
   ensureStudentProfile();
   const ctx = { questionNumber: '7', questionText: QUESTION, subject: '物理' as const, chapter: '', knowledgeTags: [], questionType: '选择', requiresDiagram: false, observations: [], uncertainties: [] };
-  BASE_SCRIPT = (await new MockAiProvider().writeExplainerScript({ context: ctx, insight: { answer: 'B', solution: 's' }, background: true })).value as ExplainerScript;
+  BASE_SCRIPT = (await new MockAiProvider().writeExplainerScript({ context: ctx, insight: { answer: 'B', solution: 's' }, background: true, stage: '高中' })).value as ExplainerScript;
 });
 beforeEach(() => {
   clearPracticeFixtures();

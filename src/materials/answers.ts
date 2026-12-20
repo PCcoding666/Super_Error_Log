@@ -327,7 +327,12 @@ export async function generateAnswerForBasis(store: MaterialStore, provider: Mat
     }
     if (!dependenciesCurrent(store, snapshot.basis.basisKey, snapshot.basis.dependencies))
         throw new MobileRequestError(409, 'stale_basis', '题目材料已变化。');
-    const output = validateMaterialAnswer(await provider.answer({ questionId: snapshot.questionId, basisKey: snapshot.basis.basisKey, fragments: snapshot.stem }, signal), snapshot.stem);
+    // #365: a paired child's stem carries prepended parent context whose numbered references name siblings.
+    // Count only this question's own stem fragments (still send all of them for context) so the child is not
+    // asked to answer its siblings.
+    const ownStemIds = new Set(requireQuestion(store, snapshot.questionId).stem.map(f => f.fragmentId));
+    const ownFragmentIds = snapshot.stem.filter(f => ownStemIds.has(f.fragmentId)).map(f => f.fragmentId);
+    const output = validateMaterialAnswer(await provider.answer({ questionId: snapshot.questionId, basisKey: snapshot.basis.basisKey, fragments: snapshot.stem, ownFragmentIds }, signal), snapshot.stem);
     signal.throwIfAborted();
     return store.transaction(() => {
         checkParent();

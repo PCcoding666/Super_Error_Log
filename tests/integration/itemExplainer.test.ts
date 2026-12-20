@@ -13,6 +13,8 @@ import type { Evidence, Insight } from '../../src/ai/evidence.js';
 import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
+import { categoryForItem, editItemCategory } from '../../src/classification/itemCategories.js';
+import { listTraces } from '../../src/observability/aiTrace.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
@@ -24,7 +26,7 @@ import {
 import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
-const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figure: null };
+const INSIGHT: Insight = { answer: '13', solution: '1. 列式\n2. 求解', uncertain: null, figures: [] };
 const QUESTION = '有 n 家公司，每两家公司握一次手，一共握了 78 次手，求 n。';
 
 function evidence(questionText = QUESTION): Evidence {
@@ -92,7 +94,7 @@ beforeAll(async () => {
   ensureStudentProfile();
   const mock = new MockAiProvider();
   const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
-  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true })).value as ExplainerScript;
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true, stage: '初中' })).value as ExplainerScript;
   scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
     inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
     recognizeQuestion: async () => { throw new Error('unused'); },
@@ -214,6 +216,56 @@ describe('讲解视频：北京自然日限额（需求 4）', () => {
 });
 
 describe('讲解视频：完整管线（需求 5）', () => {
+  it('联合验证：高中两小问的配图、引导和修稿共存，提示不配音', async () => {
+    const item = seed('（1）求 y=x+2 与 y=6 的交点。（2）用代入验证。');
+    categoryForItem(item);
+    getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+    const nextSteps = [
+      { part: '(1)', start: '已画出两条直线。', question: '交点的两个纵坐标有什么关系？', why: '两条直线共用同一个交点。' },
+      { part: '(2)', start: '已求得交点。', question: '把横坐标代回哪两个式子？', why: '两个式子同时成立才是交点。' },
+    ];
+    const figures: Insight['figures'] = [
+      { part: '(1)', kind: 'html', html: '<svg></svg>', caption: '两条直线的交点' },
+      { part: '(2)', kind: 'none', caption: '只需代入检验。' },
+    ];
+    insightStub.insight = { answer: 'x = 4', solution: '联立，再代回检验。', uncertain: null, figures, nextSteps };
+    const script = cloneScript(VALID_SCRIPT);
+    script.answer = 'x = 4';
+    script.parts = [{ label: '(1)', diagram: true }, { label: '(2)', diagram: false }];
+    Object.assign(script.lines[0]!, { say: nextSteps[0]!.question, sub: nextSteps[0]!.question, hint: '看交点的高度。' });
+    const partial = cloneScript(script);
+    Object.assign(script.lines[4]!, { say: nextSteps[1]!.question, sub: nextSteps[1]!.question, hint: '考察两条直线。' });
+    explainerStub.queue = [partial, script];
+    await readyInsight(item);
+    expect(insightStub.explains[0]?.stage).toBe('高中');
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { nextSteps, figures } });
+    const visible = await (await fetch(`${base}/s/api/items/${item}/insight`)).json();
+    expect(visible).toMatchObject({ state: 'ready', nextSteps, figures: [
+      { part: '(1)', url: expect.stringContaining('/figure/0') },
+      { part: '(2)', url: null, caption: '只需代入检验。' },
+    ] });
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls).toHaveLength(2);
+    expect(explainerStub.calls[1]?.fixErrors?.join('')).toContain('至少 2 处');
+    for (const call of explainerStub.calls) expect(call).toMatchObject({ stage: '高中', insight: { nextSteps } });
+    expect(explainerState(item)).toMatchObject({ state: 'ready', script: { parts: script.parts, lines: script.lines } });
+    expect(ttsCalls).toEqual(script.lines.map(line => line.say));
+    expect(requestExplainer(item).state).toBe('ready');
+    expect(explainerStub.calls).toHaveLength(2);
+  });
+
+  it('联合验证：缓存中的空引导数组仍为空，不会退回旧解答的无引导路径', async () => {
+    const item = seed();
+    insightStub.insight = { ...INSIGHT, nextSteps: [] };
+    await readyInsight(item);
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { figures: [], nextSteps: [] } });
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls[0]?.insight.nextSteps).toEqual([]);
+    expect(explainerState(item).state).toBe('ready');
+  });
+
   it('逐问引导传入脚本并参与缓存，提示不配音，两种播放方式复用成片', async () => {
     const step = { part: '本题', start: '已经按每家公司计数。', question: '一对公司握手会被记几次？', why: '两边都计了数。' };
     insightStub.insight = { ...INSIGHT, nextSteps: [step] };
@@ -294,7 +346,7 @@ describe('讲解视频：脚本校验失败重试（需求 6）', () => {
     const item = seed();
     await readyInsight(item);
     const bad = cloneScript(VALID_SCRIPT);
-    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来
+    (bad.scenes.find(scene => scene.type === 'steps') as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来（#331 后 mock 场景顺序含 diagram，按类型找）
     explainerStub.queue = [bad, VALID_SCRIPT];
     requestExplainer(item);
     await drainExplainerQueue();
@@ -308,7 +360,7 @@ describe('讲解视频：脚本校验失败重试（需求 6）', () => {
     const item = seed();
     await readyInsight(item);
     const bad = cloneScript(VALID_SCRIPT);
-    (bad.scenes[1] as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来
+    (bad.scenes.find(scene => scene.type === 'steps') as { rows: Array<{ tex?: string }> }).rows[0]!.tex = '\\frac{1}';  // KaTeX 渲染不了，修正步骤也救不回来（#331 后 mock 场景顺序含 diagram，按类型找）
     explainerStub.fallback = bad;
     requestExplainer(item);
     await drainExplainerQueue();
@@ -339,7 +391,7 @@ describe('讲解视频：答案一致性（需求 7）', () => {
 
   it('格式差异默认放行并直接透传 AI 解答答案到画面答案条 (#240)', async () => {
     const item = seed();
-    insightStub.insight = { answer: '$1.26 \\times 10^5\\ \\text{J}$', solution: '1. 代入公式 $Q = cm\\Delta t$\n\n**答案：$1.26 \\times 10^5\\ \\text{J}$**', uncertain: null, figure: null };
+    insightStub.insight = { answer: '$1.26 \\times 10^5\\ \\text{J}$', solution: '1. 代入公式 $Q = cm\\Delta t$\n\n**答案：$1.26 \\times 10^5\\ \\text{J}$**', uncertain: null, figures: [] };
     await readyInsight(item);
     const differentFormat = cloneScript(VALID_SCRIPT);
     differentFormat.answer = '126000 焦耳';
@@ -354,7 +406,7 @@ describe('讲解视频：答案一致性（需求 7）', () => {
 
   it('选择题明确字母矛盾（解答 A、脚本 B）仍拦截 answer_mismatch (#240)', async () => {
     const item = seed();
-    insightStub.insight = { answer: 'A（$1.26 \\times 10^5\\ \\text{J}$）', solution: '1. 计算得 $1.26 \\times 10^5\\ \\text{J}$\n\n**答案：A**', uncertain: null, figure: null };
+    insightStub.insight = { answer: 'A（$1.26 \\times 10^5\\ \\text{J}$）', solution: '1. 计算得 $1.26 \\times 10^5\\ \\text{J}$\n\n**答案：A**', uncertain: null, figures: [] };
     await readyInsight(item);
     const conflictingChoice = cloneScript(VALID_SCRIPT);
     conflictingChoice.answer = 'B';
@@ -551,5 +603,208 @@ describe('讲解视频：HTTP 接口', () => {
     expect(audioRes.status).toBe(200);
     expect(audioRes.headers.get('content-type')).toContain('audio/wav');
     expect(Buffer.from(await audioRes.arrayBuffer())).toEqual(Buffer.from(`audio-${first.say}`));
+  });
+});
+
+describe('学段送进讲解请求（#330）', () => {
+  it('默认初中：解答与讲解请求都带 stage 初中', async () => {
+    const item = seed();
+    await readyInsight(item);
+    expect(insightStub.explains[0]!.stage).toBe('初中');
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls).toHaveLength(1);
+    expect(explainerStub.calls[0]!.stage).toBe('初中');
+  });
+
+  it('题目分类改成高中：讲解请求带 stage 高中（不是常量）', async () => {
+    const item = seed();
+    await readyInsight(item);
+    categoryForItem(item); // 首次读取落分类行（此时档案是初中）
+    getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls).toHaveLength(1);
+    expect(explainerStub.calls[0]!.stage).toBe('高中');
+  });
+});
+
+describe('学段变更与讲解缓存（#330 审查）', () => {
+  const changeGrade = (item: string, grade: '初中' | '高中'): string | null => {
+    const category = categoryForItem(item);
+    return editItemCategory(getDb(), ensureStudentProfile().id, item, { grade, subject: category.subject, chapter: category.chapter });
+  };
+  const hashesOf = (table: string, item: string): string[] =>
+    (getDb().prepare(`SELECT basis_hash FROM ${table} WHERE item_id=?`).all(item) as Array<{ basis_hash: string }>).map(r => r.basis_hash);
+
+  it('分类改学段：解答与讲解缓存墓碑化（账本行保留、孤儿配音清掉），重新生成带新学段，旧讲解转 superseded 计配额', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const readyState = explainerState(item);
+    expect(readyState.state).toBe('ready');
+    const before = readyState.state === 'ready' ? readyState.remainingToday : -1;
+    expect(countRows('item_explainer_audio')).toBeGreaterThan(0);
+    expect(changeGrade(item, '高中')).toBeNull();
+    // 行保留但 hash 墓碑化（账本 intact）；墓碑行的配音没有地方再播放，blob 显式清掉（round 3）。
+    expect(countRows('item_insight', item)).toBe(1);
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(hashesOf('item_insight', item).every(h => h.endsWith(':stage'))).toBe(true);
+    expect(hashesOf('item_explainer', item).every(h => h.endsWith(':stage'))).toBe(true);
+    expect(countRows('item_explainer_audio')).toBe(0);
+    await drainInsightQueue();
+    expect(insightStub.explains.at(-1)!.stage).toBe('高中');
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
+    const after = explainerState(item);
+    expect(after.state).toBe('ready');
+    expect(countRows('item_explainer_audio')).toBeGreaterThan(0); // 新讲解的配音
+    // 旧 ready 行转 superseded（花费已发生，仍计配额）：remainingToday 比再就绪前少 1。
+    expect((getDb().prepare("SELECT COUNT(*) AS n FROM item_explainer WHERE item_id=? AND status='superseded'").get(item) as { n: number }).n).toBe(1);
+    expect(after.state === 'ready' ? after.remainingToday : -1).toBe(before - 1);
+  });
+
+  it('切换学段不退还当日配额：ready 行墓碑化后 remainingToday 不增', async () => {
+    const item = seed();
+    await readyInsight(item);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    const readyState = explainerState(item);
+    expect(readyState.state).toBe('ready');
+    const before = readyState.state === 'ready' ? readyState.remainingToday : -1;
+    expect(changeGrade(item, '高中')).toBeNull();
+    expect(countRows('item_explainer', item)).toBe(1); // 墓碑保留，不是删除
+    await drainInsightQueue(); // 解答按新学段重生成
+    const after = explainerState(item);
+    expect(after.state).toBe('none');
+    expect(after.state === 'none' ? after.remainingToday : -1).toBe(before); // 配额不退还
+  });
+
+  it('生成期间改分类：讲解不持久化、不消耗尝试但计当日配额（blocked: explainer.stage_changed），之后按新学段重生成', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const initial = explainerState(item);
+    expect(initial.state).toBe('none');
+    const quota0 = initial.state === 'none' ? initial.remainingToday : -1;
+    let changed = false;
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      if (!changed) { changed = true; changeGrade(item, '高中'); }
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerState(item).state).not.toBe('ready');
+    // 生成中的行被墓碑化保留（不是 0 行），尝试退回，配音没落库。
+    expect(countRows('item_explainer', item)).toBe(1);
+    expect(hashesOf('item_explainer', item).every(h => h.endsWith(':stage'))).toBe(true);
+    // 墓碑行转 superseded，不留永不回收的 generating 残留（round 3）。
+    expect((getDb().prepare("SELECT status FROM item_explainer WHERE item_id=?").get(item) as { status: string }).status).toBe('superseded');
+    expect(countRows('item_explainer_attempt', item)).toBe(0);
+    expect(countRows('item_explainer_audio')).toBe(0);
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
+    expect(blocked?.ruleCode).toBe('explainer.stage_changed');
+    // 解答按新学段重生成后，重新请求讲解能按新学段就绪。
+    await drainInsightQueue();
+    expect(insightStub.explains.at(-1)!.stage).toBe('高中');
+    // 丢弃的调用花费已发生：ready_day 记今天，当日配额减 1（尝试与配额是两本账，round 4）。
+    const midState = explainerState(item);
+    expect(midState.state).toBe('none');
+    expect(midState.state === 'none' ? midState.remainingToday : -1).toBe(quota0 - 1);
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls.at(-1)!.stage).toBe('高中');
+    const finalState = explainerState(item);
+    expect(finalState.state).toBe('ready');
+    expect(finalState.state === 'ready' ? finalState.remainingToday : -1).toBe(quota0 - 2);
+  });
+
+  it('守卫重新发起：insight 仍就绪时同一轮队列按新学段重新生成（requestExplainer 不是死代码）', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      // 直接改分类（解答缓存未墓碑化、仍就绪）：守卫退尝试后应自动重新发起并同一轮做完。
+      getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(explainerStub.calls.map(r => r.stage)).toEqual(['初中', '高中']);
+    expect(explainerState(item).state).toBe('ready');
+    expect(countRows('item_explainer_attempt', item)).toBe(1); // 只有成功那次计尝试
+  });
+
+  it('生成期间改走又改回：学段回到原值但 basis 已失效 → 退尝试并记 blocked', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      await new Promise(resolve => setTimeout(resolve, 5)); // 保证 updated_at（毫秒）与 run 开头不同
+      changeGrade(item, '高中');
+      changeGrade(item, '初中');
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(countRows('item_explainer_attempt', item)).toBe(0); // 改走改回也退尝试
+    expect(countRows('item_explainer', item)).toBe(0); // 过期行删掉（从未 ready，无配额价值）
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item);
+    expect(blocked?.ruleCode).toBe('explainer.stage_changed');
+  });
+
+  it('生成期间只改学科（学段没变）：既有 expired 语义，不退尝试、不记 stage_changed', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      const category = categoryForItem(item);
+      editItemCategory(getDb(), ensureStudentProfile().id, item, { grade: category.grade, subject: '物理', chapter: category.chapter });
+      // 改题干让 basis 失效（只改学科本身不动 basis）：过期判定不能把学科编辑误判成学段变化。
+      getDb().prepare('UPDATE evidence_record SET content_json=?, updated_at=? WHERE item_id=?')
+        .run(JSON.stringify(evidence('改题：一共握了 105 次手，求 n。')), now(), item);
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(countRows('item_explainer_attempt', item)).toBe(1); // 不退尝试
+    expect(countRows('item_explainer', item)).toBe(0); // 过期行删掉
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', outcome: 'blocked' }).find(t => t.entityId === item && t.ruleCode === 'explainer.stage_changed');
+    expect(blocked).toBeUndefined(); // 不记 stage_changed
+  });
+
+  it('生成期间题目被删：不记 model_failed、trace 跳过', async () => {
+    const item = seed();
+    await readyInsight(item);
+    const original = explainerStub.writeExplainerScript.bind(explainerStub);
+    explainerStub.writeExplainerScript = async request => {
+      getDb().prepare('DELETE FROM error_item WHERE id=?').run(item);
+      return original(request);
+    };
+    requestExplainer(item);
+    await drainExplainerQueue();
+    expect(listTraces(process.env.SEL_DATA_DIR!, { kind: 'explainer', q: item })).toHaveLength(0);
+  });
+});
+
+describe('按小问序号取图（#331）', () => {
+  it('figure/<i> 回该小问的沙箱页；kind none、越界、非整数序号都 404', async () => {
+    const item = seed();
+    insightStub.insight = { ...INSIGHT, figures: [
+      { part: '(1)', kind: 'html', html: '<svg id="g"></svg>', caption: null },
+      { part: '(2)', kind: 'none', caption: '纯计算，看图无益' },
+    ] };
+    await readyInsight(item);
+    const ok = await fetch(`${base}/s/api/items/${item}/figure/0?v=abc`);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toContain('text/html');
+    expect(ok.headers.get('content-security-policy')).toContain('sandbox');
+    expect(await ok.text()).toContain('<svg id="g"></svg>');
+    expect((await fetch(`${base}/s/api/items/${item}/figure/1`)).status).toBe(404); // kind none 没有图
+    expect((await fetch(`${base}/s/api/items/${item}/figure/2`)).status).toBe(404); // 越界
+    expect((await fetch(`${base}/s/api/items/${item}/figure/x`)).status).toBe(404); // 非整数
+    expect((await fetch(`${base}/s/api/items/${item}/figure/-1`)).status).toBe(404);
   });
 });

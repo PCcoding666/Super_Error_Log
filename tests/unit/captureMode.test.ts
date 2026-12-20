@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CaptureSession, hintsForPages, MAX_SET_PAGES } from '../../client/src/lib/captureSession.js';
 import { commitPickedFiles } from '../../client/src/lib/captureCommit.js';
 import { persistedModeAfterPick } from '../../client/src/lib/captureEntry.js';
-import { assertCaptureSet, holdsExtract, readCaptureSet } from '../../src/materials/captureHints.js';
+import { assertCaptureSet, holdsExtract, readCaptureSet, MAX_SET_PAGES as serverMaxSetPages } from '../../src/materials/captureHints.js';
+import type { CaptureHints } from '../../src/materials/contracts.js';
 import { MobileRequestError } from '../../src/mobile/service.js';
 
 describe('capture mode', () => {
@@ -49,11 +50,52 @@ describe('capture mode', () => {
       { captureMode: 'multi' },
       { captureMode: 'multi', pageCount: 2 },
       { captureMode: 'multi', pageIndex: 3, pageCount: 2 },
-      { captureMode: 'multi', pageIndex: 1, pageCount: 9 },
+      { captureMode: 'multi', pageIndex: 1, pageCount: 16 },
       { captureMode: 'single', pageKind: 'paper' },
       { captureMode: 'film' },
       { pageKind: 'answer_sheet' },
     ]) expect(() => readCaptureSet(value)).toThrow(MobileRequestError);
+  });
+
+  // #372: one shared cap of exactly 15 pages; the old 1–8 behavior stays, 9..15 joins it, 16 is refused.
+  it('shares one 15-page cap between the browser tray and the server', () => {
+    expect(MAX_SET_PAGES).toBe(15);
+    expect(serverMaxSetPages).toBe(MAX_SET_PAGES);
+  });
+
+  it('accepts every page position and count from 1 to 15 and rejects 16', () => {
+    for (let pageCount = 1; pageCount <= 15; pageCount++) {
+      expect(readCaptureSet({ captureMode: 'multi', pageIndex: pageCount, pageCount })).toEqual({ captureMode: 'multi', pageIndex: pageCount, pageCount });
+    }
+    for (const value of [
+      { captureMode: 'multi', pageIndex: 1, pageCount: 16 },
+      { captureMode: 'multi', pageIndex: 16, pageCount: 16 },
+    ]) expect(() => readCaptureSet(value)).toThrow(MobileRequestError);
+  });
+
+  it('stages exactly 15 distinct pages in order, reports the overflow, and numbers every hint', () => {
+    const session = new CaptureSession();
+    session.setMode('multi');
+    const files = Array.from({ length: 16 }, (_, index) => new File([`page-${index}`], `tray-${index}.jpg`, { type: 'image/jpeg' }));
+    expect(session.add(files)).toBe(1);
+    expect(session.overflow).toBe(true);
+    expect(session.pages.map(page => page.name)).toEqual(Array.from({ length: 15 }, (_, index) => `tray-${index}.jpg`));
+    session.setKind(session.pages[14]!.id, 'answer_sheet');
+    const hints = hintsForPages(session.take());
+    expect(hints.map(hint => hint.pageIndex)).toEqual(Array.from({ length: 15 }, (_, index) => index + 1));
+    expect(new Set(hints.map(hint => hint.pageIndex)).size).toBe(15);
+    expect(hints.every(hint => hint.captureMode === 'multi' && hint.pageCount === 15)).toBe(true);
+    expect(hints[14]).toEqual({ captureMode: 'multi', pageIndex: 15, pageCount: 15, pageKind: 'answer_sheet' });
+  });
+
+  it('lets one set grow page by page to 15 and refuses the 16th', () => {
+    const existing: CaptureHints[] = [];
+    for (let pageIndex = 1; pageIndex <= 15; pageIndex++) {
+      const next: CaptureHints = { captureMode: 'multi', pageIndex, pageCount: 15 };
+      assertCaptureSet(existing, next);
+      existing.push(next);
+    }
+    expect(() => assertCaptureSet(existing, { captureMode: 'multi', pageIndex: 16, pageCount: 15 })).toThrow(MobileRequestError);
   });
 });
 
