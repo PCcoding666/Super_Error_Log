@@ -5,7 +5,7 @@ import { flushSync } from 'react-dom';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { CAPTURE_MODE_NOTE, captureEntryAction, captureModeControlLocked, captureSheet, pickerLease, showCaptureModeControl, type CaptureRouteKind } from '../lib/captureEntry';
-import { MAX_SET_PAGES, captureSession, hintsForPages, useCaptureSession, type CaptureMode } from '../lib/captureSession';
+import { MAX_SET_PAGES, captureSession, trayDoneLabel, traySeparateShown, trayUploadCalls, useCaptureSession, type CaptureMode } from '../lib/captureSession';
 import { uploader } from '../lib/uploader';
 import { PickLabel } from './CaptureInput';
 
@@ -22,7 +22,7 @@ function useCaptureRoute(): CaptureRouteKind | null {
 /**
  * The explicit mode control (#111): a compact chip on the corner dock, a quiet text link on the inline
  * intake dock. It shows the remembered mode and opens the single/multi sheet on tap. While a set is open
- * it is disabled with a hint — changing mode must wait for 完成 or 放弃这组, and never discards or submits.
+ * it is disabled with a hint — changing mode must wait for upload or 放弃这组, and never discards or submits.
  * This is not an always-on mode bar over the idle list.
  */
 function CaptureModeControl(props: { placement: 'corner' | 'inline'; pageCount: number }): ReactNode {
@@ -30,13 +30,13 @@ function CaptureModeControl(props: { placement: 'corner' | 'inline'; pageCount: 
   const locked = captureModeControlLocked(props.pageCount);
   const label = mode === 'multi' ? '多页' : '单页';
   const open = (): void => { if (!locked) captureSheet.show(); };
-  const ariaLabel = locked ? `拍摄模式：${label}，先完成或放弃这组` : `拍摄模式：${label}，点按更改`;
+  const ariaLabel = locked ? `拍摄模式：${label}，先上传或放弃这组` : `拍摄模式：${label}，点按更改`;
   const control = props.placement === 'corner'
     ? <button type="button" className="capture-mode-chip" data-testid="capture-mode-control" disabled={locked} aria-disabled={locked} aria-label={ariaLabel} onClick={open}>{label} <span aria-hidden="true">▾</span></button>
     : <button type="button" className="capture-mode-link" data-testid="capture-mode-control" disabled={locked} aria-disabled={locked} aria-label={ariaLabel} onClick={open}>{label} · 更改</button>;
   return <div className="capture-mode-control">
     {control}
-    {locked ? <p id="capture-mode-hold" className="capture-mode-hold" data-testid="capture-mode-hold" role="status">先完成或放弃这组</p> : null}
+    {locked ? <p id="capture-mode-hold" className="capture-mode-hold" data-testid="capture-mode-hold" role="status">先上传或放弃这组</p> : null}
   </div>;
 }
 
@@ -165,10 +165,13 @@ export function CaptureDock(props: {
   const action = captureEntryAction(route, pages.length, captureSession.mode);
   if (!active) return null;
   const tray = pages.length > 0;
-  const finish = (): void => {
+  // #358: take() empties the tray synchronously, so a double tap — or 合为一卷上传 followed by
+  // 分别上传 — plans nothing the second time. Neither action writes the remembered mode: only a
+  // file arrival does. Combined keeps today's one shared set; separate files each page as a single.
+  const submit = (action: 'combined' | 'separate'): void => {
     const staged = captureSession.take();
     if (!staged.length) return;
-    uploader.add(staged.map(page => page.file), { hints: hintsForPages(staged), setId: crypto.randomUUID() });
+    for (const call of trayUploadCalls(staged, action, crypto.randomUUID())) uploader.add(call.files, call.detail);
     navigate('/new');
   };
   // #128: the inline intake entry is a compact 44×44 icon button. It stays the same real
@@ -185,10 +188,11 @@ export function CaptureDock(props: {
   const trayBlock = tray ? <div className="capture-tray" data-testid="capture-tray">
     <div className="capture-tray-head">
       <p data-testid="capture-count">已拍 {pages.length} 张</p>
-      <span className="capture-tray-actions">
-        <button type="button" className="capture-discard" data-testid="capture-set-discard" onClick={() => captureSession.discard()}>放弃这组</button>
-        <button type="button" className="capture-done" data-testid="capture-set-done" onClick={finish}>完成</button>
-      </span>
+      <button type="button" className="capture-discard" data-testid="capture-set-discard" onClick={() => captureSession.discard()}>放弃这组</button>
+    </div>
+    <div className="capture-tray-actions">
+      {traySeparateShown(pages.length) ? <button type="button" className="capture-separate" data-testid="capture-set-separate" onClick={() => submit('separate')}>分别上传</button> : null}
+      <button type="button" className="capture-done" data-testid="capture-set-done" onClick={() => submit('combined')}>{trayDoneLabel(pages.length)}</button>
     </div>
     <ul className="capture-film" aria-label="这次拍的页">
       {pages.map((page, index) => <li key={page.id} data-testid="capture-page">

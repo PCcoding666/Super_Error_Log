@@ -4,7 +4,7 @@
  *
  * #111：空闲材料页的「新增」是一个真实文件框，按记住的模式直接打开系统相机/相册，不再先弹单页/多页层。
  * 单页/多页层只从显式模式入口（角标坞的 chip、录入坞的文字链接）打开；层里的「开始」仍是真实文件框。
- * 模式只在文件真正到达时写入；取消选择器不改记住的模式。托盘开着时模式入口禁用，先完成或放弃这组。
+ * 模式只在文件真正到达时写入；取消选择器不改记住的模式。托盘开着时模式入口禁用，先上传或放弃这组。
  */
 import { fork } from 'node:child_process';
 import path from 'node:path';
@@ -162,7 +162,7 @@ test('材料流程的多页一次提交，两张照片共用一个拍摄批次',
   expect(uploads).toEqual([]);
   // While the set is open the mode control is disabled with a hint; it never discards or submits the set.
   await expect(page.locator('[data-testid="capture-mode-control"]:visible').last()).toBeDisabled();
-  await expect(page.getByTestId('capture-mode-hold')).toHaveText('先完成或放弃这组');
+  await expect(page.getByTestId('capture-mode-hold')).toHaveText('先上传或放弃这组');
   // Camera and album append to the open set through the dock entry.
   await entryInput(page).setInputFiles(await jpeg());
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 2 张');
@@ -280,7 +280,7 @@ test('默认单页直接上传，相册同模式；录入页不常驻模式条�
   await expect(page.getByTestId('capture-count')).toHaveText('已拍 1 张');
   await expect(uploads).toHaveLength(1);
   await expect(inline.locator('[data-testid="capture-mode-control"]')).toBeDisabled();
-  await expect(page.getByTestId('capture-mode-hold')).toHaveText('先完成或放弃这组');
+  await expect(page.getByTestId('capture-mode-hold')).toHaveText('先上传或放弃这组');
   // A disabled control cannot open the sheet or change the set; appending still works.
   await inline.locator('[data-testid="capture-mode-control"]').click({ force: true });
   await expect(page.getByTestId('capture-mode-sheet')).toHaveCount(0);
