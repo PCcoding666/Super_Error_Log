@@ -5,6 +5,7 @@ import { AiError } from './errors.js';
 import { ChatClient, checkStageResult, type Message, type StageResult } from './chatClient.js';
 import { validateLayout, validateEvidence, validateLearningContext, validateDiagnosis, validateCoaching, validateFollowupAsk, validateFollowupSummarize, validateCorrectionProposal, validateInsight, validateAnswerReading, type AnswerReading, type Coaching, type Evidence, type Diagnosis, type FollowupAsk, type FollowupSummarize, type Insight, type QuestionRegion, type CorrectionProposalResult } from './evidence.js';
 import type { AiProvider, ExtractInput, ExtractResult, SuggestInput, FieldSuggestion, FollowupProvider, FollowupTurn, MatchInput, MatchResult, CorrectionProvider, CoachProvider, InsightProvider, InsightRequest, AnswerPhotoRequest, ExplainerProvider, ExplainerRequest } from './provider.js';
+import { isStage, type Stage } from '../classification/stages.js';
 import { CropAuditor } from './cropAuditor.js';
 import { EXPLAINER_PROMPT, EXPLAINER_PROMPT_VERSION, EXPLAINER_RESPONSE_FORMAT } from './explainerPrompt.js';
 
@@ -35,6 +36,12 @@ export const EXPLAIN_PROMPT_VERSION = 'item-explain-v6';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
 /** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
 const EXPLAIN_MAX_TOKENS = 16384;
+
+/**
+ * #334 打印专用提示词（print-coach-v2）：在旧辅导规则上叠加按题冻结学段的约束。
+ * 只用于 coachForPrint 且带学段时；非打印 coach() 与历史 v1 清单（无学段）仍用 COACH_PROMPT。
+ */
+const PRINT_COACH_PROMPT = `${COACH_PROMPT}输入中的 stage 是这道题冻结的学段（初中或高中），两级提示、解法和最终答案都必须符合该学段：至少给出一条该学段课内知识能完整做出来的解法，只用该学段已学的方法。初中：严禁使用高中才学的方法（如两点间距离公式、导数、向量、正余弦定理），用初中课内方法（如勾股定理、全等与相似、方程、一次与二次函数）完整解出并核对答案。高中：可用高中课内方法，同样完整解出全部小问。第一条提示只点方法方向，不泄露最终答案；提示里指的方法与最终答案的解法必须同学段，不能提示用初中方法而答案用高中方法。`;
 const EXPLAINER_MAX_TOKENS = 12288;
 const EXPLAIN_TIMEOUT_MS = 240_000;
 
@@ -145,10 +152,15 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   /**
    * T5 打印快照：诊断对象由服务器按规则合成（复盘错因或 null，无 findings），
    * 不满足 validateDiagnosis 的"错因须引学生作答"不变量，故只校验证据与输出。
+   * #334：stage 单独传入（不改动共享 LearningContext），带学段时用打印专用 print-coach-v2 提示词；
+   * 不带学段（历史 v1 清单）保持旧提示词与旧载荷，不套用学段规则。
    */
-  async coachForPrint(evidence: LearningContext, diagnosis: Diagnosis): Promise<Coaching> {
+  async coachForPrint(evidence: LearningContext, diagnosis: Diagnosis, stage?: Stage): Promise<Coaching> {
     const e = validateLearningContext(evidence);
-    const result = await this.client.call('coach', messages(COACH_PROMPT, JSON.stringify({ evidence: e, diagnosis })));
+    if (stage !== undefined && !isStage(stage)) throw new AiError('invalid_json', '打印学段不合法：必须是初中或高中');
+    const prompt = stage === undefined ? COACH_PROMPT : PRINT_COACH_PROMPT;
+    const payload = stage === undefined ? { evidence: e, diagnosis } : { evidence: e, diagnosis, stage };
+    const result = await this.client.call('coach', messages(prompt, JSON.stringify(payload)));
     return checkStageResult(result, validateCoaching).value;
   }
 
