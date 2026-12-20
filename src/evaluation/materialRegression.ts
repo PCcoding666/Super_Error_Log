@@ -275,7 +275,16 @@ export async function runRegressionCase(c: RegressionCase, options: RunOptions):
   const totals = totalCalls(calls);
   const parse = parseOutcomes(options.storeDir, calls.flatMap(call => call.usageId ? [call.usageId] : []));
   const fragments = result ? allFragments(result) : [];
-  const warnings = result ? ('set' in result && Array.isArray(result.set) && result.set.length ? result.set : [result]).flatMap(page => page.warnings) : [];
+  const resultPages = result ? ('set' in result && Array.isArray(result.set) && result.set.length ? result.set : [result]) : [];
+  const warnings = resultPages.flatMap(page => page.warnings);
+  // #374: a submitted page the extraction dropped (its locate failed and no other page's locate named it)
+  // must surface in the report, never a silent ok.
+  if (multi && result && setPages) {
+    const present = new Set(resultPages.map(page => page.assetId));
+    const dropped = setPages.filter(page => !present.has(page.assetId));
+    for (const page of dropped) warnings.push(`set_page_missing:${page.pageIndex}`);
+    if (dropped.length && status === 'ok') status = 'partial';
+  }
   return {
     ...base, status, error, wallMs: Date.now() - started,
     calls: { total: calls.length, failed: totals.failed, parseRejected: parse.rejected, parseCodes: parse.codes, byStage: totals.byStage },
