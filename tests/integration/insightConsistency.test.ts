@@ -17,8 +17,8 @@ import type { ExplainerScript } from '../../src/explainer/script.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
 const QUESTION = '如图是甲、乙两个电学元件的电流与电压关系图像，下列说法正确的是（　）A. 甲的电阻随电压增大而增大 B. 乙的电阻随电压增大而增大 C. 乙的电阻是 5 Ω D. 甲是小灯泡';
-const CONTRADICTORY: Insight = { answer: 'A', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**综上，正确答案为 B。**', uncertain: null, figure: null };
-const CONSISTENT: Insight = { answer: 'B', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**答案：B**', uncertain: null, figure: null };
+const CONTRADICTORY: Insight = { answer: 'A', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**综上，正确答案为 B。**', uncertain: null, figures: [] };
+const CONSISTENT: Insight = { answer: 'B', solution: '逐项分析……乙的图线向电压轴弯曲，电阻变大。\n\n**答案：B**', uncertain: null, figures: [] };
 
 function evidence(): Evidence {
   return {

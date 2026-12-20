@@ -48,22 +48,46 @@ async function choiceScript(): Promise<ExplainerScript> {
   };
 }
 
-/** 按 schema 的写法：每个场景写全九个字段、用不到的写 null；at.word、rows 的 tex/text 不用的也写 null。 */
+/** 按 schema 的写法：每个场景写全十三个字段（#331 加 part）、用不到的写 null；at.word、rows 的 tex/text 不用的也写 null。 */
 function schemaShaped(script: ExplainerScript): unknown {
   const at = (a: { line: string; word?: string }) => ({ line: a.line, word: a.word ?? null });
+  const rows = (list: Array<{ tex?: string; text?: string; at: { line: string; word?: string } }> | undefined) =>
+    list ? list.map(row => ({ tex: row.tex ?? null, text: row.text ?? null, at: at(row.at) })) : null;
   return {
     ...script,
     scenes: script.scenes.map(scene => {
-      const full: Record<string, unknown> = { type: scene.type, from: scene.from, stem: null, options: null, mark: null, title: null, rows: null, result: null, items: null, diagram: null, patterns: null, knowledge: null };
+      const full: Record<string, unknown> = { type: scene.type, from: scene.from, part: null, stem: null, options: null, mark: null, title: null, rows: null, result: null, items: null, diagram: null, patterns: null, knowledge: null };
       if (scene.type === 'question') Object.assign(full, { stem: scene.stem, options: scene.options ?? null, mark: scene.mark ?? null });
       if (scene.type === 'steps') {
         Object.assign(full, {
           title: scene.title ?? null,
-          rows: scene.rows.map(row => ({ tex: row.tex ?? null, text: row.text ?? null, at: at(row.at) })),
+          rows: rows(scene.rows),
           result: scene.result ? { text: scene.result.text, at: at(scene.result.at) } : null,
         });
       }
       if (scene.type === 'options') Object.assign(full, { items: scene.items.map(item => ({ ...item, at: at(item.at) })) });
+      if (scene.type === 'diagram') {
+        Object.assign(full, {
+          part: scene.part ?? null,
+          title: scene.title ?? null,
+          rows: rows(scene.rows),
+          result: scene.result ? { text: scene.result.text, at: at(scene.result.at) } : null,
+          diagram: {
+            xRange: scene.diagram.xRange, yRange: scene.diagram.yRange, showAxes: scene.diagram.showAxes,
+            curves: scene.diagram.curves.map(c => ({ kind: c.kind, a: c.a ?? null, b: c.b ?? null, c: c.c ?? null, domain: c.domain ?? null, points: c.points ?? null, color: c.color ?? null, label: c.label ?? null, at: c.at ? at(c.at) : null })),
+            segments: scene.diagram.segments.map(s => ({ from: s.from, to: s.to, style: s.style ?? null, color: s.color ?? null, label: s.label ?? null, at: s.at ? at(s.at) : null })),
+            points: scene.diagram.points.map(p => ({ x: p.x, y: p.y, label: p.label, color: p.color ?? null, at: p.at ? at(p.at) : null })),
+            labels: scene.diagram.labels.map(l => ({ x: l.x, y: l.y, text: l.text, color: l.color ?? null, at: l.at ? at(l.at) : null })),
+          },
+        });
+      }
+      if (scene.type === 'summary') {
+        Object.assign(full, {
+          title: scene.title ?? null,
+          patterns: scene.patterns.map(p => ({ ...p, at: at(p.at) })),
+          knowledge: scene.knowledge.map(k => ({ ...k, at: at(k.at) })),
+        });
+      }
       return full;
     }),
   };
@@ -95,7 +119,13 @@ describe('EXPLAINER_JSON_SCHEMA 满足 strict 模式', () => {
     expect(EXPLAINER_RESPONSE_FORMAT).toEqual({ type: 'json_schema', json_schema: { name: 'explainer_script', strict: true, schema: EXPLAINER_JSON_SCHEMA } });
     const scene = (EXPLAINER_JSON_SCHEMA.properties.scenes as { items: { properties: Record<string, { enum?: unknown[] }> } }).items;
     expect(scene.properties.type!.enum).toEqual(['question', 'steps', 'options', 'diagram', 'summary']);
-    expect(Object.keys(scene.properties).sort()).toEqual(['diagram', 'from', 'items', 'knowledge', 'mark', 'options', 'patterns', 'result', 'rows', 'stem', 'title', 'type']);
+    expect(Object.keys(scene.properties).sort()).toEqual(['diagram', 'from', 'items', 'knowledge', 'mark', 'options', 'part', 'patterns', 'result', 'rows', 'stem', 'title', 'type']);
+    // #331：顶层必须声明 parts（小问划分 + 是否需要图示）。
+    expect((EXPLAINER_JSON_SCHEMA.required as string[])).toContain('parts');
+    expect(Object.keys(EXPLAINER_JSON_SCHEMA.properties.parts as object).sort()).toEqual(['items', 'maxItems', 'type']);
+    // #331 复核：数组上限与校验器一致——parts ≤10，scenes ≤12（10 小问全要图时 question+10 diagram+结尾 summary 放得下）。
+    expect((EXPLAINER_JSON_SCHEMA.properties.parts as { maxItems: number }).maxItems).toBe(10);
+    expect((EXPLAINER_JSON_SCHEMA.properties.scenes as { maxItems: number }).maxItems).toBe(12);
   });
 });
 
@@ -162,9 +192,17 @@ describe('讲解稿请求带 json_schema', () => {
     await client.call('followup', [{ role: 'user', content: 'x' }]);
     expect(bodies[0]!.model).toBe('explainer-model');
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
+    // #331 Check the actual outbound instructions and budget, not only the local schema.
+    const messages = bodies[0]!.messages as Array<{ role: string; content: string }>;
+    const system = messages.filter(m => m.role === 'system').map(m => m.content).join('\n');
+    expect(system).toMatch(/scenes[^\n]*2\s*[–—~至到-]\s*12\s*个/);
+    expect(system).not.toMatch(/scenes[^\n]*2\s*[–—~至到-]\s*11\s*个/);
+    expect(system).toMatch(/所有题最后一个场景必须是\s*summary/);
+    const { parts, scenes } = (bodies[0]!.response_format as typeof EXPLAINER_RESPONSE_FORMAT).json_schema.schema.properties;
+    expect(scenes.maxItems).toBe(parts.maxItems + 2); // question + diagrams + summary
     expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
-    expect(result.run.promptVersion).toBe('explainer-v8');
+    expect(result.run.promptVersion).toBe('explainer-v10');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);
   });
 });

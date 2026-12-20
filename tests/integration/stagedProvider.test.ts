@@ -30,7 +30,7 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
       };
       // 模型在 JSON 里把 \frac、\neq 只写了一个反斜杠：解析后成了换页符、换行符。
       if (body.model === 'explain-model') {
-        res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: '{"answer":"$x = \\frac{1}{2}$","solution":"1. 因为 $a \\neq b$\\n2. 得解","mistake":"你把分母写反了。","cause":"计算","uncertain":null,"figure":{"kind":"html","html":"<svg><script>\\tvar a=1;</script></svg>"}}' } }], usage: { prompt_tokens: 50, completion_tokens: 40, total_tokens: 90 } }));
+        res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: '{"answer":"$x = \\frac{1}{2}$","solution":"1. 因为 $a \\neq b$\\n2. 得解","mistake":"你把分母写反了。","cause":"计算","uncertain":null,"figures":[{"part":"整题","kind":"html","html":"<svg><script>\\tvar a=1;</script></svg>","caption":null}]}' } }], usage: { prompt_tokens: 50, completion_tokens: 40, total_tokens: 90 } }));
         return;
       }
       if (body.model === 'answer-read-model') {
@@ -66,8 +66,8 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
       observations: [{ id: 'o1', kind: 'student_work' as const, text: 'x = 2', regionId: null, confidence: .9 }], uncertainties: [] };
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
     const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false, stage: '初中' });
-    expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figure: { kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>' } });
-    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v6', maxTokens: 16384 });
+    expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figures: [{ part: '整题', kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>', caption: null }] });
+    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v7', maxTokens: 16384 });
     // #235：explain 阶段必须携带 strict json_schema，防止 qwen4-max 在 json_object 下返回数组。
     expect(requests.at(-1)?.response_format).toEqual(EXPLAIN_RESPONSE_FORMAT);
     // 不再让模型推测错因（#213）：提示词里没有 mistake / cause；模型多给了也丢掉。

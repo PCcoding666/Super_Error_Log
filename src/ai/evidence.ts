@@ -124,10 +124,20 @@ export interface SolidFigure {
 export type Figure = SolidFigure | { kind: 'html'; html: string };
 
 /**
- * AI 参考，未经老师核验。answer 是各小问的最终答案；solution 是 Markdown 解题过程（公式用 $…$ LaTeX）；
- * 不推测错因（错因由学生自己写在备注里）；uncertain 是要学生对照原题核实的地方；figure 见上，其他题为 null。
+ * 按小问的交互图（#331）：part 是小问标识（如 "(1)"，整题一张图时为 "整题"）。
+ * kind none 是显式「无需图」声明，caption 写一句理由（纯代数、看图无益的小问不硬画图）。
  */
-export interface Insight { answer: string; solution: string; uncertain: string | null; figure: Figure | null }
+export type PartFigure =
+  | { part: string; kind: 'none'; caption: string }
+  | { part: string; kind: 'html'; html: string; caption: string | null }
+  | (SolidFigure & { part: string });
+
+/**
+ * AI 参考，未经老师核验。answer 是各小问的最终答案；solution 是 Markdown 解题过程（公式用 $…$ LaTeX）；
+ * 不推测错因（错因由学生自己写在备注里）；uncertain 是要学生对照原题核实的地方；
+ * figures 按小问各给一图或显式声明无需图（#331），旧单图数据读时归一为 [{part:'整题', …}]。
+ */
+export interface Insight { answer: string; solution: string; uncertain: string | null; figures: PartFigure[] }
 type ForbiddenAiCauseKey = 'cause' | 'causes' | 'mistake' | 'mistakeCause' | 'errorCause';
 export type AssertNoAiMistakeCause<T> = Extract<keyof T, ForbiddenAiCauseKey> extends never ? T : never;
 const _assertInsightHasNoCause: AssertNoAiMistakeCause<Insight> | null = null;
@@ -175,6 +185,55 @@ export function validateFigure(value: unknown): Figure | null {
   const caption = typeof f.caption === 'string' && f.caption.trim() ? f.caption.trim().slice(0, 200) : null;
   return { kind: 'solid', points, edges: edges as Array<[string, string]>, highlights, faces, caption };
 }
+/** 每小问一图（#331）：小问数上限，防模型把整页题号都列进来撑爆输出。 */
+export const INSIGHT_FIGURES_MAX = 10;
+const PART_LABEL_MAX_CHARS = 40;
+const FIGURE_CAPTION_MAX_CHARS = 200;
+
+/** html 交互图全题上限（#331 复核，输出预算）：超出的 html 丢后者，solid / none 不受影响。 */
+export const INSIGHT_HTML_FIGURES_MAX = 3;
+
+/**
+ * 按小问校验图数组（#331，复核改为宽容）：只有形状错误（非数组、条目非对象、未知 kind）才作废整次解答；
+ * 其余一律「丢该张、保住解答」——超过 10 张截断、空 part 丢该张、重复 part 丢后者、none 没写理由丢该张、
+ * html 超过 3 张丢后者；solid / html 载荷仍走 validateFigure，坏载荷丢该张（和旧单图同一个取舍）。
+ */
+export function validatePartFigures(value: unknown): PartFigure[] {
+  if (!Array.isArray(value)) bad('figures');
+  const figures: PartFigure[] = [];
+  const seen = new Set<string>();
+  let htmlCount = 0;
+  for (const raw of value.slice(0, INSIGHT_FIGURES_MAX)) {
+    const f = obj(raw, 'figures[]');
+    const part = (typeof f.part === 'string' ? f.part.trim() : '').slice(0, PART_LABEL_MAX_CHARS);
+    if (!part || seen.has(part)) continue;
+    if (f.kind === 'none') {
+      const caption = typeof f.caption === 'string' ? f.caption.trim() : '';
+      if (!caption) continue;
+      seen.add(part);
+      figures.push({ part, kind: 'none', caption: caption.slice(0, FIGURE_CAPTION_MAX_CHARS) });
+      continue;
+    }
+    if (f.kind !== 'solid' && f.kind !== 'html') bad('figures[].kind');
+    const figure = validateFigure(f);
+    if (!figure) continue;
+    if (figure.kind === 'html' && htmlCount >= INSIGHT_HTML_FIGURES_MAX) continue;
+    seen.add(part);
+    if (figure.kind === 'solid') { figures.push({ part, ...figure }); continue; }
+    htmlCount += 1;
+    const caption = typeof f.caption === 'string' && f.caption.trim() ? f.caption.trim().slice(0, FIGURE_CAPTION_MAX_CHARS) : null;
+    figures.push({ part, kind: 'html', html: figure.html, caption });
+  }
+  return figures;
+}
+
+/** 旧单图存储 / 旧回放轨迹归一为按小问数组（#331）：整题一张图；没有图就是空数组。 */
+export function legacyFigureToParts(figure: unknown): PartFigure[] {
+  const validated = validateFigure(figure);
+  if (!validated) return [];
+  return [validated.kind === 'solid' ? { part: '整题', ...validated } : { part: '整题', kind: 'html', html: validated.html, caption: null }];
+}
+
 const NEWLINE_COMMANDS = /\n(?=(?:eq|eg|e|abla|otin|ot|u|i|leq|geq|mid|exists)(?![A-Za-z]))/g;
 
 /**
@@ -207,7 +266,9 @@ export function validateInsight(data: unknown): Insight {
   if (!raw || answer.length > 2000) bad('answer');
   if (!solution || solution.length > 20000) bad('solution');
   // 旧提示词还会返回 mistake / cause：忽略，不存、不显示。
-  return { answer, solution, uncertain: optionalText(d.uncertain, 'uncertain', INSIGHT_UNCERTAIN_MAX_CHARS), figure: validateFigure(d.figure) };
+  // 新模型输出 figures 按小问数组；旧单图 figure（历史回放、旧存储）归一为 [{part:'整题', …}]（#331）。
+  const figures = d.figures === undefined ? legacyFigureToParts(d.figure) : validatePartFigures(d.figures);
+  return { answer, solution, uncertain: optionalText(d.uncertain, 'uncertain', INSIGHT_UNCERTAIN_MAX_CHARS), figures };
 }
 
 /** 学生拍的答案页里这道题的答案：found 为 false 时 text 为 null。 */

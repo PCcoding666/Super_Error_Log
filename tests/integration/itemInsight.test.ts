@@ -7,14 +7,14 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { AnswerReading, Evidence, Insight } from '../../src/ai/evidence.js';
+import { legacyFigureToParts, type AnswerReading, type Evidence, type Insight } from '../../src/ai/evidence.js';
 import { AiError } from '../../src/ai/errors.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import type { AnswerPhotoRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { getDb, now } from '../../src/db/connection.js';
 import { categoryForItem, editItemCategory, updateStudentGrade } from '../../src/classification/itemCategories.js';
 import { listTraces } from '../../src/observability/aiTrace.js';
-import { toItemInsight } from '../../src/web/api.js';
+import { figureUrlFor, toItemInsight } from '../../src/web/api.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import {
   addAnswerPhoto, deleteAnswerPhoto, drainInsightQueue, editAnswerPhoto, getItemNote, INSIGHT_RATE_LIMIT, insightState, listAnswerPhotos, NOTE_MAX_CHARS,
@@ -22,7 +22,7 @@ import {
 } from '../../src/v2/insightService.js';
 import { clearPracticeFixtures, seedPracticeItems } from '../helpers/practiceTask.js';
 
-const INSIGHT: Insight = { answer: '$x = 10$', solution: '1. 列式\n2. 求解', uncertain: null, figure: null };
+const INSIGHT: Insight = { answer: '$x = 10$', solution: '1. 列式\n2. 求解', uncertain: null, figures: [] };
 
 function evidence(observations: Evidence['observations'], questionText = '有一个人患了流感，经过两轮传染后共有 121 个人患了流感，每轮传染中平均一个人传染了几个人？'): Evidence {
   return {
@@ -260,10 +260,11 @@ describe('详情页 AI 解答在后台排队生成', () => {
     expect(state.insight.solution).toMatch(/\$\\frac\{x\}\{2\}/);
     expect(state.insight.solution).toContain('| 步骤 | 依据 |');
     expect(state.insight).not.toHaveProperty('mistake');
-    expect(state.insight.figure).toMatchObject({ kind: 'html', html: expect.stringContaining('<svg') });
+    expect(state.insight.figures).toHaveLength(1);
+    expect(state.insight.figures[0]).toMatchObject({ part: '整题', kind: 'html', html: expect.stringContaining('<svg') });
     const solid = seed(evidence([WORK], '△ABC 中，AB = 3，求 BC。'));
     await drainInsightQueue();
-    expect(insightState(solid)).toMatchObject({ state: 'ready', insight: { figure: { kind: 'solid', highlights: [{ from: 'B', to: 'D' }] } } });
+    expect(insightState(solid)).toMatchObject({ state: 'ready', insight: { figures: [{ part: '整题', kind: 'solid', highlights: [{ from: 'B', to: 'D' }] }] } });
   });
 });
 
@@ -510,5 +511,40 @@ describe('学段变更与解答缓存（#330 审查）', () => {
     };
     await drainInsightQueue();
     expect(listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', q: item })).toHaveLength(0);
+  });
+});
+
+describe('按小问的交互图（#331）', () => {
+  it('旧单图缓存（当前指纹）读时归一为 [{part:整题}]：旧库行不报错、正常显示', async () => {
+    const item = seed(evidence([WORK]));
+    await drainInsightQueue(); // 先按当前指纹生成一行
+    // 把缓存行改回 #331 之前的单图格式（没有 figures 键）。
+    getDb().prepare('UPDATE item_insight SET content_json = ? WHERE item_id = ?')
+      .run(JSON.stringify({ answer: '$x = 4$', solution: '移项得 x = 4。', uncertain: null, figure: { kind: 'html', html: '<svg id="g"></svg>' }, images: 0 }), item);
+    expect(insightState(item)).toMatchObject({ state: 'ready', insight: { answer: '$x = 4$', figures: [{ part: '整题', kind: 'html', html: '<svg id="g"></svg>', caption: null }] } });
+    // 归一函数本身：没有图 / 结构不对的图 → 空数组。
+    expect(legacyFigureToParts(null)).toEqual([]);
+    expect(legacyFigureToParts({ kind: 'html', html: '不是图' })).toEqual([]);
+  });
+
+  it('toItemInsight + figureUrlFor：每小问各自的地址（序号与哈希不同），kind none 的地址为 null', async () => {
+    const item = seed(evidence([WORK]));
+    const html = { part: '(1)', kind: 'html' as const, html: '<svg id="a"></svg>', caption: '平面图' };
+    const solid = { part: '(2)', kind: 'solid' as const, points: { A: [0, 0, 0], B: [1, 0, 0], C: [0, 1, 0] } as Record<string, [number, number, number]>, edges: [['A', 'B'], ['B', 'C'], ['C', 'A']] as Array<[string, string]>, highlights: [], faces: [], caption: '三角形' };
+    const none = { part: '(3)', kind: 'none' as const, caption: '纯计算，看图无益' };
+    stub.insight = { ...INSIGHT, figures: [html, solid, none] };
+    await drainInsightQueue();
+    const view = toItemInsight(insightState(item), false, figureUrlFor(item));
+    if (view.state !== 'ready') throw new Error('expected ready');
+    expect(view.figures.map(f => f.part)).toEqual(['(1)', '(2)', '(3)']);
+    expect(view.figures.map(f => f.caption)).toEqual(['平面图', '三角形', '纯计算，看图无益']);
+    expect(view.figures[2]).toEqual({ part: '(3)', kind: 'none', caption: '纯计算，看图无益', url: null });
+    const url0 = view.figures[0]!.url!;
+    const url1 = view.figures[1]!.url!;
+    expect(url0).toMatch(new RegExp(`^/s/api/items/${item}/figure/0\\?v=[0-9a-f]{12}$`));
+    expect(url1).toMatch(new RegExp(`^/s/api/items/${item}/figure/1\\?v=[0-9a-f]{12}$`));
+    expect(url0.split('v=')[1]).not.toBe(url1.split('v=')[1]);
+    // 兼容小程序的 figureUrl 指向第一张可渲染的图。
+    expect(view.figureUrl).toBe(url0);
   });
 });

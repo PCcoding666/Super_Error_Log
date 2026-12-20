@@ -28,7 +28,7 @@ function stubCalls(): Captured[] {
   vi.spyOn(ChatClient.prototype, 'call').mockImplementation(async (stage, messages): Promise<StageResult<unknown>> => {
     captured.push({ stage, messages });
     const value = stage === 'explain'
-      ? { answer: '$\\dfrac{27}{8}$', solution: '1. 铅垂高×水平宽\n2. 配方求最值\n\n**答案：$\\dfrac{27}{8}$**', uncertain: null, figure: null }
+      ? { answer: '$\\dfrac{27}{8}$', solution: '1. 铅垂高×水平宽\n2. 配方求最值\n\n**答案：$\\dfrac{27}{8}$**', uncertain: null, figures: [] }
       : { version: 1, title: 'stub', answer: 'x', lines: [], scenes: [] };
     return { value, run: { stage, model: 'stub-model', durationMs: 0, promptTokens: null, completionTokens: null, maxTokens: 100, thinking: false, promptVersion: 'stub' } };
   });
@@ -44,7 +44,7 @@ const userTextOf = (entry: Captured): string => {
 };
 
 describe('explainItem：学段进材料，提示词带学段硬规则（#330）', () => {
-  it('stage 初中：user 材料带「初中」，system 带学段硬规则关键词，版本号升到 item-explain-v6', async () => {
+  it('stage 初中：user 材料带「初中」，system 带学段硬规则关键词，版本号升到 item-explain-v7', async () => {
     const captured = stubCalls();
     const result = await provider().explainItem({ context: context(), images: [], providedAnswers: [], background: true, stage: '初中' });
     expect(captured).toHaveLength(1);
@@ -58,7 +58,7 @@ describe('explainItem：学段进材料，提示词带学段硬规则（#330）'
     expect(system).toContain('构造相似/全等');
     expect(system).toContain('点到直线距离公式');
     expect(system).toContain('必须同时给出一种完整的初中替代解法');
-    expect(result.run.promptVersion).toBe('item-explain-v6');
+    expect(result.run.promptVersion).toBe('item-explain-v7');
   });
 
   it('stage 高中：user 材料带「高中」而不是「初中」（透传，不是常量）', async () => {
@@ -71,7 +71,7 @@ describe('explainItem：学段进材料，提示词带学段硬规则（#330）'
 });
 
 describe('writeExplainerScript：学段进材料，提示词带学段硬规则（#330）', () => {
-  it('stage 初中：user 材料带「初中」，system 要求按 insight 的学段解法讲，版本号升到 explainer-v8', async () => {
+  it('stage 初中：user 材料带「初中」，system 要求按 insight 的学段解法讲，版本号升到 explainer-v10', async () => {
     const captured = stubCalls();
     const result = await provider().writeExplainerScript({ context: context(), insight: { answer: '$\\dfrac{27}{8}$', solution: '铅垂高×水平宽' }, background: true, stage: '初中' });
     expect(captured).toHaveLength(1);
@@ -85,7 +85,7 @@ describe('writeExplainerScript：学段进材料，提示词带学段硬规则�
     // 审查发现 4：insight 解法与学段不一致时的优先级——按学段重讲，但答案仍跟 insight 一致。
     expect(system).toContain('insight 的解法与学段不一致时，按学段工具重讲');
     expect(system).toContain('最终答案仍须与 insight.answer 一致');
-    expect(result.run.promptVersion).toBe('explainer-v8');
+    expect(result.run.promptVersion).toBe('explainer-v10');
   });
 
   it('stage 高中：user 材料带「高中」而不是「初中」（透传，不是常量）', async () => {
