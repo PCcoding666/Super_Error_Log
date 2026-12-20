@@ -156,3 +156,76 @@ describe('regression run against a stand-in model', () => {
     expect(skipped).toMatchObject({ status: 'skipped', skippedReason: '本机没有：absent.jpg' });
   });
 });
+
+describe('multi-page regression surfaces a dropped page (#374)', () => {
+  /** Answers locate-set per current page (submission.pageIndex); read/verify always succeed. */
+  async function stubSetModel(locateSetAnswer: (pageIndex: number) => unknown): Promise<string> {
+    const server = http.createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw) as { messages: { role: string; content: { type: string; text?: string }[] }[] };
+      const p = JSON.parse(body.messages.find(m => m.role === 'user')!.content.find(c => c.type === 'text')!.text!) as { operation: string; submission?: { pageIndex?: number }; candidate?: { key: string } };
+      const value = p.operation === 'locate-set' ? locateSetAnswer(p.submission?.pageIndex ?? 0)
+        : p.operation === 'read' ? { candidateKey: p.candidate!.key, text: '合成题干' }
+          : { candidateKey: p.candidate!.key, check: 'passed', coverage: 'complete', textMatches: true, roleMatches: true };
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(value) } }], usage: { prompt_tokens: 100, completion_tokens: 10 } }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+    return `http://127.0.0.1:${(server.address() as { port: number }).port}/v1`;
+  }
+  async function pageFile(name: string): Promise<string> {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, await sharp({ create: { width: 300, height: 400, channels: 3, background: '#fff' } }).jpeg().toBuffer());
+    return file;
+  }
+  const setInventory = (assetId: string, printedPage: number, number: string) => ({
+    assetId,
+    document: { title: null, subject: null, date: null, printedCode: null, page: printedPage },
+    candidates: [{ key: `q-${assetId}`, role: 'question', box: { x: 0.1, y: 0.1, width: 0.8, height: 0.05 }, number, subpart: null, page: printedPage, order: 0, requiresDiagram: false }],
+    warnings: [],
+  });
+  const runOptions = (baseUrl: string) => ({
+    chat: { baseUrl, apiKey: 'k', timeoutMs: 5000, bailianOnly: false, models: { material_extract: 'm', material_verify: 'm', material_answer: 'a', material_grade: 'g' } },
+    mode: 'openai' as const, roots: { repoRoot: dir, localDir: dir }, storeDir: path.join(dir, 'store'), budget: { max: 50, used: 0 }, signal: new AbortController().signal, retryDelaysMs: [1, 1],
+  });
+  const twoPageCase = (id: string, files: string[]): RegressionCase => ({ id, title: 'synthetic two-page set', files, mode: 'multi', source: 'generated', pageKinds: ['paper', 'answer_sheet'] });
+
+  it('downgrades to partial and warns set_page_missing when a failed locate drops a page', async () => {
+    // Page 1's locate succeeds with its own number; page 2's locate returns an invalid structure, so the
+    // provider skips page 2 and result.set carries page 1 only.
+    const baseUrl = await stubSetModel(pageIndex => pageIndex === 1
+      ? { pages: [setInventory('setdrop-p1', 1, '11')] }
+      : { pages: [{ ...setInventory('setdrop-p2', 2, '12'), candidates: 'not-a-list' }] });
+    const result = await runRegressionCase(twoPageCase('setdrop', [await pageFile('setdrop-1.jpg'), await pageFile('setdrop-2.jpg')]), runOptions(baseUrl));
+    expect(result.status).toBe('partial');
+    expect(result.warnings).toContain('set_page_missing:2');
+    expect(result.warnings).not.toContain('set_page_missing:1');
+    expect(result.numbers).toEqual(['11']);
+    const summary = summarizeRegression([result], { startedAt: '2026-12-20T00:00:00.000Z', finishedAt: '2026-12-20T00:00:05.000Z', manifest: 'm.json', models: { material_extract: 'm' } });
+    expect(summary.totals.partial).toBe(1);
+    const md = regressionMarkdown(summary);
+    expect(md).toContain('部分完成');
+    expect(md).toContain('set_page_missing:2');
+  });
+
+  it('does not warn set_page_missing when a sibling page locate recovers the failed page', async () => {
+    // Page 1's own locate fails, but page 2's locate returns inventories for both pages.
+    const baseUrl = await stubSetModel(pageIndex => pageIndex === 1
+      ? { pages: [{ ...setInventory('setrec-p1', 1, '31'), candidates: 'not-a-list' }] }
+      : { pages: [setInventory('setrec-p1', 1, '31'), setInventory('setrec-p2', 2, '32')] });
+    const result = await runRegressionCase(twoPageCase('setrec', [await pageFile('setrec-1.jpg'), await pageFile('setrec-2.jpg')]), runOptions(baseUrl));
+    expect(result.status).toBe('ok');
+    expect(result.warnings.some(warning => warning.startsWith('set_page_missing'))).toBe(false);
+    expect(result.numbers).toEqual(['31', '32']);
+  });
+
+  it('accepts the wrapped [{pages:[…]}] locate-set shape and keeps both pages and their numbers', async () => {
+    const wrapped = [{ pages: [setInventory('setwrap-p1', 1, '21'), setInventory('setwrap-p2', 2, '22')] }];
+    const baseUrl = await stubSetModel(() => wrapped);
+    const result = await runRegressionCase(twoPageCase('setwrap', [await pageFile('setwrap-1.jpg'), await pageFile('setwrap-2.jpg')]), runOptions(baseUrl));
+    expect(result.status).toBe('ok');
+    expect(result.warnings.some(warning => warning.startsWith('set_page_missing'))).toBe(false);
+    expect(result.numbers).toEqual(['21', '22']);
+  });
+});

@@ -198,6 +198,54 @@ describe('legacy schema enums equal the validator constants (#220)', () => {
   });
 });
 
+/** #374: two distinct pages — different assetId, printed page number, candidate key and question number. */
+function distinctSetPages() {
+  return setRefs.map((ref, p) => ({
+    assetId: ref.assetId,
+    document: { title: null, subject: null, date: null, printedCode: null, page: p + 1 },
+    candidates: [{ key: `wrap-p${p + 1}-q`, role: 'question', box: box(0.05, 0.1 + p / 10, 0.6, 0.08), number: String(p + 1), subpart: null, page: p + 1, order: 0, requiresDiagram: false }],
+    warnings: [],
+  }));
+}
+type SetInventory = Record<string, { document: { page: number | null }; candidates: Array<{ key: string; number: string | null; page: number | null }> }>;
+
+describe('locate-set unwraps a one-item array around {pages} before validating (#374)', () => {
+  it('a single-element array wrapping {pages:[…]} passes and maps each page to its own assetId and candidate', () => {
+    const found = locateSet([{ pages: distinctSetPages() }]) as SetInventory;
+    expect(Object.keys(found)).toEqual(['asset-legacy', 'asset-page2']);
+    expect(found['asset-legacy']!.document.page).toBe(1);
+    expect(found['asset-legacy']!.candidates.map(c => [c.key, c.number, c.page])).toEqual([['wrap-p1-q', '1', 1]]);
+    expect(found['asset-page2']!.document.page).toBe(2);
+    expect(found['asset-page2']!.candidates.map(c => [c.key, c.number, c.page])).toEqual([['wrap-p2-q', '2', 2]]);
+  });
+
+  it('bare page lists (two pages and a single page) still pass with their distinct values', () => {
+    const pages = distinctSetPages();
+    const both = locateSet(pages) as SetInventory;
+    expect(Object.keys(both)).toEqual(['asset-legacy', 'asset-page2']);
+    expect(both['asset-legacy']!.candidates.map(c => [c.key, c.number, c.page])).toEqual([['wrap-p1-q', '1', 1]]);
+    expect(both['asset-page2']!.candidates.map(c => [c.key, c.number, c.page])).toEqual([['wrap-p2-q', '2', 2]]);
+    const one = locateSet([pages[0]!]) as SetInventory;
+    expect(Object.keys(one)).toEqual(['asset-legacy']);
+    expect(one['asset-legacy']!.candidates.map(c => [c.key, c.number, c.page])).toEqual([['wrap-p1-q', '1', 1]]);
+  });
+
+  it('a multi-element outer wrapper array is still rejected', () => {
+    const pages = distinctSetPages();
+    expect(() => locateSet([{ pages: [pages[0]!] }, { pages: [pages[1]!] }])).toThrowError(invalidOutput);
+  });
+
+  it('a one-item wrapper with an unknown, missing or duplicate assetId is still rejected', () => {
+    const pages = distinctSetPages();
+    const unknown = [{ ...pages[0]!, assetId: 'asset-not-submitted' }];
+    const missing = [{ ...pages[0]!, assetId: undefined }];
+    const duplicate = [pages[0]!, { ...pages[1]!, assetId: pages[0]!.assetId }];
+    for (const bad of [unknown, missing, duplicate]) {
+      expect(() => locateSet([{ pages: bad }])).toThrowError(invalidOutput);
+    }
+  });
+});
+
 describe('legacy schemas are strict-mode shaped and encode no value rules (#220)', () => {
   const roots: Array<[string, SchemaNode]> = [['locate', locateRoot], ['locate-set', locateSetRoot], ['read', readRoot], ['verify', verifyRoot]];
 

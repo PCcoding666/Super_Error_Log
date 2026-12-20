@@ -182,7 +182,10 @@ type SetPageRef = { source: MaterialSource; pageIndex: number };
  * come back from that checkpoint as `{}` on resume.
  */
 function inventorySet(value: unknown, pages: SetPageRef[]): Record<string, ReturnType<typeof inventory>> {
-  const v = Array.isArray(value) ? { pages: value } : record(unwrap(value, 'pages'), 'locate_set.not_object');
+  // Unwrap first (#374): a one-item list around `{pages:[…]}` is the mirrored shape unwrap already knows;
+  // checking Array.isArray first would treat that wrapper as a bare page list and reject its only page.
+  const unwrapped = unwrap(value, 'pages');
+  const v = Array.isArray(unwrapped) ? { pages: unwrapped } : record(unwrapped, 'locate_set.not_object');
   const list = Array.isArray(v.pages) ? v.pages : typeof v.assetId === 'string' ? [v] : invalid('locate_set.pages_invalid');
   if (list.length > MAX_SET_PAGES) return invalid('locate_set.too_many_pages');
   const found: Record<string, ReturnType<typeof inventory>> = {};
