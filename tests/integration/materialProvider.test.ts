@@ -202,8 +202,11 @@ describe('grounded material provider protocol', () => {
       const c = context(body);
       if (c.operation === 'locate') { send(res, response(body, [candidate('q-main', 'question')])); return; }
       if (c.operation === 'verify' && c.candidate?.key === 'q-main') {
-        // A separate deduction mark near a subpart of the same question, seen while checking the stem.
-        send(res, [verifyPassed('q-main'), { role: 'teacher_mark', text: '-1', number: '1', box: { x: 0.8, y: 0.5, width: 0.1, height: 0.05 } }]);
+        // Strict VERIFY_JSON_SCHEMA shape: separate deduction mark reported via `regions` with null candidateKey/check.
+        send(res, {
+          ...verifyPassed('q-main'),
+          regions: [{ candidateKey: null, role: 'teacher_mark', box: { x: 0.8, y: 0.5, width: 0.1, height: 0.05 }, text: '-1', number: '1', subpart: null, check: null, uncertainties: [] }],
+        });
         return;
       }
       send(res, response(body));
