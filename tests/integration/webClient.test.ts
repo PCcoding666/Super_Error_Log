@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import sharp from 'sharp';
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Evidence } from '../../src/ai/evidence.js';
 import { MOCK_TRANSCRIPT, MockTranscriber } from '../../src/ai/asr.js';
 import { getDb } from '../../src/db/connection.js';
@@ -25,6 +25,8 @@ import type { InventoryCandidate, MobileVisionBoundary, VisionInventoryResult, V
 import { createV2Router } from '../../src/v2/router.js';
 import { CAPTURE_EXAMPLE_PAGE, CAPTURE_EXAMPLE_QUESTION } from '../../src/web/captureExamples.js';
 import { createWebClientRouter } from '../../src/web/router.js';
+import { MockAiProvider } from '../../src/ai/mockProvider.js';
+import { drainInsightQueue, insightState, resetInsightQueueForTest, startInsightQueue } from '../../src/v2/insightService.js';
 import { readTrail } from '../../src/web/trail.js';
 import { syntheticMp4 } from '../helpers/syntheticAudio.js';
 
@@ -837,6 +839,64 @@ describe('年级、学科、章节分类', () => {
     expect((await browser.post(`/s/items/${id}/category`, { grade: '大学', subject: '物理', chapter: '力' })).status).toBe(400);
     expect((await browser.json<{ category: { grade: string; subject: string; chapter: string } }>(`/s/api/items/${id}`)).category)
       .toMatchObject({ grade: '高中', subject: '物理', chapter: '力与运动' });
+  });
+
+  it.each(['api', 'form'])('a grade edit via %s requeues a ready old item without a second insight request (#330)', async route => {
+    const { browser, rows } = await categoryFixture(1);
+    const id = rows[0]!.id, path = `/s/api/items/${id}`;
+    getDb().prepare("UPDATE error_item SET created_at='2020-01-01T00:00:00.000Z' WHERE id=?").run(id);
+    const { category } = await browser.json<{ category: { subject: string; chapter: string } }>(path);
+    const changes = { grade: '高中', subject: category.subject, chapter: category.chapter };
+    const provider = new MockAiProvider();
+    const explain = vi.spyOn(provider, 'explainItem');
+    const poll = () => browser.json<{ state: string }>(`${path}/insight`);
+    resetInsightQueueForTest();
+    const stop = startInsightQueue({ busy: () => false, intervalMs: 0, backfillDays: 30, provider });
+    try {
+      // Once the first request finishes, the page only polls. Backfill excludes this old item.
+      expect((await browser.postJson(`${path}/insight`, {})).status).toBe(200);
+      await drainInsightQueue();
+      expect((await poll()).state).toBe('ready');
+      expect(explain.mock.calls.map(([request]) => request.stage)).toEqual(['初中']);
+      const edited = route === 'api' ? await browser.postJson(`${path}/category`, changes)
+        : await browser.post(`/s/items/${id}/category`, changes);
+      expect(edited.status).toBe(route === 'api' ? 200 : 303);
+      expect((await poll()).state).toBe('queued');
+      await drainInsightQueue();
+      expect((await poll()).state).toBe('ready');
+      await drainInsightQueue();
+      expect(explain.mock.calls.map(([request]) => request.stage)).toEqual(['初中', '高中']);
+    } finally {
+      stop();
+      explain.mockRestore();
+      resetInsightQueueForTest();
+    }
+  });
+
+  it('old question category API queues only a real grade change, not rejected or same-stage edits', async () => {
+    const { browser, rows } = await categoryFixture(2);
+    const target = rows[0]!.id, other = rows[1]!.id;
+    getDb().prepare("UPDATE error_item SET created_at='2020-01-01T00:00:00.000Z'").run();
+    resetInsightQueueForTest();
+    try {
+      // A fresh item without a cached answer makes accidental jobs observable.
+      const path = `/s/api/items/${target}/category`;
+      expect(insightState(target)).toEqual({ state: 'none' });
+      const rejected = await browser.postJson(path, { grade: '高中', subject: '物理', chapter: ' ' });
+      expect(rejected.status).toBe(400);
+      expect(insightState(target)).toEqual({ state: 'none' });
+
+      const same = await browser.postJson(path, { grade: '初中', subject: '物理', chapter: '力' });
+      expect(same.status).toBe(200);
+      expect(insightState(target)).toEqual({ state: 'none' });
+
+      const changed = await browser.postJson(path, { grade: '高中', subject: '物理', chapter: '力与运动' });
+      expect(changed.status).toBe(200);
+      expect(insightState(target)).toEqual({ state: 'queued' });
+      expect(insightState(other)).toEqual({ state: 'none' });
+    } finally {
+      resetInsightQueueForTest();
+    }
   });
 
   it('A17: a stage change (settings or one question) forgets the remembered stage filter so new questions stay visible', async () => {

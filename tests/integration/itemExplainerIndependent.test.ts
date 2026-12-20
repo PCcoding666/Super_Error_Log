@@ -86,7 +86,7 @@ beforeAll(async () => {
   ensureStudentProfile();
   const mock = new MockAiProvider();
   const ctx = { questionNumber: '1', questionText: QUESTION, subject: '数学' as const, chapter: '', knowledgeTags: ['方程'], questionType: '计算', requiresDiagram: false, observations: [], uncertainties: [] };
-  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true })).value as ExplainerScript;
+  VALID_SCRIPT = (await mock.writeExplainerScript({ context: ctx, insight: { answer: '13', solution: 's' }, background: true, stage: '初中' })).value as ExplainerScript;
   scheduler = new MobileRecognitionService(await MobileRecognitionStore.open(dir), {
     inventory: async () => ({ candidates: [], warnings: [], capacityReached: false }),
     recognizeQuestion: async () => { throw new Error('unused'); },

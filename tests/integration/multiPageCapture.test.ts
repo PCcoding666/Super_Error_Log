@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID, createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
@@ -13,6 +13,7 @@ import { MaterialStore } from '../../src/materials/store.js';
 import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
+import { readCaptureSet } from '../../src/materials/captureHints.js';
 import { dismissPreviewCandidates, readIntakeProgress, selectPreviewCandidates } from '../../src/materials/intakeProgress.js';
 import { includeQuestions } from '../../src/materials/learning.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
@@ -212,6 +213,94 @@ describe('multi-page capture', () => {
     expect(questions[0]!.unresolved).toEqual([]);
   });
 
+  it('collects a 15-page set in page order for one lead extraction, and keeps reported pages idempotent', async () => {
+    const f = await fixture();
+    const total = 15;
+    const paperCount = 11;
+    const order = [15, 2, 6, 11, 1, 14, 4, 9, 13, 3, 7, 12, 5, 10, 8];
+    const hintsFor = (pageIndex: number): CaptureHints => ({
+      captureMode: 'multi', pageIndex, pageCount: total,
+      pageKind: pageIndex <= paperCount ? 'paper' : 'answer_sheet',
+    });
+    const pages = new Map<number, { assetId: string; jobId: string; uploadId: string; bytes: Buffer }>();
+    for (const [position, pageIndex] of order.entries()) {
+      const bytes = await f.jpeg(`#${(pageIndex * 17).toString(16).padStart(2, '0').repeat(3)}`);
+      const uploadId = randomUUID();
+      const saved = await f.uploads.save({ captureId: f.captureId, uploadId, filename: `page-${pageIndex}.jpg`, bytes, hints: readCaptureSet(hintsFor(pageIndex)) });
+      pages.set(pageIndex, { assetId: saved.assetId, jobId: saved.job.id, uploadId, bytes });
+      if (position < order.length - 1) {
+        expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: position + 1 });
+        expect(f.db.prepare("SELECT count(*) n FROM material_job WHERE state='queued' AND json_extract(input_json,'$.deferred')=1").get()).toEqual({ n: position + 1 });
+        expect(f.db.prepare('SELECT count(*) n FROM material_asset WHERE extraction_json IS NOT NULL').get()).toEqual({ n: 0 });
+      }
+    }
+    for (let pageIndex = 1; pageIndex <= total; pageIndex += 1) {
+      const page = pages.get(pageIndex)!;
+      expect(jobInput(f.db, page.jobId)).toEqual(pageIndex === 1 ? { setRole: 'lead' } : { setRole: 'follow' });
+      expect(f.jobs.get(page.jobId)?.state).toBe('queued');
+    }
+    expect(f.db.prepare('SELECT count(*) n FROM material_asset WHERE extraction_json IS NOT NULL').get()).toEqual({ n: 0 });
+
+    const calls: { assetId: string; pages: MaterialPageImage[] }[] = [];
+    f.jobs.register('extract', async (jobId, signal) => {
+      await extractMaterial(f.store, { extract: async input => {
+        calls.push({ assetId: input.assetId, pages: input.pages ?? [] });
+        const extractions = (input.pages ?? []).map(page => pageExtraction(f.uploads, page.assetId, page.pageKind === 'answer_sheet' ? 'student_work' : 'question', `P${page.pageIndex}`));
+        return { ...extractions[0]!, set: extractions };
+      } }, jobId, signal);
+    });
+    await f.jobs.resume();
+    await expect.poll(() => f.db.prepare("SELECT count(*) n FROM material_job WHERE state='succeeded'").get(), { timeout: 5_000 }).toEqual({ n: total });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.assetId).toBe(pages.get(1)!.assetId);
+    const sent = calls[0]!.pages;
+    expect(sent.map(page => page.pageIndex)).toEqual(Array.from({ length: total }, (_, index) => index + 1));
+    expect(sent.map(page => page.pageKind)).toEqual(Array.from({ length: total }, (_, index) => index + 1 <= paperCount ? 'paper' : 'answer_sheet'));
+    expect(sent.map(page => page.assetId)).toEqual(Array.from({ length: total }, (_, index) => pages.get(index + 1)!.assetId));
+    for (const [index, page] of sent.entries()) {
+      const source = pages.get(index + 1)!;
+      expect(page.sourceHash).toBe(createHash('sha256').update(source.bytes).digest('hex'));
+      expect(page.bytes.equals(readFileSync(f.uploads.source(page.assetId).normalizedPath))).toBe(true);
+      expect(JSON.parse(storedExtraction(f.db, page.assetId)!).fragments[0].text).toBe(`P${index + 1}`);
+      const input = jobInput(f.db, source.jobId);
+      expect(input.setRole).toBe(index === 0 ? 'lead' : 'follow');
+      expect(input.deferred).toBeUndefined();
+      expect(input.isolatedFallback).toBeUndefined();
+      expect(input.isolateLead).toBeUndefined();
+    }
+
+    const last = pages.get(total)!;
+    expect(await f.uploads.save({ captureId: f.captureId, uploadId: last.uploadId, filename: `page-${total}.jpg`, bytes: last.bytes, hints: hintsFor(total) })).toMatchObject({ assetId: last.assetId, job: { id: last.jobId }, created: false });
+    expect(await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: `page-${total}.jpg`, bytes: last.bytes, hints: hintsFor(total) })).toMatchObject({ assetId: last.assetId, job: { id: last.jobId }, created: false, duplicate: true });
+    expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: total });
+    expect(f.db.prepare('SELECT count(*) n FROM material_job').get()).toEqual({ n: total });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('rejects an out-of-range page index or a 16-page total before writing a photo', async () => {
+    const f = await fixture();
+    const app = express();
+    app.use('/s', createMaterialsRouter({ store: f.store, uploads: f.uploads, jobs: f.jobs, admission: f.admission, draftNamespace: f.store.getWorkspace().draftNamespace }));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server.once('listening', resolve));
+    cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+    const port = (server.address() as { port: number }).port;
+    const upload = async (pageIndex: number, pageCount: number) => {
+      const form = new FormData();
+      form.set('captureId', f.captureId);
+      form.set('hints', JSON.stringify({ captureMode: 'multi', pageIndex, pageCount, pageKind: 'paper' }));
+      form.set('photo', new Blob([new Uint8Array(await f.jpeg('#123'))], { type: 'image/jpeg' }), 'page.jpg');
+      const response = await fetch(`http://127.0.0.1:${port}/s/materials/uploads`, { method: 'POST', headers: { accept: 'application/json', 'x-draft-namespace': f.store.getWorkspace().draftNamespace, 'x-upload-id': randomUUID() }, body: form });
+      return { status: response.status, code: response.headers.get('x-sel-error-code') };
+    };
+    expect(await upload(16, 15)).toEqual({ status: 400, code: 'invalid_request' });
+    expect(await upload(1, 16)).toEqual({ status: 400, code: 'invalid_request' });
+    expect(f.db.prepare('SELECT count(*) n FROM material_asset').get()).toEqual({ n: 0 });
+    expect(f.db.prepare('SELECT count(*) n FROM material_job').get()).toEqual({ n: 0 });
+    expect(f.db.prepare('SELECT count(*) n FROM source_asset').get()).toEqual({ n: 0 });
+  });
+
   it('keeps a repeated photo inside its own set instead of borrowing one from an older capture', async () => {
     const f = await fixture();
     const hints: CaptureHints = { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' };
@@ -331,6 +420,8 @@ describe('multi-page capture', () => {
     expect(jobInput(f.db, sheet.job.id).setRole).toBeUndefined();
     expect(jobError(f.db, sheet.job.id)).toBeNull();
     expect(storedExtraction(f.db, sheet.assetId)).toBeNull();
+    // An isolated retry must not need the other 14 photos of a full set to remain readable.
+    rmSync(f.uploads.source(paper.assetId).normalizedPath);
     const alone = pageExtraction(f.uploads, sheet.assetId, 'student_work', '2');
     await extractMaterial(f.store, { extract: async (input: { pages?: MaterialPageImage[] }) => { seen.push(input.pages?.length ?? 0); return alone; } }, sheet.job.id, new AbortController().signal);
     expect(seen).toEqual([2, 0]);

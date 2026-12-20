@@ -25,7 +25,7 @@ function evidence(): Evidence {
 }
 const context = () => validateLearningContext(evidence());
 async function mockScript(): Promise<ExplainerScript> {
-  return (await new MockAiProvider().writeExplainerScript({ context: context(), insight: { answer: '13', solution: '1. 列式\n2. 求解' }, background: true })).value as ExplainerScript;
+  return (await new MockAiProvider().writeExplainerScript({ context: context(), insight: { answer: '13', solution: '1. 列式\n2. 求解' }, background: true, stage: '初中' })).value as ExplainerScript;
 }
 
 /** 选择题写法：question 带选项和 mark，加一个 options 场景（ok 有 true 有 false），at 带 word。mock 讲解稿没有这些，单独补上。 */
@@ -188,7 +188,7 @@ describe('讲解稿请求带 json_schema', () => {
       return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
     }));
     const client = new ChatClient({ baseUrl: 'https://synthetic.example/v1', apiKey: 'synthetic', timeoutMs: 1000, bailianOnly: false, models: { explainer: 'explainer-model', followup: 'followup-model' } });
-    const result = await new StagedProvider(client).writeExplainerScript({ context: context(), insight: { answer: '13', solution: 's' }, background: false });
+    const result = await new StagedProvider(client).writeExplainerScript({ context: context(), insight: { answer: '13', solution: 's' }, background: false, stage: '初中' });
     await client.call('followup', [{ role: 'user', content: 'x' }]);
     expect(bodies[0]!.model).toBe('explainer-model');
     expect(bodies[0]!.response_format).toEqual(EXPLAINER_RESPONSE_FORMAT);
@@ -202,7 +202,7 @@ describe('讲解稿请求带 json_schema', () => {
     expect(scenes.maxItems).toBe(parts.maxItems + 2); // question + diagrams + summary
     expect(bodies[0]!.max_tokens).toBe(12288); // 结构化输出被截断就是坏 JSON，上限给足
     expect(bodies[1]!.response_format).toEqual({ type: 'json_object' });
-    expect(result.run.promptVersion).toBe('explainer-v9');
+    expect(result.run.promptVersion).toBe('explainer-v10');
     expect(validateExplainerScript(normalizeExplainerScript(result.value)).ok).toBe(true);
   });
 });

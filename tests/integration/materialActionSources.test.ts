@@ -140,7 +140,7 @@ it('accepts answers and grades whose model leaves out the bound ids or wraps the
     return {schema:rest};
   });
   const answer=await f.answer();
-  expect(answer.text).toBe('x=2');expect(answer.fragmentIds).toEqual(f.q.stem.map(x=>x.fragmentId));expect(answer.run.promptVersion).toBe('material-answer-v1.1');
+  expect(answer.text).toBe('x=2');expect(answer.fragmentIds).toEqual(f.q.stem.map(x=>x.fragmentId));expect(answer.run.promptVersion).toBe('material-answer-v1.2');
   const grade=await f.grade();
   expect(grade.result).toBe('incorrect');expect(grade.findings[0]!.fragmentIds).toEqual(f.q.attempts[0]!.fragments.map(x=>x.fragmentId));
 });

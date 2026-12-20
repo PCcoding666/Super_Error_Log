@@ -1,6 +1,6 @@
 <view wx:if="{{pages.length > 0}}" class="tray-card">
   <view class="tray-head">
-    <view class="tray-title">多页录入托盘（{{pages.length}}/8）</view>
+    <view class="tray-title">多页录入托盘（{{pages.length}}/{{maxSetPages}}）</view>
     <text class="tray-discard" bindtap="onDiscardTray">清空</text>
   </view>
   <scroll-view scroll-x class="tray-scroll">

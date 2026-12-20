@@ -12,6 +12,8 @@ import { AiError } from '../../src/ai/errors.js';
 import { PreemptedError } from '../../src/studentHost/parentPermit.js';
 import type { AnswerPhotoRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { getDb, now } from '../../src/db/connection.js';
+import { categoryForItem, editItemCategory, updateStudentGrade } from '../../src/classification/itemCategories.js';
+import { listTraces } from '../../src/observability/aiTrace.js';
 import { figureUrlFor, toItemInsight } from '../../src/web/api.js';
 import { ensureStudentProfile } from '../../src/services/studentService.js';
 import {
@@ -341,6 +343,174 @@ describe('学生备注', () => {
     for (const table of ['item_note', 'item_insight', 'item_answer_photo']) {
       expect((getDb().prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n).toBe(0);
     }
+  });
+});
+
+describe('学段送进解答请求（#330）', () => {
+  it('学生档案默认初中：explainItem 请求带 stage 初中', async () => {
+    const item = seed(evidence([WORK]));
+    await drainInsightQueue();
+    expect(stub.explains).toHaveLength(1);
+    expect(stub.explains[0]!.stage).toBe('初中');
+  });
+
+  it('题目分类学段优先于学生档案：分类改成高中后请求带 stage 高中', async () => {
+    const item = seed(evidence([WORK]));
+    categoryForItem(item); // 首次读取落分类行（此时档案是初中）
+    getDb().prepare("UPDATE item_category SET grade='高中' WHERE item_id=?").run(item);
+    await drainInsightQueue();
+    expect(stub.explains).toHaveLength(1);
+    expect(stub.explains[0]!.stage).toBe('高中');
+  });
+
+  it('档案改成高中：新题带高中，已有题保留分类里的初中；改回初中后新题又是初中', async () => {
+    const student = ensureStudentProfile();
+    try {
+      const old = seed(evidence([WORK], '旧题：一共 121 个人患了流感，每轮平均传染几个人？'));
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('旧题'))!.stage).toBe('初中');
+      updateStudentGrade(getDb(), student.id, '高中');
+      seed(evidence([WORK], '新题：一共 256 个人患了流感，每轮平均传染几个人？'));
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('新题'))!.stage).toBe('高中');
+      // 旧题改了识别文字后重解：仍用分类里保留的初中，不跟着档案变。
+      getDb().prepare('UPDATE evidence_record SET content_json=?, updated_at=? WHERE item_id=?')
+        .run(JSON.stringify(evidence([WORK], '旧题改：一共 144 个人患了流感，每轮平均传染几个人？')), now(), old);
+      requestInsight(old);
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('旧题改'))!.stage).toBe('初中');
+      updateStudentGrade(getDb(), student.id, '初中');
+      seed(evidence([WORK], '改回题：一共 169 个人患了流感，每轮平均传染几个人？'));
+      await drainInsightQueue();
+      expect(stub.explains.find(r => r.context.questionText.startsWith('改回题'))!.stage).toBe('初中');
+    } finally {
+      updateStudentGrade(getDb(), student.id, '初中');
+    }
+  });
+});
+
+describe('学段变更与解答缓存（#330 审查）', () => {
+  const changeGrade = (item: string, grade: '初中' | '高中'): string | null => {
+    const category = categoryForItem(item);
+    return editItemCategory(getDb(), ensureStudentProfile().id, item, { grade, subject: category.subject, chapter: category.chapter });
+  };
+  const rowCount = (table: string, item: string): number =>
+    (getDb().prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE item_id=?`).get(item) as { n: number }).n;
+
+  it('分类改学段：解答缓存墓碑化（行保留、证据/备注不动），重新生成带新学段', async () => {
+    const item = seed(evidence([WORK]));
+    saveItemNote(item, '我的笔记');
+    await drainInsightQueue();
+    expect(insightState(item).state).toBe('ready');
+    expect(changeGrade(item, '高中')).toBeNull();
+    // 行保留但 basis_hash 墓碑化：按当前 hash 取不到 → 回到未生成，后台按新学段重做。
+    const rows = getDb().prepare('SELECT basis_hash FROM item_insight WHERE item_id=?').all(item) as Array<{ basis_hash: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.basis_hash.endsWith(':stage')).toBe(true);
+    expect(getItemNote(item).text).toBe('我的笔记');
+    expect(rowCount('evidence_record', item)).toBe(1);
+    await drainInsightQueue();
+    expect(stub.explains.at(-1)!.stage).toBe('高中');
+    expect(insightState(item).state).toBe('ready');
+  });
+
+  it('切换学段不清限流账本：6/小时仍生效，失败行保留（墓碑化不是删除）', async () => {
+    const item = seed(evidence([WORK]));
+    await drainInsightQueue();
+    // 造满一小时内 6 行（含 2 行失败），模拟反复生成/失败。
+    for (let i = 0; i < 5; i += 1) {
+      getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
+        .run(`ins_ledger_${i}`, item, `ledgerhash${i}`, i < 2 ? null : JSON.stringify(INSIGHT), i < 2 ? 'internal' : null, now());
+    }
+    expect(rowCount('item_insight', item)).toBe(6);
+    expect(changeGrade(item, '高中')).toBeNull();
+    // 行与失败会计保留（全部墓碑化），限流计数不清零。
+    expect(rowCount('item_insight', item)).toBe(6);
+    const hashes = getDb().prepare('SELECT basis_hash FROM item_insight WHERE item_id=?').all(item) as Array<{ basis_hash: string }>;
+    expect(hashes.every(r => r.basis_hash.endsWith(':stage'))).toBe(true);
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM item_insight WHERE item_id=? AND error IS NOT NULL').get(item) as { n: number }).n).toBe(2);
+    // GET 状态与 POST 重试一致（round 3）：限流期间不再返回 none。
+    const getState = insightState(item);
+    expect(getState.state).toBe('failed');
+    expect(getState.state === 'failed' && getState.rateLimited).toBe(true);
+    const calls = stub.explains.length;
+    const state = requestInsight(item);
+    expect(state.state).toBe('failed');
+    expect(state.state === 'failed' && state.rateLimited).toBe(true);
+    await drainInsightQueue();
+    expect(stub.explains.length).toBe(calls); // 限流仍生效：没有绕过成本上限的新调用
+  });
+
+  it('生成期间改分类但本次已失败：保留 model_failed trace 与失败行，不覆盖成 blocked', async () => {
+    const item = seed(evidence([WORK]));
+    stub.explainItem = async () => {
+      changeGrade(item, '高中');
+      throw new AiError('timeout', '模型超时');
+    };
+    await drainInsightQueue();
+    const traces = listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', q: item });
+    expect(traces.some(t => t.outcome === 'model_failed')).toBe(true);
+    expect(traces.some(t => t.ruleCode === 'insight.stage_changed')).toBe(false);
+    // 失败行保留（按本次运行的 basis hash 记账），失败会计不被抹掉。
+    expect((getDb().prepare('SELECT COUNT(*) AS n FROM item_insight WHERE item_id=? AND error IS NOT NULL').get(item) as { n: number }).n).toBe(1);
+  });
+
+  it('生成期间改分类：初中那次以墓碑持久化进账本但不服务，同一轮按高中重生成（blocked: insight.stage_changed）', async () => {
+    const item = seed(evidence([WORK]));
+    let changed = false;
+    const original = stub.explainItem.bind(stub);
+    stub.explainItem = async request => {
+      if (!changed) { changed = true; changeGrade(item, '高中'); }
+      return original(request);
+    };
+    await drainInsightQueue();
+    expect(stub.explains.map(r => r.stage)).toEqual(['初中', '高中']);
+    // 丢弃的成功调用也写行（墓碑 hash，进 6/小时账本）；服务的是新学段那行。
+    const rows = getDb().prepare('SELECT basis_hash, content_json FROM item_insight WHERE item_id=?').all(item) as Array<{ basis_hash: string; content_json: string | null }>;
+    expect(rows).toHaveLength(2);
+    const tomb = rows.filter(r => r.basis_hash.endsWith(':stage'));
+    expect(tomb).toHaveLength(1);
+    expect(tomb[0]!.content_json).not.toBeNull();
+    expect(insightState(item).state).toBe('ready');
+    // 墓碑行未服务，不进 ready 遥测：只有服务的高中那行发 item_insight_ready（round 4）。
+    expect((getDb().prepare("SELECT COUNT(*) AS n FROM audit_event WHERE name='item_insight_ready' AND entity_id=?").get(item) as { n: number }).n).toBe(1);
+    const blocked = listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', outcome: 'blocked' }).find(t => t.entityId === item);
+    expect(blocked?.ruleCode).toBe('insight.stage_changed');
+  });
+
+  it('丢弃的成功调用计入 6/小时账本：凑满 6 行后限流生效（墓碑不服务）', async () => {
+    const item = seed(evidence([WORK]));
+    let changed = false;
+    const original = stub.explainItem.bind(stub);
+    stub.explainItem = async request => {
+      if (!changed) { changed = true; changeGrade(item, '高中'); }
+      return original(request);
+    };
+    await drainInsightQueue();
+    // 1 行丢弃墓碑（含内容）+ 1 行新学段成功。
+    expect(rowCount('item_insight', item)).toBe(2);
+    expect(insightState(item).state).toBe('ready');
+    // 再补 4 行凑满 6：丢弃那次必须计数，否则只有 5 行、限流不生效。
+    for (let i = 0; i < 4; i += 1) {
+      getDb().prepare('INSERT INTO item_insight (id, item_id, basis_hash, content_json, error, created_at) VALUES (?,?,?,?,?,?)')
+        .run(`ins_discard_${i}`, item, `discardhash${i}`, JSON.stringify(INSIGHT), null, now());
+    }
+    expect(rowCount('item_insight', item)).toBe(6);
+    expect(changeGrade(item, '初中')).toBeNull(); // 当前成功行也墓碑化 → 无可用内容且限流
+    const state = insightState(item);
+    expect(state.state).toBe('failed');
+    expect(state.state === 'failed' && state.rateLimited).toBe(true);
+  });
+
+  it('生成期间题目被删：不记失败、trace 跳过（不是 model_failed）', async () => {
+    const item = seed(evidence([WORK]));
+    const original = stub.explainItem.bind(stub);
+    stub.explainItem = async request => {
+      getDb().prepare('DELETE FROM error_item WHERE id=?').run(item);
+      return original(request);
+    };
+    await drainInsightQueue();
+    expect(listTraces(process.env.SEL_DATA_DIR!, { kind: 'insight', q: item })).toHaveLength(0);
   });
 });
 

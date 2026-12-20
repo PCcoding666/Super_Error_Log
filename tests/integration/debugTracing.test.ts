@@ -186,6 +186,7 @@ describe('debug tracing across pipelines + SEL_DEBUG_STUDENT_IDS + /admin/traces
       },
       insight: { answer: 'A', solution: '选 A' },
       background: true,
+      stage: '初中',
     })).value as ExplainerScript;
 
     const mismatchScript: ExplainerScript = {

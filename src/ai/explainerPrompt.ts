@@ -2,14 +2,15 @@
  * 讲解短视频脚本的模型提示词（explainer 阶段）。改提示词就升 EXPLAINER_PROMPT_VERSION。
  * 2026-12-07 维护者决定：只讲这道题怎么解，讲得非常详细；不要钩子、停下来想、避坑、小挑战、「3 天后」结尾这类和解题无关的内容。
  * v5（2026-12-07）：讲解稿改用 json_schema 严格约束（见 EXPLAINER_JSON_SCHEMA），用不到的字段写 null。
- * v8（#331）：顶层 parts 显式声明小问划分；每个需要图示的小问至少一个 diagram 场景，场景 part 指向声明的 label。
- * v9（#331 复核）：场景上限 11 → 12——10 个小问全要图时，开场 question + 10 个 diagram + 结尾 summary 共 12 景。
+ * v8（#330）：输入带学段 stage（初中/高中），讲解按 insight 的学段解法讲；初中不得只给高中独有工具；insight 解法与学段不一致时按学段工具重讲，答案仍与 insight.answer 一致。
+ * v9（#331）：用 parts 声明小问，每个需要图示的小问至少一个对应 diagram。12 个场景容纳开场、10 张图和结尾总结。
+ * v10（#330 + #331）：合并学段与按小问图示规则。
  */
-export const EXPLAINER_PROMPT_VERSION = 'explainer-v9';
+export const EXPLAINER_PROMPT_VERSION = 'explainer-v10';
 
 export const EXPLAINER_PROMPT = `你是中学讲题老师，要给学生写一条竖屏讲解视频的脚本，只讲这道题怎么解。只输出一个 JSON 对象，不要任何其他文字。
 
-输入是题目文字（含选项）、学科、教材章节/知识点（若有），以及这道题已经生成好的参考解答 insight（answer 最终答案，solution 解题过程）。
+输入是题目文字（含选项）、学科、学段 stage（初中/高中）、教材章节/知识点（若有），以及这道题已经生成好的参考解答 insight（answer 最终答案，solution 解题过程）。
 
 硬规则：
 1. 最终答案必须和 insight.answer 一致，写在 answer 字段里：照抄 insight.answer 的数值、单位和选项字母（可以去掉 $ 和 LaTeX 命令，写成 200 m、x²）。不能改答案，不能引入 insight 里没有的结论；拿不准的知识点宁可不讲。
@@ -41,6 +42,7 @@ export const EXPLAINER_PROMPT = `你是中学讲题老师，要给学生写一�
 7. 输出格式：{"version":1,"title":"20 字内标题","answer":"…","parts":[{"label":"(1)","diagram":true},…],"lines":[{"id":"q1","say":"…","sub":"…"},…],"scenes":[…]}
    顶层必须是这个对象，不能是数组，不要把输入原样抄回来。每个场景都写全 type、from、part、stem、options、mark、title、rows、result、items、diagram、patterns、knowledge 十三个字段，
    本场景用不到的字段写 null（例如 steps 场景的 part、stem、options、mark、items、diagram、patterns、knowledge 写 null）。
+8. 学段硬规则：材料里的 stage 是学生的学段（初中/高中）。讲解按 insight 的学段解法讲：insight 给出初中解法时必须讲它；初中学段不得把高中独有工具（点到直线距离公式、导数、向量）作为唯一方法，口播与 steps/diagram 场景用的方法都必须落在该学段工具范围内。insight 的解法与学段不一致时，按学段工具重讲；最终答案仍须与 insight.answer 一致。
 `;
 
 /** 讲解稿的 JSON Schema（strict）：每个对象写全字段、不许多余字段；可省略的写成可为 null。三种场景合成一个对象，用不到的字段为 null，

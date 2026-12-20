@@ -5,6 +5,7 @@ import { AiError } from './errors.js';
 import { ChatClient, checkStageResult, type Message, type StageResult } from './chatClient.js';
 import { validateLayout, validateEvidence, validateLearningContext, validateDiagnosis, validateCoaching, validateFollowupAsk, validateFollowupSummarize, validateCorrectionProposal, validateInsight, validateAnswerReading, type AnswerReading, type Coaching, type Evidence, type Diagnosis, type FollowupAsk, type FollowupSummarize, type Insight, type QuestionRegion, type CorrectionProposalResult } from './evidence.js';
 import type { AiProvider, ExtractInput, ExtractResult, SuggestInput, FieldSuggestion, FollowupProvider, FollowupTurn, MatchInput, MatchResult, CorrectionProvider, CoachProvider, InsightProvider, InsightRequest, AnswerPhotoRequest, ExplainerProvider, ExplainerRequest } from './provider.js';
+import { isStage, type Stage } from '../classification/stages.js';
 import { CropAuditor } from './cropAuditor.js';
 import { EXPLAINER_PROMPT, EXPLAINER_PROMPT_VERSION, EXPLAINER_RESPONSE_FORMAT } from './explainerPrompt.js';
 
@@ -31,10 +32,16 @@ function messages(prompt: string, text: string, input?: ExtractInput): Message[]
 
 const COACH_PROMPT = '基于完整题干、图示和诊断给出1到3条逐级提示，第一条只提示方法不泄露最终答案。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
 
-export const EXPLAIN_PROMPT_VERSION = 'item-explain-v6';
+export const EXPLAIN_PROMPT_VERSION = 'item-explain-v7';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
 /** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
 const EXPLAIN_MAX_TOKENS = 16384;
+
+/**
+ * #334 打印专用提示词（print-coach-v2）：在旧辅导规则上叠加按题冻结学段的约束。
+ * 只用于 coachForPrint 且带学段时；非打印 coach() 与历史 v1 清单（无学段）仍用 COACH_PROMPT。
+ */
+const PRINT_COACH_PROMPT = `${COACH_PROMPT}输入中的 stage 是这道题冻结的学段（初中或高中），两级提示、解法和最终答案都必须符合该学段：至少给出一条该学段课内知识能完整做出来的解法，只用该学段已学的方法。初中：严禁使用高中才学的方法（如两点间距离公式、导数、向量、正余弦定理），用初中课内方法（如勾股定理、全等与相似、方程、一次与二次函数）完整解出并核对答案。高中：可用高中课内方法，同样完整解出全部小问。第一条提示只点方法方向，不泄露最终答案；提示里指的方法与最终答案的解法必须同学段，不能提示用初中方法而答案用高中方法。`;
 const EXPLAINER_MAX_TOKENS = 12288;
 const EXPLAIN_TIMEOUT_MS = 240_000;
 
@@ -95,6 +102,7 @@ const EXPLAIN_PROMPT = [
   '你是中学错题讲解助手。材料是一道题：题目照片（裁图，可能含学生的手写和老师的批改），以及识别出的文字——题干 questionText，学生原作 student_work、订正 correction、老师批改 teacher_note、资料自带的参考答案 reference_answer、看不出是谁写的笔迹 unknown；providedAnswers 是学生自己拍照录入的答案。',
   '以照片为准：识别出的文字可能认错，和照片不一致时按照片，并在 uncertain 里写明哪里不一致。图形、坐标、表格都要看照片。',
   '独立解出这道题，核对条件、定义域、单位和全部小问。学生原作和订正可能是错的，不能照抄；老师批注不是标准答案；providedAnswers 和 reference_answer 用来核对，和你的结果不一致时以严谨推导为准，并在 uncertain 里写明。题干残缺无法解时，answer 写「题目条件不完整，无法确定」，solution 说明缺了什么。',
+  '硬规则（学段）：材料里的 stage 是学生的学段（初中/高中），解法必须落在该学段工具范围内；初中题优先用初中方法（面积割补、铅垂高×水平宽、平行线等积变换、构造相似/全等）；初中题若提及高中独有工具（点到直线距离公式、导数、向量），必须同时给出一种完整的初中替代解法。',
   '先写 solution 再写 answer：先把题完整解出来，再按最后的结论填答案栏。',
   'solution：完整解题过程，面向中学生讲清每一步的依据和思路，必要时补一句「为什么想到这一步」和易错点。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。最后单独一行写「**答案：……**」（选择题写选项字母）。',
   'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。必须和 solution 最后那一行「答案：」一致；推导中改了结论，answer 跟着改。',
@@ -151,10 +159,15 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   /**
    * T5 打印快照：诊断对象由服务器按规则合成（复盘错因或 null，无 findings），
    * 不满足 validateDiagnosis 的"错因须引学生作答"不变量，故只校验证据与输出。
+   * #334：stage 单独传入（不改动共享 LearningContext），带学段时用打印专用 print-coach-v2 提示词；
+   * 不带学段（历史 v1 清单）保持旧提示词与旧载荷，不套用学段规则。
    */
-  async coachForPrint(evidence: LearningContext, diagnosis: Diagnosis): Promise<Coaching> {
+  async coachForPrint(evidence: LearningContext, diagnosis: Diagnosis, stage?: Stage): Promise<Coaching> {
     const e = validateLearningContext(evidence);
-    const result = await this.client.call('coach', messages(COACH_PROMPT, JSON.stringify({ evidence: e, diagnosis })));
+    if (stage !== undefined && !isStage(stage)) throw new AiError('invalid_json', '打印学段不合法：必须是初中或高中');
+    const prompt = stage === undefined ? COACH_PROMPT : PRINT_COACH_PROMPT;
+    const payload = stage === undefined ? { evidence: e, diagnosis } : { evidence: e, diagnosis, stage };
+    const result = await this.client.call('coach', messages(prompt, JSON.stringify(payload)));
     return checkStageResult(result, validateCoaching).value;
   }
 
@@ -162,6 +175,7 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   async explainItem(request: InsightRequest): Promise<StageResult<Insight>> {
     const e = validateLearningContext(request.context);
     const material = {
+      stage: request.stage,
       questionNumber: e.questionNumber, questionText: e.questionText, subject: e.subject, requiresDiagram: e.requiresDiagram,
       observations: e.observations.map(o => ({ kind: o.kind, text: o.text })), uncertainties: e.uncertainties, providedAnswers: request.providedAnswers,
     };
@@ -188,6 +202,7 @@ export class StagedProvider implements AiProvider, FollowupProvider, CorrectionP
   async writeExplainerScript(request: ExplainerRequest): Promise<StageResult<unknown>> {
     const e = validateLearningContext(request.context);
     const material = {
+      stage: request.stage,
       questionNumber: e.questionNumber, subject: e.subject,
       ...(e.chapter ? { chapter: e.chapter } : {}),
       ...(e.knowledgeTags.length ? { knowledgeTags: e.knowledgeTags } : {}),

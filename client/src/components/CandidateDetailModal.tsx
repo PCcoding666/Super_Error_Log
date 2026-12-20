@@ -1,9 +1,9 @@
 import { IonButton, IonButtons, IonCheckbox, IonContent, IonHeader, IonModal, IonSpinner, IonTitle, IonToolbar } from '@ionic/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { IntakeCandidateDetail, IntakeCandidateFragment } from '../../../src/web/apiTypes';
-import { originalImageUrl, withDisplaySize } from '../../../src/web/materialImageUrls';
-import { detailLead } from '../lib/intakeVerdict';
-import { StemText } from './StemText';
+import type { IntakeCandidateDetail, IntakeCandidateFragment } from '../../../src/web/apiTypes.js';
+import { originalImageUrl, withDisplaySize } from '../../../src/web/materialImageUrls.js';
+import { detailLead } from '../lib/intakeVerdict.js';
+import { StemText } from './StemText.js';
 
 const GRADE_RESULT: Record<IntakeCandidateDetail['grades'][number]['result'], string> = {
   correct: '正确', partial: '部分正确', incorrect: '错误', uncertain: '无法确定',
@@ -92,7 +92,8 @@ function Images(props: { preview?: string | null; crop: string | null; source: s
   </div>;
 }
 
-function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
+/** 详情正文（题目、你写的、答案与判断）。导出供聚焦单测直接渲染，弹层外壳仍是 Ionic。 */
+export function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
   const text = questionText(props.detail.stem);
   const notes = readableUncertainties(props.detail.stem);
   const lead = detailLead(props.detail.status);
@@ -106,7 +107,10 @@ function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
       {notes.map(note => <p key={note} className="muted">{note}</p>)}
     </section>
     <section className="sheet-card">
-      {props.detail.work.length ? <div data-testid="candidate-work"><h3>你写的</h3>{props.detail.work.map((line, index) => <p key={`${line.label ?? ''}-${index}`}>{line.label ? `${line.label}：` : ''}{line.text}</p>)}</div> : null}
+      {props.detail.work.length ? <div data-testid="candidate-work"><h3>你写的</h3>{props.detail.work.map((line, index) => <div key={`${line.label ?? ''}-${index}`} className="candidate-work-line">
+        {line.label ? <p className="candidate-work-label">{line.label}：</p> : null}
+        <StemText text={line.text} looseBlanks />
+      </div>)}</div> : null}
       {props.detail.marks.length ? <div data-testid="candidate-mark"><h3>批改痕迹</h3>{props.detail.marks.map((line, index) => <p key={index}>{line.text}</p>)}</div> : null}
       {!props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">{props.detail.unanswered ? '未作答。' : '还没有作答或批改记录。'}</p> : null}
     </section>
@@ -114,7 +118,7 @@ function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
       <h3>已有的答案和判断</h3>
       {props.detail.answers.map((answer, index) => <div key={`${answer.source}-${index}`} className="candidate-judgment-entry" data-testid="candidate-answer">
         <p>{answerLabel(answer)}{answer.stale ? <span className="candidate-stale"> · 依据已过期</span> : null}</p>
-        <div className="candidate-stem"><StemText text={answer.text} /></div>
+        <div className="candidate-stem"><StemText text={answer.text} looseBlanks /></div>
         {answer.claimedSource ? <p className="muted">来源：{answer.claimedSource}</p> : null}
       </div>)}
       {props.detail.grades.map((grade, index) => <div key={index} className="candidate-judgment-entry" data-testid="candidate-grade">
@@ -186,6 +190,7 @@ export function CandidateDetailModal(props: {
         <div>
           <b>勾选这道题</b>
           <p className="muted">{props.submitted ? (props.terminal && props.detail?.status !== 'verified' ? '已保存选择，但暂未收录。请重试或补拍清楚的照片。' : '已保存选择，校验通过后会加入错题本。') : '只是勾选，还不会加入错题本。'}</p>
+          {!showLegacy && !props.loading && !props.error && props.detail && !props.submitted ? <p className="muted">收录后，在错题本打开这道题，到「讲解视频」查看状态。</p> : null}
         </div>
       </div></section>}
       {/* #292: 单题删除与勾选分隔，放在详情底部；题号就在旁边，确认前不会动列表。 */}

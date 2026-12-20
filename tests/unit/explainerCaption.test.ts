@@ -17,7 +17,7 @@ function evidence(): Evidence {
   };
 }
 async function scriptWithSub(sub: string): Promise<ExplainerScript> {
-  const script = (await new MockAiProvider().writeExplainerScript({ context: validateLearningContext(evidence()), insight: { answer: 'x=4', solution: 's' }, background: true })).value as ExplainerScript;
+  const script = (await new MockAiProvider().writeExplainerScript({ context: validateLearningContext(evidence()), insight: { answer: 'x=4', solution: 's' }, background: true, stage: '初中' })).value as ExplainerScript;
   script.lines[2]!.sub = sub; // s1
   return script;
 }

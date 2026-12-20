@@ -53,17 +53,13 @@
 
 /* ---------- 错题本（根） ---------- */
 .home-top { position: sticky; top: 0; z-index: 10; display: flex; justify-content: flex-end; padding: max(12px, env(safe-area-inset-top)) 20px 0; pointer-events: none; }
-.capsule { pointer-events: auto; display: flex; align-items: center; height: 44px; background: var(--ion-item-background); border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08), 0 0 0 0.5px rgba(0, 0, 0, .06); }
-.capsule.is-glass { background: transparent; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
-.home-glass-capsule { height: 44px; min-height: 44px; padding: 0; border-width: 0; }
-.home-glass-icon { width: 44px; height: 44px; min-width: 44px; min-height: 44px; padding: 0; border: 0; background: transparent; color: var(--ion-text-color); }
-.home-glass-icon ion-icon, .home-glass-search ion-icon { font-size: 22px; pointer-events: none; }
-.home-glass-search { width: 52px; height: 52px; min-width: 52px; min-height: 52px; padding: 0; border-radius: 999px; color: var(--ion-text-color); }
-.capsule ion-button { --padding-start: 10px; --padding-end: 10px; margin: 0; height: 44px; --color: var(--ion-text-color); }
+/* 首页工具栏和搜索按钮在滚动时保持不透明，避免图标与背后的题干重叠。 */
+.capsule { pointer-events: auto; display: flex; align-items: center; height: 44px; background: #fff; border-radius: 999px; box-shadow: 0 4px 16px rgba(0, 0, 0, .08), 0 0 0 0.5px rgba(0, 0, 0, .06); }
+/* Ionic icon-only 按钮宽度由内容撑开（22px 图标 + 左右各 10px = 42px），min-width 把实际热区补回 ≥44×44。 */
+.capsule ion-button { --padding-start: 10px; --padding-end: 10px; margin: 0; height: 44px; min-width: 44px; --color: var(--ion-text-color); }
 .capsule ion-icon { font-size: 22px; }
 @media (prefers-color-scheme: dark) {
   .capsule { background: #2c2c2e; box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
-  .capsule.is-glass { background: transparent; box-shadow: none; }
 }
 .home-title { display: inline-flex; align-items: center; gap: 2px; margin: 26px 20px 2px; padding: 0; border: 0; background: none; font: inherit; font-size: 40px; font-weight: 700; letter-spacing: -0.025em; color: var(--ion-text-color); }
 .home-title ion-icon { font-size: 18px; color: var(--sel-muted); margin-top: 8px; }
@@ -162,9 +158,13 @@ button.fab-circle { padding: 0; }
 .capture-tray { width: 100%; background: var(--ion-item-background); border-radius: 18px; padding: 10px 10px 8px; box-shadow: 0 4px 16px rgba(0, 0, 0, .12); }
 .capture-tray-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .capture-tray-head p { margin: 0; font-size: 15px; font-weight: 600; }
-.capture-tray-actions { display: flex; align-items: center; gap: 8px; }
-.capture-discard { border: 0; background: transparent; color: var(--sel-muted); min-width: 44px; min-height: 44px; padding: 0 10px; font: inherit; font-size: 14px; cursor: pointer; }
-.capture-done { border: 0; background: var(--ion-color-primary); color: #fff; border-radius: 999px; min-width: 44px; min-height: 44px; padding: 0 18px; font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+/* #358: uploads get their own row so 合为一卷上传 / 分别上传 / 放弃这组 stay ≥44px and never
+   overlap at 320px (corner tray inner ≈270px, inline tray ≈268px). The primary action grows. */
+.capture-tray-actions { display: flex; align-items: center; gap: 8px; max-width: 420px; margin: 0 0 8px auto; }
+.capture-discard { flex: none; border: 0; background: transparent; color: var(--sel-muted); min-width: 44px; min-height: 44px; padding: 0 10px; font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.capture-separate { flex: none; border: 0; background: rgba(120, 120, 128, .16); color: var(--ion-text-color); border-radius: 999px; min-width: 44px; min-height: 44px; padding: 0 14px; font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.capture-done { flex: 1 1 auto; border: 0; background: var(--ion-color-primary); color: #fff; border-radius: 999px; min-width: 44px; min-height: 44px; padding: 0 18px; font: inherit; font-size: 15px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.capture-done:focus-visible, .capture-separate:focus-visible, .capture-discard:focus-visible { outline: 3px solid var(--ion-color-primary); outline-offset: 2px; }
 .capture-film { display: flex; gap: 10px; overflow-x: auto; list-style: none; margin: 0; padding: 0 0 2px; }
 .capture-film li { position: relative; flex: none; width: 104px; }
 .capture-film img, .capture-film-fallback { width: 104px; height: 104px; object-fit: cover; border-radius: 12px; background: #e5e5ea; display: block; }
@@ -211,6 +211,7 @@ button.fab-circle { padding: 0; }
 @media (prefers-color-scheme: dark) {
   .capture-mode-bar { background: rgba(255, 255, 255, .16); }
   .capture-mode-bar button[aria-checked="true"] { background: #2c2c2e; color: #fff; }
+  .capture-separate { background: rgba(255, 255, 255, .16); }
 }
 .fab-circle { position: relative; display: flex; align-items: center; justify-content: center; border-radius: 50%; box-shadow: 0 4px 16px rgba(0, 0, 0, .14); overflow: hidden; }
 .fab-album { width: 60px; height: 60px; background: var(--sel-black); color: #fff; }
@@ -227,23 +228,15 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
   ion-fab-button.corner-search { --background: #2c2c2e; --background-activated: #3a3a3c; --background-hover: #3a3a3c; --box-shadow: 0 4px 16px rgba(0, 0, 0, .38), 0 0 0 0.5px rgba(255, 255, 255, .14); }
 }
 @supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
-  .capsule:not(.is-glass), .capture-mode-chip { background: rgba(255, 255, 255, .78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); }
-  .capture-mode-chip { box-shadow: 0 2px 10px rgba(0, 0, 0, .06), 0 0 0 0.5px rgba(0, 0, 0, .06); }
-  ion-fab-button.corner-search { --background: rgba(255, 255, 255, .78); }
-  ion-fab-button.corner-search::part(native) { -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border: 0.5px solid rgba(0, 0, 0, .06); }
+  .capture-mode-chip { background: rgba(255, 255, 255, .78); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); box-shadow: 0 2px 10px rgba(0, 0, 0, .06), 0 0 0 0.5px rgba(0, 0, 0, .06); }
   @media (prefers-color-scheme: dark) {
-    .capsule:not(.is-glass), .capture-mode-chip { background: rgba(44, 44, 46, .78); box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
-    ion-fab-button.corner-search { --background: rgba(44, 44, 46, .78); }
-    ion-fab-button.corner-search::part(native) { border: 0.5px solid rgba(255, 255, 255, .14); }
+    .capture-mode-chip { background: rgba(44, 44, 46, .78); box-shadow: 0 4px 16px rgba(0, 0, 0, .36), 0 0 0 0.5px rgba(255, 255, 255, .14); }
   }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
-  .capsule:not(.is-glass), .capture-mode-chip { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
-  ion-fab-button.corner-search { --background: #ffffff; }
-  ion-fab-button.corner-search::part(native) { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .capture-mode-chip { background: #ffffff; -webkit-backdrop-filter: none; backdrop-filter: none; }
   @media (prefers-color-scheme: dark) {
-    .capsule:not(.is-glass), .capture-mode-chip { background: #2c2c2e; }
-    ion-fab-button.corner-search { --background: #2c2c2e; }
+    .capture-mode-chip { background: #2c2c2e; }
   }
 }
 .filter-popover { --width: 240px; }
@@ -296,7 +289,11 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-actions .intake-local-submit { min-height: 44px; margin: 0; font-size: 14px; --padding-start: 8px; --padding-end: 8px; }
 .intake-candidates { background: var(--ion-item-background); }
 .intake-thumbs { display: flex; gap: 4px; }
-.intake-thumbs img { width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: #e5e5ea; }
+.intake-thumbs img { width: 36px; height: 48px; object-fit: cover; border-radius: 6px; background: #e5e5ea; flex: none; }
+/* #372：≥3 张时同一条缩略图移到标题行下方独立横滑（尺寸不变，只滚动不挤压），标题/状态/全选本题
+   在 320px 保持可见可点；tabIndex=0 可聚焦，方向键滚动，焦点环走主题色。 */
+.intake-thumbs-strip { overflow-x: auto; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; padding: 8px 16px; background: var(--ion-item-background); }
+.intake-thumbs-strip:focus-visible { outline: 3px solid var(--ion-color-primary); outline-offset: -3px; }
 /* #292：题干优先的候选行。左侧复选框单独表达本次勾选；轻量首行放题号、判断标签和查看详情，
    题干在下方用整个正文列、最多两行（大字允许增高）。无文字、明确提图或待复核的题另起一行可读裁图。 */
 .intake-candidate {
@@ -348,6 +345,10 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .candidate-source-toggle { display: block; width: 100%; min-height: 44px; border: 0; border-radius: 12px; background: var(--sel-line); color: inherit; font: inherit; }
 .candidate-source-link { display: inline-block; margin-top: 6px; min-height: 44px; line-height: 44px; font-size: 15px; }
 .candidate-stem { margin: 0 0 8px; }
+/* #360 你写的：标签单独一行，正文保留换行；表格沿用 stem-table-wrap，窄屏横向滑动。 */
+.candidate-work-line { margin: 0 0 8px; line-height: 1.5; }
+.candidate-detail .stem-text { overflow-wrap: anywhere; }
+.candidate-detail .candidate-work-label { margin: 0 0 2px; }
 .candidate-select { display: flex; align-items: flex-start; gap: 12px; margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--sel-line); }
 .candidate-select p { margin: 2px 0 0; }
 /* #292: single delete sits below the select card, separated by its own divider; the confirm sheet still guards it. */
@@ -387,6 +388,12 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .intake-bottom .capture-mode-link { min-height: 28px; padding: 0 4px; font-size: 12px; }
 .intake-bottom .capture-mode-control { gap: 2px; }
 .intake-bottom .capture-mode-hold { font-size: 12px; }
+/* Keep the saved-page action reachable above the staged photos on short screens. */
+@media (max-height: 700px) {
+  .intake-bottom { max-height: max(100px, calc(100% - clamp(152px, 33vh, 184px))); overflow-y: auto; overscroll-behavior-y: contain; }
+  .capture-inline.has-tray { flex-flow: row wrap; align-items: center; justify-content: space-between; }
+  .capture-inline .capture-film img, .capture-inline .capture-film-fallback { height: 62px; object-fit: contain; }
+}
 .intake-picks { display: flex; gap: 8px; margin-top: 4px; }
 
 /* ---------- 题目详情 ---------- */
@@ -469,13 +476,16 @@ ion-fab-button.corner-search { width: 52px; height: 52px; border-radius: 50%; --
 .item-warning-banner.item-photo-warning { margin: 0 20px 12px; }
 .item-warning-banner ion-icon { flex: none; font-size: 16px; margin-top: 1px; color: #d97706; }
 .item-stem-actions { display: flex; justify-content: flex-end; margin: 10px -4px -8px 0; }
-ion-button.stem-edit-pill { --border-radius: 999px; --background: rgba(var(--ion-color-primary-rgb), 0.1); --background-activated: rgba(var(--ion-color-primary-rgb), 0.18); --color: var(--ion-color-primary); --padding-start: 12px; --padding-end: 14px; --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-size: 13px; font-weight: 600; }
-ion-button.stem-edit-pill::part(native) { min-height: 34px; height: 34px; border-radius: 999px; }
+/* 题干编辑和语音笔记共用 44px 点击区域，内部胶囊各自保留原有高度和按压色。 */
+ion-button.action-pill { --border-radius: 999px; --color: var(--ion-color-primary); --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-weight: 600; }
+ion-button.action-pill::part(native) { border-radius: 999px; }
+ion-button.stem-edit-pill { --background: rgba(var(--ion-color-primary-rgb), 0.1); --background-activated: rgba(var(--ion-color-primary-rgb), 0.18); --padding-start: 12px; --padding-end: 14px; font-size: 13px; }
+ion-button.stem-edit-pill::part(native) { min-height: 34px; height: 34px; }
 ion-button.stem-edit-pill ion-icon { font-size: 15px; margin-inline-end: 4px; }
 .item-remark-actions { display: flex; align-items: center; gap: 12px; margin: 6px 32px 0; min-height: 44px; font-size: 13px; }
 .item-remark-actions .remark-retry { margin: 0; min-height: 24px; font-size: 13px; --padding-start: 4px; --padding-end: 4px; }
-ion-button.voice-pill { --border-radius: 999px; --background: rgba(var(--ion-color-primary-rgb), 0.12); --background-activated: rgba(var(--ion-color-primary-rgb), 0.2); --color: var(--ion-color-primary); --padding-start: 14px; --padding-end: 16px; --padding-top: 0; --padding-bottom: 0; margin: 0; min-height: 44px; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
-ion-button.voice-pill::part(native) { min-height: 36px; height: 36px; border-radius: 999px; }
+ion-button.voice-pill { --background: rgba(var(--ion-color-primary-rgb), 0.12); --background-activated: rgba(var(--ion-color-primary-rgb), 0.2); --padding-start: 14px; --padding-end: 16px; font-size: 14px; font-variant-numeric: tabular-nums; }
+ion-button.voice-pill::part(native) { min-height: 36px; height: 36px; }
 ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activated: #e0342a; --color: #ffffff; animation: voice-pulse 1.4s ease-in-out infinite; }
 @keyframes voice-pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(255, 59, 48, 0.28); } 50% { box-shadow: 0 0 0 6px rgba(255, 59, 48, 0); } }
 @media (prefers-color-scheme: dark) {
@@ -662,10 +672,10 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 }
 
 /* ---------- iOS 弹簧按压微交互 ---------- */
-.notebook-card, .pick-button, .capture-mode-bar button, .capture-done, .capture-discard {
+.notebook-card, .pick-button, .capture-mode-bar button, .capture-done, .capture-separate, .capture-discard {
   transition: transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.16s ease;
 }
-.notebook-card:active, .pick-button:active, .capture-mode-bar button:active, .capture-done:active, .capture-discard:active {
+.notebook-card:active, .pick-button:active, .capture-mode-bar button:active, .capture-done:active, .capture-separate:active, .capture-discard:active {
   transform: scale(0.97);
   opacity: .92;
   filter: none;
@@ -674,8 +684,8 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 /* 系统开了「减弱动态效果」时不闪动、不缩放，只留静止占位与透明反馈。 */
 @media (prefers-reduced-motion: reduce) {
   .sk-title, .sk-subtitle, .sk-list ion-skeleton-text, .sk-item ion-skeleton-text { animation: none; }
-  .notebook-card, .pick-button, .capture-mode-bar button, .capture-done, .capture-discard { transition: none; }
-  .notebook-card:active, .pick-button:active, .capture-mode-bar button:active, .capture-done:active, .capture-discard:active { transform: none; }
+  .notebook-card, .pick-button, .capture-mode-bar button, .capture-done, .capture-separate, .capture-discard { transition: none; }
+  .notebook-card:active, .pick-button:active, .capture-mode-bar button:active, .capture-done:active, .capture-separate:active, .capture-discard:active { transform: none; }
   .ios-nav-header .ios-nav-title, .intake-floating-header, .intake-earlier-chevron { transition: none; }
   .capture-choice-backdrop, .capture-choice-sheet { animation: none; }
   ion-button.voice-pill.is-recording { animation: none; }
@@ -689,9 +699,9 @@ ion-button.voice-pill.is-recording { --background: #ff3b30; --background-activat
 @supports (corner-shape: squircle) {
   ion-list.list-inset.list-ios, ion-list.list-inset, ion-list.notebook-list.list-inset, ion-list.intake-hint.list-inset,
   .notebook-card, .item-stem, .item-source, .item-photo, .sheet-card, .problem,
-  .intake-earlier summary, .capture-choice-sheet, .capture-tray,
+  .intake-earlier summary, .capture-choice-sheet, .capture-tray, .capture-separate,
   .pick-button, .active-filter-pill, .capture-done, .capture-mode-chip,
-  ion-button.voice-pill, ion-button.stem-edit-pill {
+  ion-button.action-pill {
     corner-shape: squircle;
   }
 }

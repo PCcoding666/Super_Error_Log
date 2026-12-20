@@ -8,6 +8,7 @@ Component({
   },
   data: {
     pages: [] as StagedPage[],
+    maxSetPages: MAX_SET_PAGES,
   },
   lifetimes: {
     attached() {
@@ -40,7 +41,7 @@ Component({
         return;
       }
       wx.showActionSheet({
-        itemList: ['单页录入', '多页组合录入（最多 8 页）'],
+        itemList: ['单页录入', `多页组合录入（最多 ${this.data.maxSetPages} 页）`],
         success: res => {
           const mode: CaptureMode = res.tapIndex === 1 ? 'multi' : 'single';
           void this.pick(source, mode);
@@ -53,7 +54,8 @@ Component({
     },
 
     async pick(source: 'camera' | 'album', mode: CaptureMode) {
-      const remaining = mode === 'multi' ? Math.max(1, MAX_SET_PAGES - captureSession.pages.length) : 9;
+      // 老版本微信相册单次最多 9 张：多页按剩余名额取小，超出用「继续加页」分批补足
+      const remaining = mode === 'multi' ? Math.min(9, Math.max(1, MAX_SET_PAGES - captureSession.pages.length)) : 9;
       if (mode === 'multi' && captureSession.pages.length >= MAX_SET_PAGES) {
         wx.showToast({ title: `最多放 ${MAX_SET_PAGES} 页`, icon: 'none' });
         return;

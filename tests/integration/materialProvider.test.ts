@@ -3,6 +3,7 @@ import http from 'node:http';
 import sharp from 'sharp';
 import { MAX_RECOVERED_VERIFIES, MULTI_PAGE_LOCATE_NOTE, MULTI_PAGE_READ_NOTE, READ_MARK_NOTE, SET_LOCATE_MAX_EDGE, createMaterialProvider, fitSetPagesToBudget, type MaterialRequestExecutor, type MaterialSource } from '../../src/materials/provider.js';
 import { markOutcome } from '../../src/materials/markText.js';
+import { MAX_SET_PAGES } from '../../src/materials/setLimits.js';
 import { MAX_INPUT_TOKEN_RESERVATION, reserveImageTokens } from '../../src/ai/chatClient.js';
 import { assertV2AiConfigured } from '../../src/v2/aiConfigGuard.js';
 
@@ -250,6 +251,104 @@ describe('grounded material provider protocol', () => {
     expect(result.runs.slice(1).every(run => run.promptVersion === 'material-v1.5')).toBe(true);
   });
 
+  // #372: the cap is exactly 15 pages. The fake model inventories every page it sees, so one locate-set
+  // answer carries a full 15-page inventory; page 15 must be current in its own call and present in all others.
+  type SetContext = ReturnType<typeof context> & { pages: { assetId: string; pageIndex: number; pageKind: 'paper' | 'answer_sheet' | null }[]; submission: { pageIndex: number; pageCount: number } };
+  const setPages = async (count: number) => Promise.all(Array.from({ length: count }, async (_, index) => ({
+    assetId: index === count - 1 ? source.assetId : `page-${index + 1}`,
+    pageIndex: index + 1,
+    pageKind: (index === count - 1 || index % 2 === 1 ? 'answer_sheet' : 'paper') as 'paper' | 'answer_sheet',
+    revision: 1,
+    sourceHash: `synthetic-hash-${index + 1}`,
+    bytes: await sharp({ create: { width: 100, height: 100, channels: 3, background: { r: 16 + index * 16, g: 32 + index * 8, b: 64 + index * 12 } } }).jpeg().toBuffer(),
+  })));
+  const labelsOf = (request: Request) => (request.messages[1]!.content as { type: string; text?: string }[]).filter(part => part.type === 'text').map(part => part.text ?? '').filter(text => /^第 \d+ 页，/.test(text));
+
+  it('extracts a 15-page set in order, page 15 current in its own locate and listed in every other', async () => {
+    const count = 15;
+    expect(MAX_SET_PAGES).toBe(count);
+    const f = await local((body, res) => {
+      const c = context(body) as SetContext;
+      if (c.operation === 'locate-set') {
+        send(res, { pages: c.pages.map(page => ({ assetId: page.assetId, document: { ...document, page: page.pageIndex }, candidates: [{ ...candidate(`q-${page.pageIndex}`, 'question'), page: page.pageIndex }], warnings: [] })) });
+        return;
+      }
+      // Reads and verifications echo the page they were asked about; each page keeps its own source identity.
+      send(res, { ...response(body), source: c.source });
+    });
+    const pages = await setPages(count);
+    const lead = pages[count - 1]!;
+    const provider = createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct });
+    // Hand the pages over reversed: the provider must restore the student's order, not the arrival order.
+    const result = await provider.extract({
+      assetId: source.assetId, revision: 1, bytes: lead.bytes,
+      hints: { captureMode: 'multi', pageIndex: count, pageCount: count, pageKind: 'answer_sheet' },
+      pages: pages.slice().reverse(),
+    }, new AbortController().signal);
+    expect(result.assetId).toBe(source.assetId);
+    expect(result.document.page).toBe(count);
+    expect(result.set?.map(page => page.assetId)).toEqual(pages.map(page => page.assetId));
+    expect(result.set?.map(page => page.document.page)).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+    for (const [index, page] of result.set!.entries()) {
+      expect(page.fragments).toHaveLength(1);
+      expect(page.fragments[0]!.assetId).toBe(pages[index]!.assetId);
+      expect(page.fragments[0]!.sourceHash).toBe(index === count - 1 ? source.sourceHash : `synthetic-hash-${index + 1}`);
+    }
+    // One locate per page, each carrying the whole 15-page set in order and naming a different current page.
+    const locates = f.requests.filter(request => context(request).operation === 'locate-set');
+    expect(locates).toHaveLength(count);
+    expect(locates.map(request => (context(request) as SetContext).submission.pageIndex)).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+    for (const request of locates) {
+      const c = context(request) as SetContext;
+      expect(c.submission.pageCount).toBe(count);
+      expect(c.pages.map(page => page.pageIndex)).toEqual(Array.from({ length: count }, (_, index) => index + 1));
+      expect(c.pages.map(page => page.pageKind)).toEqual(pages.map(page => page.pageKind));
+      expect((request.messages[1]!.content as { type: string }[]).filter(part => part.type === 'image_url')).toHaveLength(count);
+    }
+    const first = labelsOf(locates[0]!);
+    const last = labelsOf(locates[count - 1]!);
+    expect(first).toHaveLength(count);
+    expect(first.find(label => label.startsWith('第 1 页，'))).toContain('当前页');
+    expect(first.find(label => label.startsWith('第 1 页，'))).toContain('试卷');
+    expect(first.find(label => label.startsWith(`第 ${count} 页，`))).toContain('同一提交的其他页');
+    expect(last.find(label => label.startsWith(`第 ${count} 页，`))).toContain('当前页');
+    expect(last.find(label => label.startsWith(`第 ${count} 页，`))).toContain('答题卡');
+    expect(last.filter(label => label.includes('同一提交的其他页'))).toHaveLength(count - 1);
+    // Every page is still read and verified from its own single-image crop.
+    const later = f.requests.filter(request => context(request).operation !== 'locate-set');
+    expect(later).toHaveLength(count * 2);
+    expect(later.every(request => (request.messages[1]!.content as { type: string }[]).filter(part => part.type === 'image_url').length === 1)).toBe(true);
+    expect(later.every(request => JSON.stringify(request.messages).includes(MULTI_PAGE_READ_NOTE))).toBe(true);
+    expect(f.requests).toHaveLength(count * 3);
+  });
+
+  it('rejects a 16-page direct input before any model call', async () => {
+    const f = await local((body, res) => send(res, response(body)));
+    const bytes = await image();
+    const pages = Array.from({ length: 16 }, (_, index) => ({ assetId: `page-${index + 1}`, pageIndex: index + 1, pageKind: null, revision: 1, sourceHash: `synthetic-hash-${index + 1}`, bytes }));
+    const provider = createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct });
+    await expect(provider.extract({ assetId: source.assetId, revision: 1, bytes, hints: { captureMode: 'multi', pageIndex: 1, pageCount: 16 }, pages }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'invalid_output', retryable: false, ruleCode: 'extract.too_many_pages' });
+    expect(f.requests).toHaveLength(0);
+  });
+
+  it('rejects a locate-set answer that inventories more than 15 pages', async () => {
+    const f = await local((body, res) => {
+      if (context(body).operation === 'locate-set') {
+        send(res, { pages: Array.from({ length: 16 }, (_, index) => ({ assetId: `page-${index + 1}`, document, candidates: [], warnings: [] })) });
+        return;
+      }
+      send(res, response(body));
+    });
+    const pages = await setPages(15);
+    const provider = createMaterialProvider({ mode: 'openai', chat: f.chat }, { source, request: direct });
+    await expect(provider.extract({ assetId: source.assetId, revision: 1, bytes: pages[14]!.bytes, hints: { captureMode: 'multi', pageIndex: 15, pageCount: 15 }, pages }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'invalid_output', retryable: false });
+    // Every locate was refused at the inventory boundary: no page flowed on to a read or verify.
+    expect(f.requests.length).toBeGreaterThan(0);
+    expect(f.requests.every(request => context(request).operation === 'locate-set')).toBe(true);
+  });
+
   it('keeps mock deterministic and offline, and real configuration fail-hard', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network forbidden'));
     const provider = createMaterialProvider({ mode: 'mock' }, { source, request: direct });
@@ -305,11 +404,12 @@ describe('grounded material provider protocol', () => {
     expect(Math.max(page!.width!, page!.height!)).toBe(4032);
   });
 
-  it('fitSetPagesToBudget leaves small pages alone and fits eight phone pages under the reservation', async () => {
+  it('fitSetPagesToBudget leaves small pages alone and fits a full 15-page phone set under the real input reservation', async () => {
     const small = [await image(), await image()];
     expect(await fitSetPagesToBudget(small)).toEqual(small);
     const phone = await sharp({ create: { width: 3024, height: 4032, channels: 3, background: '#fff' } }).jpeg({ quality: 50 }).toBuffer();
-    const fitted = await fitSetPagesToBudget(Array.from({ length: 8 }, () => phone));
+    const fitted = await fitSetPagesToBudget(Array.from({ length: 15 }, () => phone));
+    expect(fitted).toHaveLength(15);
     const metas = await Promise.all(fitted.map(image => sharp(image).metadata()));
     expect(metas.reduce((sum, meta) => sum + reserveImageTokens(meta.width!, meta.height!), 0)).toBeLessThanOrEqual(MAX_INPUT_TOKEN_RESERVATION - 8_192);
     expect(metas.every(meta => Math.max(meta.width!, meta.height!) >= 1024)).toBe(true);
