@@ -5,7 +5,9 @@ import type { MaterialStore } from './store.js';
 export type PairingFragment = {
   role: string;
   number?: string | null;
+  subpart?: string | null;
   text?: string | null;
+  uncertainties?: readonly string[];
 };
 
 /** A page the student tagged, or a page whose extracted roles make the kind obvious.
@@ -66,9 +68,92 @@ export function pageLooksLikeSheet(roles: readonly string[]): boolean {
 }
 
 /**
+ * Linear non-backtracking check for bare printed answer-sheet headers (e.g. "16.（9分）", "17.（6分）（1）", "(2)").
+ * Never uses nested quantifiers and never treats plain digit-only text as a header.
+ */
+function isBareHeaderShell(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (/^[0-9０-９]+$/u.test(trimmed)) return false;
+  const stripped = trimmed
+    .replace(/[（(]\s*[0-9０-９]+\s*分\s*[)）]/gu, ' ')
+    .replace(/第\s*[0-9０-９]+\s*题/gu, ' ')
+    .replace(/[（(]\s*[0-9０-９一二三四五六七八九十①-⑩]{1,4}\s*[)）]/gu, ' ')
+    .replace(/[①-⑩]/gu, ' ')
+    .replace(/^[0-9０-９]{1,3}\s*[.．、:：]/u, ' ')
+    .replace(/[.．、:：\s]+/gu, '');
+  return stripped.length === 0;
+}
+
+/**
+ * Cross-page stem-length / bare-header asymmetry for untagged pages in a capture.
+ * Compares matching (canonicalNumber, normalizedSubpart) keys using max stem length per key
+ * (excluding rejected role_mismatch fragments), and requires every numbered stem on a candidate
+ * answer-sheet page to be covered by another page so mixed worksheet pages stay conservative.
+ * Uses only raw pageKind, roles, and extracted fragments (never effectivePageKindOf) so both
+ * recognizePairing and effectivePageKindOf share it without recursion.
+ */
+function inferCrossPageSides(pages: readonly PairingPage[]): Array<CapturePageKind | null> {
+  const stats = pages.map(page => {
+    const stemMaxChars = new Map<string, number>();
+    const bareOnly = new Map<string, boolean>();
+    const stemNumbers = new Set<string>();
+    for (const fragment of page.fragments ?? []) {
+      if (fragment.role !== 'question') continue;
+      if (fragment.uncertainties?.includes('role_mismatch')) continue;
+      const num = canonicalQuestionNumber(fragment.number);
+      if (num === null) continue;
+      stemNumbers.add(num);
+      const key = `${num}\0${normalizeSubpart(fragment.subpart) ?? ''}`;
+      const text = (fragment.text ?? '').trim();
+      stemMaxChars.set(key, Math.max(stemMaxChars.get(key) ?? 0, text.length));
+      bareOnly.set(key, (bareOnly.get(key) ?? true) && isBareHeaderShell(text));
+    }
+    const hasWorkOrMark = page.roles.some(role => role === 'student_work' || role === 'teacher_mark' || role === 'correction');
+    return { stemMaxChars, bareOnly, stemNumbers, hasWorkOrMark };
+  });
+
+  const clearlyShorter = (aIndex: number, bIndex: number, key: string): boolean => {
+    const aChars = stats[aIndex]!.stemMaxChars.get(key);
+    const bChars = stats[bIndex]!.stemMaxChars.get(key);
+    if (aChars === undefined || bChars === undefined) return false;
+    if (bChars >= aChars * 2 && bChars - aChars >= 15) return true;
+    return Boolean(stats[aIndex]!.bareOnly.get(key)) && !stats[bIndex]!.bareOnly.get(key) && bChars > aChars;
+  };
+
+  return pages.map((page, index) => {
+    if (page.pageKind !== null || !page.fragments?.length) return null;
+    const own = stats[index]!;
+    if (!own.stemMaxChars.size) return null;
+    let shorterKeys = 0;
+    let longerKeys = 0;
+    const coveredNumbers = new Set<string>();
+    for (const key of own.stemMaxChars.keys()) {
+      let isShorter = false;
+      let isLonger = false;
+      const num = key.split('\0')[0]!;
+      for (let other = 0; other < pages.length; other++) {
+        if (other === index || !pages[other]!.fragments?.length) continue;
+        if (stats[other]!.stemNumbers.has(num)) coveredNumbers.add(num);
+        if (clearlyShorter(index, other, key)) isShorter = true;
+        if (clearlyShorter(other, index, key)) isLonger = true;
+      }
+      if (isShorter) shorterKeys++;
+      if (isLonger) longerKeys++;
+    }
+    const allNumbersCovered = coveredNumbers.size === own.stemNumbers.size;
+    if (own.hasWorkOrMark && allNumbersCovered && shorterKeys > 0 && longerKeys === 0) return 'answer_sheet';
+    if (longerKeys > 0 && shorterKeys === 0) return 'paper';
+    return null;
+  });
+}
+
+/**
  * Paper plus answer sheet, from the student's tags when they exist.
  * Explicit two-sided tags are never vetoed by an untagged mixed page; likewise an
  * additional mixed page (stems + marks) does not veto unambiguous two-sided evidence.
+ * When page fragments are provided, untagged answer sheets that reprint bare question headers
+ * or short stems alongside work/marks are also recognized against longer paper stems.
  * Without such evidence the set stays a worksheet and keeps today's same-page join.
  */
 export function recognizePairing(pages: readonly PairingPage[]): SetPairing {
@@ -76,8 +161,11 @@ export function recognizePairing(pages: readonly PairingPage[]): SetPairing {
   const taggedPaper = pages.some(page => page.pageKind === 'paper');
   const taggedSheet = pages.some(page => page.pageKind === 'answer_sheet');
   if (taggedPaper && taggedSheet) return 'paired';
-  const paperLike = pages.some(page => page.pageKind === null && pageLooksLikePaper(page.roles));
-  const sheetLike = pages.some(page => page.pageKind === null && pageLooksLikeSheet(page.roles));
+  const crossSides = inferCrossPageSides(pages);
+  const paperLike = pages.some((page, index) =>
+    page.pageKind === null && (crossSides[index] === 'paper' || (crossSides[index] === null && pageLooksLikePaper(page.roles))));
+  const sheetLike = pages.some((page, index) =>
+    page.pageKind === null && (crossSides[index] === 'answer_sheet' || pageLooksLikeSheet(page.roles)));
   if ((taggedPaper || paperLike) && (taggedSheet || sheetLike)) return 'paired';
   return 'worksheet';
 }
@@ -103,7 +191,7 @@ function pageFragments(store: MaterialStore, assetId: string): Fragment[] {
   return rows.map(item => JSON.parse(item.content_json) as Fragment);
 }
 
-/** Explicit page kind tag when present; otherwise inferred from extracted fragment roles. */
+/** Explicit page kind tag when present; otherwise inferred from extracted fragment roles and cross-page stem asymmetry. */
 export function effectivePageKindOf(store: MaterialStore, assetId: string): CapturePageKind | null {
   const explicit = pageKindOf(store, assetId);
   if (explicit) return explicit;
@@ -111,10 +199,18 @@ export function effectivePageKindOf(store: MaterialStore, assetId: string): Capt
   if (!fragments.length) return null;
   const roles = fragments.map(item => item.role);
   if (pageLooksLikeSheet(roles)) return 'answer_sheet';
+  const row = assetRow(store, assetId);
+  if (row) {
+    const capture = capturePagesWithIds(store, row.capture_id);
+    if (capture.length >= 2) {
+      const idx = capture.findIndex(item => item.assetId === assetId);
+      const crossSide = idx >= 0 ? inferCrossPageSides(capture)[idx] ?? null : null;
+      if (crossSide) return crossSide;
+    }
+  }
   if (pageLooksLikePaper(roles)) return 'paper';
   // An untagged mixed page (stems + marks) is only decided inside a paired capture.
-  // capturePairing reads raw roles and explicit tags, never effectivePageKindOf: no recursion.
-  const row = assetRow(store, assetId);
+  // capturePairing reads raw roles, fragments and explicit tags, never effectivePageKindOf: no recursion.
   if (!row || capturePairing(store, row.capture_id) !== 'paired') return null;
   return mixedPageKind(store, row.capture_id, assetId, fragments);
 }
@@ -172,17 +268,21 @@ function mixedPageKind(store: MaterialStore, captureId: string, assetId: string,
   return null;
 }
 
-function capturePages(store: MaterialStore, captureId: string): PairingPage[] {
+function capturePagesWithIds(store: MaterialStore, captureId: string): Array<PairingPage & { assetId: string }> {
   const rows = store.db.prepare(`SELECT a.id, a.hints_json FROM material_asset a
     WHERE a.owner_id=? AND a.capture_id=?`).all(store.studentId, captureId) as { id: string; hints_json: string }[];
   return rows.map(row => {
     let pageKind: CapturePageKind | null = null;
     try { pageKind = (JSON.parse(row.hints_json) as CaptureHints).pageKind ?? null; } catch { pageKind = null; }
-    const fragments = store.db.prepare(`SELECT content_json FROM material_fragment f WHERE f.owner_id=? AND f.asset_id=?
-      AND NOT EXISTS (SELECT 1 FROM material_fragment n WHERE n.owner_id=f.owner_id AND n.id=f.id AND n.revision>f.revision)`).all(store.studentId, row.id) as { content_json: string }[];
-    const roles = fragments.map(item => (JSON.parse(item.content_json) as Fragment).role);
-    return { pageKind, roles };
+    const parsed = pageFragments(store, row.id);
+    const roles = parsed.map(item => item.role);
+    const fragments: PairingFragment[] = parsed.map(item => ({ role: item.role, number: item.number, subpart: item.subpart, text: item.text, uncertainties: item.uncertainties }));
+    return { assetId: row.id, pageKind, roles, fragments };
   });
+}
+
+function capturePages(store: MaterialStore, captureId: string): PairingPage[] {
+  return capturePagesWithIds(store, captureId);
 }
 
 export function capturePairing(store: MaterialStore, captureId: string): SetPairing {
@@ -306,9 +406,14 @@ export function decisiveIntakeAttempt(
  * non-question fragments such as diagrams from either side). Without a paper stem the raw
  * stem is returned unchanged, so an answer-sheet-only reprint is preserved as fallback.
  */
-export function preferredQuestionStem(store: MaterialStore, question: { documentId: string | null }, stem: readonly Fragment[]): Fragment[] {
+export function preferredQuestionStem(
+  store: MaterialStore,
+  question: { documentId: string | null },
+  stem: readonly Fragment[],
+  sourceStem: readonly Fragment[] = stem,
+): Fragment[] {
   if (!questionInPairedSet(store, question)) return [...stem];
-  const hasPaperStem = stem.some(fragment => fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId) === 'paper');
+  const hasPaperStem = sourceStem.some(fragment => fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId) === 'paper');
   if (!hasPaperStem) return [...stem];
   return stem.filter(fragment => !(fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId) === 'answer_sheet'));
 }

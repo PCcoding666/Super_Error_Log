@@ -116,6 +116,116 @@ describe('#381 recognizePairing mixed pages', () => {
       { pageKind: null, roles: ['teacher_mark'] },
     ])).toBe('worksheet');
   });
+
+  it('pairs untagged paper + answer sheet when every question on the sheet emits a bare printed header alongside marks', () => {
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question', 'diagram'],
+        fragments: [
+          { role: 'question', number: '16', text: '16.（9分）合成试卷题干甲：阅读下列实验流程说明，并结合图示完整回答全部小问。' },
+          { role: 'question', number: '17', text: '17.（6分）合成试卷题干乙：设计对照实验验证某物质对反应速率的影响，写出步骤与结论。' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'student_work', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '16', text: '16.（9分）' },
+          { role: 'student_work', number: '16', text: '合成作答甲' },
+          { role: 'teacher_mark', number: '16', text: '×' },
+          { role: 'question', number: '17', text: '17.（6分）（1）' },
+          { role: 'student_work', number: '17', text: '合成作答乙' },
+        ],
+      },
+    ])).toBe('paired');
+  });
+
+  it('pairs untagged paper + unmarked answer sheet (short header + student_work, no teacher_mark)', () => {
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question'],
+        fragments: [
+          { role: 'question', number: '23', text: '23.（12分）合成试卷题干丙：已知平面图形满足给定长度与面积条件，求未知量并写出完整过程。' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'student_work'],
+        fragments: [
+          { role: 'question', number: '23', text: '23.（12分）' },
+          { role: 'student_work', number: '23', text: '合成作答丙' },
+        ],
+      },
+    ])).toBe('paired');
+  });
+
+  it('keeps two untagged marked worksheet pages with disjoint question numbers as worksheet', () => {
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question', 'student_work', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '1', text: '1. 计算下列算式的结果。' },
+          { role: 'teacher_mark', number: '1', text: '×' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'student_work', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '2', text: '2. 解一元二次方程并验根。' },
+          { role: 'teacher_mark', number: '2', text: '✓' },
+        ],
+      },
+    ])).toBe('worksheet');
+  });
+
+  it('does not falsely pair a multi-page worksheet whose same question spans different subparts (16(1) vs 16(2)) and handles long numeric prefixes linearly', () => {
+    const start = Date.now();
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question'],
+        fragments: [
+          { role: 'question', number: '16', subpart: '(1)', text: '16.(1) 合成长题干：已知多步条件与完整说明，求解第一小题。' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'student_work', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '16', subpart: '(2)', text: `${'1'.repeat(40)}x` },
+          { role: 'student_work', number: '16', subpart: '(2)', text: '合成作答' },
+          { role: 'teacher_mark', number: '16', subpart: '(2)', text: '×' },
+        ],
+      },
+    ])).toBe('worksheet');
+    expect(Date.now() - start).toBeLessThan(100);
+  });
+
+  it('keeps a mixed page with an uncovered extra stem from being classified as answer_sheet', () => {
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question'],
+        fragments: [
+          { role: 'question', number: '20', text: '20. 合成试卷完整长题干，包含全部已知条件与求解目标。' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '20', text: '20.（6分）' },
+          { role: 'teacher_mark', number: '20', text: '×' },
+          { role: 'question', number: '21', text: '21. 仅出现在本页的另一道独立完整题干。' },
+          { role: 'teacher_mark', number: '21', text: '×' },
+        ],
+      },
+    ])).toBe('worksheet');
+  });
 });
 
 describe('#381 previewDiagrams canonical number', () => {

@@ -107,7 +107,7 @@ export function sortQuestions<T extends import('./contracts.js').QuestionBundle>
  * When `store` is supplied for a paired set, a noisy answer-sheet stem reprint does not poison a verified paper stem. */
 export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, expected:import('./contracts.js').Fragment[]=[], store?:MaterialStore):boolean {
  const stem = store ? preferredQuestionStem(store, q, q.stem) : q.stem;
- const filteredExpected = store ? preferredQuestionStem(store, q, expected) : expected;
+ const filteredExpected = store ? preferredQuestionStem(store, q, expected, q.stem) : expected;
  return !unsupportedSubject(q.subject)&&!q.missing.includes('stem')&&!q.missing.includes('diagram')
   &&stem.some(f=>f.role==='question'&&!!f.text.trim())
   &&stem.every(f=>f.check==='passed'&&!f.uncertainties.length)

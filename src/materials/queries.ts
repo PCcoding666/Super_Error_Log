@@ -59,9 +59,10 @@ export function effectiveSubject(store: MaterialStore, stored: string | null, st
 }
 export function readQuestion(store: MaterialStore, questionId: string): QuestionBundle | null {
   const q=store.getQuestion(resolveQuestionId(store,questionId)); if (!q) return null;
-  const requires=q.stem.filter(f=>f.role==='question'&&f.requiresDiagram);
+  const stem=preferredQuestionStem(store,q,q.stem);
+  const requires=stem.filter(f=>f.role==='question'&&f.requiresDiagram);
   q.missing=q.missing.filter(value=>value!=='diagram');
-  if (requires.some(question=>!q.stem.some(diagram=>diagramCovers(question,diagram)))) q.missing.push('diagram');
+  if (requires.some(question=>!stem.some(diagram=>diagramCovers(question,diagram)))) q.missing.push('diagram');
   // Association establishes availability, not a new extraction verification. Keep raw checks/uncertainties.
   return q;
 }

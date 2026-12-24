@@ -4,7 +4,8 @@ import type { DatabaseSync } from 'node:sqlite';
 import { newId } from '../db/connection.js';
 import { validateBox } from '../media/images.js';
 import { answersConflict, projectImportedFragment } from './answers.js';
-import { effectiveSubject, invalidateLinkDependencies, resolveQuestionId } from './queries.js';
+import { preferredQuestionStem } from './answerSheet.js';
+import { diagramCovers, effectiveSubject, invalidateLinkDependencies, resolveQuestionId } from './queries.js';
 import type { Fragment, Grade, LinkChange, LinkTarget, QuestionBundle, ReferenceAnswer } from './contracts.js';
 
 type QuestionRow = { id: string; document_id: string | null; revision: number; number: string | null; subject: string | null; tags_json: string; unresolved_json: string };
@@ -114,8 +115,9 @@ export class MaterialStore {
     const grades=this.db.prepare(`SELECT g.content_json,g.stale FROM material_grade g JOIN material_attempt a ON a.owner_id=g.owner_id AND a.id=g.attempt_id WHERE g.owner_id=? AND a.question_id=? AND NOT EXISTS (
       SELECT 1 FROM material_grade n WHERE n.owner_id=g.owner_id AND n.id=g.id AND n.revision>g.revision) ORDER BY g.id`).all(this.studentId,id) as {content_json:string;stale:number}[];
     const missing:QuestionBundle['missing']=[];
-    if (!stem.some(f=>f.role==='question'&&f.text.trim())) missing.push('stem');
-    if (stem.some(f=>f.requiresDiagram)&&!stem.some(f=>f.role==='diagram')) missing.push('diagram');
+    const effectiveStem=preferredQuestionStem(this,{documentId:row.document_id},stem);
+    if (!effectiveStem.some(f=>f.role==='question'&&f.text.trim())) missing.push('stem');
+    if (effectiveStem.some(f=>f.role==='question'&&f.requiresDiagram&&!effectiveStem.some(d=>diagramCovers(f,d)))) missing.push('diagram');
     if (!attempts.some(a=>a.fragments.some(f=>f.role==='student_work'))) missing.push('work');
     const item=this.db.prepare('SELECT item_id FROM material_item_link WHERE owner_id=? AND question_id=?').get(this.studentId,id) as {item_id:string}|undefined;
     const parsedAnswers=answers.map(a=>({...JSON.parse(a.content_json),stale:!!a.stale}) as ReferenceAnswer);

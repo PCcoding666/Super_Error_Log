@@ -13,7 +13,7 @@ import { MaterialStore } from '../../src/materials/store.js';
 import { MaterialJobs } from '../../src/materials/jobs.js';
 import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
-import { generateAnswer, requestAnswers } from '../../src/materials/answers.js';
+import { answerEligibility, generateAnswer, requestAnswers } from '../../src/materials/answers.js';
 import { gradeQuestion, intakeVerdict } from '../../src/materials/grading.js';
 import { assembledQuestionTexts, capturePairing, decisiveIntakeAttempt, decisiveMarks, effectivePageKindOf, preferredQuestionStem } from '../../src/materials/answerSheet.js';
 import { assembledEffectiveStem, readQuestion } from '../../src/materials/queries.js';
@@ -626,5 +626,76 @@ describe('#381 multi-page paper + answer-sheet pairing', () => {
     const groups = buildIntakeGroups(f.store, questions, [], new Map());
     const card16 = groups.find(g => g.title === '第 16 题')!;
     expect(card16.candidates.map(c => c.label)).toEqual(['1', '10']);
+  });
+
+  it('pairs untagged paper + bare-header answer sheets (both marked and unmarked student-work-only) with 0 association splits', async () => {
+    // Marked case: paper has full stems; untagged answer sheet emits printed header "question" for every question + red mark.
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2 });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2 });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '23.（12分）合成长题干二十三：已知某矩形区域满足给定边长与面积条件，求未知边长并写出步骤。', '23', null, 0),
+      fragment(f.uploads, paper.assetId, 'question', '24.（14分）合成长题干二十四：阅读给定代数关系示例，利用已知条件求所求表达式的值。', '24', null, 1),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'question', '23.（12分）', '23', null, 0),
+      fragment(f.uploads, sheet.assetId, 'student_work', '合成作答二十三', '23', null, 1),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', '-6', '23', null, 2),
+      fragment(f.uploads, sheet.assetId, 'question', '24.（14分）', '24', null, 3),
+      fragment(f.uploads, sheet.assetId, 'student_work', '合成作答二十四', '24', null, 4),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', '-1', '24', null, 5),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    expect(capturePairing(f.store, f.captureId)).toBe('paired');
+    expect(effectivePageKindOf(f.store, paper.assetId)).toBe('paper');
+    expect(effectivePageKindOf(f.store, sheet.assetId)).toBe('answer_sheet');
+    const qs = f.store.listQuestions();
+    expect(qs.filter(q => q.unresolved.includes('association'))).toHaveLength(0);
+    expect(qs).toHaveLength(2);
+    const q23 = qs.find(q => q.number === '23')!;
+    expect(assembledQuestionTexts(f.store, q23)).toEqual(['23.（12分）合成长题干二十三：已知某矩形区域满足给定边长与面积条件，求未知边长并写出步骤。']);
+    expect(decisiveMarks(f.store, q23).map(m => m.text)).toEqual(['-6']);
+
+    // Unmarked case (no teacher_mark on either page): answer sheet has bare header + student_work only.
+    const f2 = await fixture();
+    const p2 = await upload(f2, 'p2.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2 });
+    const s2 = await upload(f2, 's2.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2 });
+    await run(f2, [
+      extraction(p2.assetId, [fragment(f2.uploads, p2.assetId, 'question', '25.（14分）合成长题干二十五：已知坐标系中某曲线满足给定条件，求解析式并写出完整推导过程。', '25', null, 0)], 1),
+      extraction(s2.assetId, [
+        fragment(f2.uploads, s2.assetId, 'question', '25.（14分）', '25', null, 0),
+        fragment(f2.uploads, s2.assetId, 'student_work', '合成作答二十五', '25', null, 1),
+      ], 2),
+    ], p2.job.id);
+    expect(capturePairing(f2.store, f2.captureId)).toBe('paired');
+    expect(effectivePageKindOf(f2.store, p2.assetId)).toBe('paper');
+    expect(effectivePageKindOf(f2.store, s2.assetId)).toBe('answer_sheet');
+    expect(f2.store.listQuestions().filter(q => q.unresolved.includes('association'))).toHaveLength(0);
+  });
+
+  it('codex review regressions: sheet-only expected fragments pass verifiedMaterialStem, and discarded sheet requiresDiagram never disables eligibility', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const sheetStem: Fragment = {
+      ...fragment(f.uploads, sheet.assetId, 'question', '19.（8分）', '19', null, 0),
+      requiresDiagram: true,
+    };
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '19.（8分）化简求值：无需配图的代数计算题。', '19', null, 0),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      sheetStem,
+      fragment(f.uploads, sheet.assetId, 'student_work', '原式 = 3', '19', null, 1),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    const fromList = f.store.listQuestions().find(q => q.number === '19')!;
+    const fromRead = readQuestion(f.store, fromList.id)!;
+    // Discarded answer-sheet reprint flagged requiresDiagram must not mark the complete paper question missing diagram.
+    expect(fromList.missing).not.toContain('diagram');
+    expect(fromRead.missing).not.toContain('diagram');
+    expect(answerEligibility(f.store, fromList.id)).toBeNull();
+    // previewStatus passes only the current answer-sheet page's expected fragments; verifiedMaterialStem must still pass.
+    expect(verifiedMaterialStem(fromList, [sheetStem], f.store)).toBe(true);
   });
 });
