@@ -214,6 +214,11 @@ export function IntakePage(): ReactNode {
   const batchSize = uploadedIds.size + uploads.filter(entry => !entry.photoId).length;
   // 筛选切换后，上一份结果（全部或另一天）先不要当成这一次的列表。
   const listReady = intakeResponseMatches(filter, data);
+  // #382: 列表没就绪时区分「还在加载」和「加载失败」。retrying 只由学生点「再试一次」置位，
+  // 3 秒后台轮询不走这里，不会让状态行闪烁，也不改 useLoad 的轮询语义。
+  const [retrying, setRetrying] = useState(false);
+  const loadFailed = !listReady && !!error && !retrying;
+  const retryLoad = (): void => { setRetrying(true); void reload().finally(() => setRetrying(false)); };
   const sourcePhotos: IntakePhoto[] = (listReady ? data?.photos : []) ?? [];
   const photos: IntakePhoto[] = hiddenCandidates.size || hiddenQuestions.size
     ? sourcePhotos.map(photo => {
@@ -238,10 +243,13 @@ export function IntakePage(): ReactNode {
   // the subtitle must say so instead of claiming 已加入错题本.
   const pendingWrong = current.reduce((n, photo) => n + photo.candidates.filter(candidate => !candidate.submitted && isFocusVerdict(readVerdict(candidate.verdict))).length, 0);
   const pendingUploads = uploads.filter(entry => !entry.photoId);
+  // #382: 初次加载（或筛选切换）还没结果、也没失败时给一个加载指示，不再误报「还没有录入」。
+  const initialLoading = !listReady && !loadFailed && pendingUploads.length === 0;
   const statusText = intakeStatusText({
     pendingUploads: pendingUploads.length,
     uploadsRemaining: pendingUploads.filter(entry => entry.state !== 'failed').length,
     listReady,
+    loadFailed,
     dayFilter: filter.enabled,
     busy,
     counts: intakeActionableCounts(photos, uploadedIds),
@@ -867,7 +875,10 @@ export function IntakePage(): ReactNode {
     <IonContent fullscreen className="intake" ref={setContent}>
       <div className="intake-top">
         <h1 ref={setHeaderTitle}>录入</h1>
-        <p className="muted" role="status">{statusText}</p>
+        <p className="muted intake-status" role="status">
+          {initialLoading ? <IonSpinner name="lines-small" aria-hidden="true" data-testid="intake-loading-spinner" /> : null}
+          <span>{statusText}</span>
+        </p>
       </div>
       <IonList inset lines="full" className="intake-filter">
         <IonItem>
@@ -889,7 +900,7 @@ export function IntakePage(): ReactNode {
         </IonItem>)}
         {pendingUploads.some(entry => entry.state === 'failed' && entry.retryable) ? <IonItem lines="none"><IonButton slot="end" fill="clear" onClick={() => uploader.retry()} data-testid="upload-retry">再试一次</IonButton></IonItem> : null}
       </IonList> : null}
-      {error ? <Problem message={error.message} requestId={error.requestId} onRetry={() => void reload()} /> : null}
+      {error ? <Problem message={error.message} requestId={error.requestId} onRetry={retryLoad} /> : null}
       {filter.enabled && listReady && !busy && !photos.length && !error ? <div className="intake-day-empty" data-testid="day-filter-empty">
         <b>这一天没有上传的材料</b>
         <p>换一天看看，或关掉筛选看全部。</p>

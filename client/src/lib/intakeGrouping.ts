@@ -134,6 +134,8 @@ export interface IntakeStatusInput {
   /** Of those, the ones not failed — the 「还剩 N 张」 count. */
   uploadsRemaining: number;
   listReady: boolean;
+  /** #382: the list request failed and no manual retry is in flight. Defaults to false. */
+  loadFailed?: boolean;
   dayFilter: boolean;
   busy: boolean;
   counts: IntakeActionableCounts;
@@ -154,11 +156,13 @@ export interface IntakeStatusInput {
  * 「不相关的可以删掉」 tail, to keep it short. #216: unfiled recognised-wrong rows add
  * 「N 道错题勾选后点「加入」才会进错题本」 instead of pretending they are filed. While busy the
  * counts alone already say something is being found, so no extra copy is appended then. With
- * nothing failed or finding we fall back to today's texts.
+ * nothing failed or finding we fall back to today's texts. #382: while the list is not ready,
+ * a failed load says 「暂时没读到录入记录」 instead of pretending to still be finding;
+ * 「还没有录入」 is only reached once a ready (successful) response lists nothing.
  */
 export function intakeStatusText(input: IntakeStatusInput): string {
   if (input.pendingUploads > 0) return `正在上传 · 还剩 ${input.uploadsRemaining} 张`;
-  if (!input.listReady) return '正在查找…';
+  if (!input.listReady) return input.loadFailed === true ? '暂时没读到录入记录' : '正在查找…';
   const counts = intakeCountsText(input.counts);
   const pendingWrong = input.pendingWrong ?? 0;
   // #216: 「已加入错题本」 only describes rows that are actually filed. Recognised-wrong rows that

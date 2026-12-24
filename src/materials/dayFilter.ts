@@ -160,9 +160,10 @@ export function intakeListParams(state: UploadDayFilter): Record<string, string>
   return { date: state.day, page: String(state.page) };
 }
 
-/** 服务端这份列表是不是当前筛选要的。还没返回时，关掉筛选沿用原来的空列表；打开筛选则先不要显示上一份。 */
+/** 服务端这份列表是不是当前筛选要的。服务器响应还没回来时列表一律不算就绪（无论筛选开还是关），
+ * 加载中 / 加载失败不能被当成「还没有录入」；打开筛选时也不要显示上一份。 */
 export function intakeResponseMatches(state: UploadDayFilter, data: { filter?: { date?: string | null } | null; page?: number } | null): boolean {
-  if (!data) return !state.enabled;
+  if (!data) return false;
   if (!state.enabled) return data.filter == null;
   return data.filter?.date === state.day && data.page === state.page;
 }
