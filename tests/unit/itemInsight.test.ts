@@ -160,7 +160,7 @@ describe('详情页 AI 解答的契约', () => {
     expect(figures.type).toBe('array');
     expect(figures.maxItems).toBe(10);
     expect(figures.items!.properties!.part).toEqual({ type: 'string' });
-    expect(figures.items!.properties!.kind).toEqual({ type: 'string', enum: ['solid', 'html', 'none'] });
+    expect(figures.items!.properties!.kind).toEqual({ type: 'string', enum: ['solid', 'html', 'none', 'motion'] });
     // 线上故障形态：外包数组、回显输入数组，必须被校验器拒绝。
     expect(() => validateInsight([valid])).toThrow();
     expect(() => validateInsight([{ questionNumber: '1', questionText: 'echoed' }])).toThrow();

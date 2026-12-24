@@ -33,6 +33,19 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
         res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: '{"answer":"$x = \\frac{1}{2}$","solution":"1. 因为 $a \\neq b$\\n2. 得解","mistake":"你把分母写反了。","cause":"计算","uncertain":null,"figures":[{"part":"整题","kind":"html","html":"<svg><script>\\tvar a=1;</script></svg>","caption":null}]}' } }], usage: { prompt_tokens: 50, completion_tokens: 40, total_tokens: 90 } }));
         return;
       }
+      if (body.model === 'motion-model') {
+        const example = {
+          answer: '3', solution: '在直线上方的端点处取到最大值。\n\n**答案：3**', nextSteps: [], uncertain: null,
+          figures: [{
+            part: '整题', kind: 'motion', html: null, highlights: null, faces: null, caption: '拖动 P，观察它何时落在直线上。',
+            points: [{ name: 'O', x: 0, y: 0, z: 0 }, { name: 'A', x: 3, y: 0, z: 0 }, { name: 'B', x: 3, y: 3, z: 0 }],
+            edges: [['O', 'A']], motion: { path: 'segment', from: 'O', to: 'B', radius: null, start: 0.5, point: 'P',
+              pivot: null, degrees: 0, image: null, centerImage: null, line: ['O', 'A'], foot: null },
+          }],
+        };
+        res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(example) } }] }));
+        return;
+      }
       if (body.model === 'answer-read-model') {
         res.end(JSON.stringify({ model: body.model, choices: [{ finish_reason: 'stop', message: { content: '{"found":true,"text":"7. $x = 3$"}' } }], usage: { prompt_tokens: 30, completion_tokens: 10, total_tokens: 40 } }));
         return;
@@ -67,7 +80,7 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();
     const result = await provider.explainItem({ context, images: [photo], providedAnswers: ['x = 1/2'], background: false, stage: '初中' });
     expect(result.value).toEqual({ answer: '$x = \\frac{1}{2}$', solution: '1. 因为 $a \\neq b$\n2. 得解', uncertain: null, figures: [{ part: '整题', kind: 'html', html: '<svg><script>\tvar a=1;</script></svg>', caption: null }] });
-    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v8', maxTokens: 16384 });
+    expect(result.run).toMatchObject({ stage: 'explain', model: 'explain-model', promptVersion: 'item-explain-v9', maxTokens: 16384 });
     // #235：explain 阶段必须携带 strict json_schema，防止 qwen4-max 在 json_object 下返回数组。
     expect(requests.at(-1)?.response_format).toEqual(EXPLAIN_RESPONSE_FORMAT);
     // 不再让模型推测错因（#213）：提示词里没有 mistake / cause；模型多给了也丢掉。
@@ -85,6 +98,17 @@ describe('真实 HTTP 边界上的阶段路由（合成响应，不是模型效�
     expect(sent).toContain('x = 1/2');
     expect(sent).toContain('data:image/jpeg;base64,');
   });
+  it('解答的动点数据从 HTTP 响应进入可缓存的图，保持单次调用', async () => {
+    const provider = new StagedProvider(new ChatClient({ baseUrl, apiKey: 'synthetic-test-key', models: { explain: 'motion-model' }, timeoutMs: 1000, bailianOnly: false }));
+    const before = requests.length;
+    const context = { questionNumber: '1', questionText: 'OA 与 AB 垂直且均长 3。P 在线段 OB 上运动，求 P 到 OA 的最大距离。', subject: '数学' as const,
+      chapter: '三角形', knowledgeTags: [], questionType: '', requiresDiagram: false, observations: [], uncertainties: [] };
+    const result = await provider.explainItem({ context, images: [], providedAnswers: [], background: false, stage: '初中' });
+    expect(requests.length - before).toBe(1);
+    expect(requests.at(-1)?.response_format).toEqual(EXPLAIN_RESPONSE_FORMAT);
+    expect(result.value.figures).toMatchObject([{ kind: 'motion', points: { B: [3, 3] }, motion: { point: 'P', path: 'segment', line: ['O', 'A'] } }]);
+  });
+
   it('拍的答案页走 answer_read 阶段，带上题号题干和照片', async () => {
     const provider = new StagedProvider(new ChatClient({ baseUrl, apiKey: 'synthetic-test-key', models: { answer_read: 'answer-read-model' }, timeoutMs: 1000, bailianOnly: false }));
     const photo = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#ffffff' } }).jpeg().toBuffer();

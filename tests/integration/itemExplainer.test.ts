@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Evidence, Insight } from '../../src/ai/evidence.js';
+import { validateInsight, type Evidence, type Insight } from '../../src/ai/evidence.js';
 import type { AnswerPhotoRequest, ExplainerProvider, ExplainerRequest, InsightProvider, InsightRequest } from '../../src/ai/provider.js';
 import { MockAiProvider } from '../../src/ai/mockProvider.js';
 import { getDb, now } from '../../src/db/connection.js';
@@ -790,6 +790,28 @@ describe('学段变更与讲解缓存（#330 审查）', () => {
 });
 
 describe('按小问序号取图（#331）', () => {
+  it('动点图经队列与缓存后仍可从沙箱打开，并给小程序提供真实的 PNG 首帧', async () => {
+    const item = seed('点 P 在以 B 为圆心、半径为 2 的圆上运动，求 P 到直线 AB 的最大距离。');
+    insightStub.insight = validateInsight({
+      answer: '2', solution: '圆心在直线上，最大距离等于半径。\n\n**答案：2**', uncertain: null,
+      figures: [{ part: '整题', kind: 'motion', points: [{ name: 'A', x: 0, y: 0, z: 0 }, { name: 'B', x: 4, y: 0, z: 0 }],
+        edges: [], motion: { path: 'circle', from: 'B', to: null, radius: 2, point: 'P', start: 45,
+          pivot: null, degrees: 0, image: null, centerImage: null, line: ['A', 'B'], foot: null } }],
+    });
+    await readyInsight(item);
+    const url = `${base}/s/api/items/${item}`;
+    const web = await fetch(`${url}/figure/0`);
+    expect(web.status).toBe(200);
+    expect(web.headers.get('content-security-policy')).toContain('sandbox allow-scripts');
+    expect(await web.text()).toContain('最远位置');
+    const data = await (await fetch(`${url}/figure-data`)).json() as { svgPngUrl: string };
+    expect(data.svgPngUrl).toContain('/figure-svg.png?v=');
+    const png = await fetch(base + data.svgPngUrl);
+    expect(png.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await png.arrayBuffer()).subarray(1, 4).toString()).toBe('PNG');
+    expect(insightStub.explains).toHaveLength(1);
+  });
+
   it('figure/<i> 回该小问的沙箱页；kind none、越界、非整数序号都 404', async () => {
     const item = seed();
     insightStub.insight = { ...INSIGHT, figures: [

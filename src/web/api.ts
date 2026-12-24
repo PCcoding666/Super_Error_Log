@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 import express, { Router, type Request, type Response } from 'express';
 import sharp from 'sharp';
 import { getDb } from '../db/connection.js';
+import { motionDocument, motionSvg } from './motionFigure.js';
 import { extractSafeInlineSvg } from './safeSvg.js';
 import { audit } from '../services/eventLog.js';
 import { errorSummary, logEvent, requestIdOf, uaFamily } from '../observability/log.js';
@@ -147,9 +148,10 @@ svg.addEventListener('pointermove',function(e){if(!drag)return;yaw+=(e.clientX-d
 document.getElementById('reset').addEventListener('click',function(){yaw=yaw0;pitch=pitch0;draw()});
 if(D.caption)document.getElementById('cap').textContent=D.caption;draw()})();`;
 
-/** 交互图页面：立体图用我们自己的渲染脚本，其他用模型写的 HTML。高度用 postMessage 告诉父页面。 */
+/** 交互图页面：立体图用我们自己的渲染脚本，平面动点按题设计算，其他用模型写的 HTML。高度用 postMessage 告诉父页面。 */
 export function figureDocument(figure: Figure): string {
   const body = figure.kind === 'html' ? figure.html
+    : figure.kind === 'motion' ? motionDocument(figure)
     : '<svg id="s" viewBox="0 0 320 280" width="100%" style="max-height:360px;touch-action:none;cursor:grab;display:block;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none" role="img" aria-label="可以拖动旋转的立体图"></svg>'
       + '<p class="hint">用手指拖动可以旋转 · <button type="button" id="reset">回到原来的角度</button></p><p id="cap" class="hint"></p>'
       + `<script type="application/json" id="d">${JSON.stringify(figure).replace(/</g, '\\u003c')}</script><script>${SOLID_SCRIPT}</script>`;
@@ -165,9 +167,9 @@ const toAnswerPhoto = (itemId: string, photo: AnswerPhotoRecord): ItemAnswerPhot
 /** 图的地址带小问序号和内容哈希（#331）：序号定位第几张，哈希用于缓存失效。 */
 export const figureUrlFor = (itemId: string) => (figure: Figure, index: number): string => `/s/api/items/${itemId}/figure/${index}?v=${crypto.createHash('sha256').update(JSON.stringify(figure)).digest('hex').slice(0, 12)}`;
 
-/** 第一张可渲染的图（solid/html）：figure-data / figure-svg.png 给小程序用，保持旧单图行为。 */
-function firstRenderableFigure(figures: PartFigure[]): Extract<PartFigure, { kind: 'solid' }> | Extract<PartFigure, { kind: 'html' }> | null {
-  return figures.find((figure): figure is Extract<PartFigure, { kind: 'solid' }> | Extract<PartFigure, { kind: 'html' }> => figure.kind !== 'none') ?? null;
+/** 第一张可渲染的图（solid/html/motion）：figure-data / figure-svg.png 给小程序用，保持旧单图行为。 */
+function firstRenderableFigure(figures: PartFigure[]): Exclude<PartFigure, { kind: 'none' }> | null {
+  return figures.find((figure): figure is Exclude<PartFigure, { kind: 'none' }> => figure.kind !== 'none') ?? null;
 }
 
 class ApiFailure extends Error { constructor(public status: number, public code: string, message: string) { super(message); } }
@@ -373,7 +375,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
         caption: figure.caption,
       };
     }
-    const safeSvg = extractSafeInlineSvg(figure.html);
+    const safeSvg = extractSafeInlineSvg(figure.kind === 'motion' ? motionSvg(figure) : figure.html);
     const hash = crypto.createHash('sha256').update(JSON.stringify(figure)).digest('hex').slice(0, 12);
     return {
       kind: 'html' as const,
@@ -386,9 +388,9 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const card = learningItem(String(request.params.id));
       const state = insightState(card.id);
       if (state.state !== 'ready') return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
-      const figure = state.insight.figures.find(entry => entry.kind === 'html');
+      const figure = state.insight.figures.find(entry => entry.kind === 'html' || entry.kind === 'motion');
       if (!figure) return fail(404, 'not_found', '这道题没有可渲染的矢量图。');
-      const safeSvg = extractSafeInlineSvg(figure.html);
+      const safeSvg = extractSafeInlineSvg(figure.kind === 'motion' ? motionSvg(figure) : figure.html);
       if (!safeSvg) fail(404, 'not_found', '这道题的交互图需要在浏览器中查看。');
       let png: Buffer;
       try {
