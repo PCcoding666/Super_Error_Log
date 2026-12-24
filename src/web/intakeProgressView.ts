@@ -1,3 +1,4 @@
+import { canonicalQuestionNumber } from '../materials/answerSheet.js';
 import type { Fragment, QuestionBundle } from '../materials/contracts.js';
 import { fragmentCropUrl } from '../materials/displayDerivatives.js';
 import { intakeVerdict } from '../materials/grading.js';
@@ -16,8 +17,9 @@ export function previewCrop(fragment: Fragment, size: DisplaySize): string {
 }
 // A preview spans the whole sheet. Only match diagrams with the same printed number and subpart.
 export function previewDiagrams(question: Fragment, fragments: readonly Fragment[]): Fragment[] {
-  return question.number === null ? [] : fragments.filter(f => f.role === 'diagram' && f.fragmentId !== question.fragmentId
-    && f.number === question.number && f.subpart === question.subpart);
+  const number = canonicalQuestionNumber(question.number);
+  return number === null ? [] : fragments.filter(f => f.role === 'diagram' && f.fragmentId !== question.fragmentId
+    && canonicalQuestionNumber(f.number) === number && f.subpart === question.subpart);
 }
 
 /** Only project an existing linked crop. Don't enlarge the stem box or guess a neighboring diagram. */
@@ -29,7 +31,7 @@ export function candidateDiagram(stem: readonly Fragment[], preview?: Fragment):
 }
 
 export function previewStatus(progress: SavedIntakeProgress, fragment: Fragment, question?: QuestionBundle): NonNullable<IntakeCandidate['status']> {
-  if (question && verifiedMaterialStem(question, progress.extraction.fragments.filter(f => (f.role === 'question' || f.role === 'diagram') && (f.fragmentId === fragment.fragmentId || (f.number !== null && f.number === fragment.number))))) return 'verified';
+  if (question && verifiedMaterialStem(question, progress.extraction.fragments.filter(f => (f.role === 'question' || f.role === 'diagram') && (f.fragmentId === fragment.fragmentId || (canonicalQuestionNumber(f.number) !== null && canonicalQuestionNumber(f.number) === canonicalQuestionNumber(fragment.number)))))) return 'verified';
   if (['failed', 'interrupted'].includes(progress.jobState) || fragment.check === 'failed' || fragment.check === 'low' || progress.phase === 'done') return 'needs_review';
   return fragment.text || progress.phase === 'enriching' ? 'verifying' : 'preliminary';
 }

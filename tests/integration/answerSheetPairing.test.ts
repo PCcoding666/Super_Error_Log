@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import express from 'express';
 import sharp from 'sharp';
 import { SCHEMA_SQL } from '../../src/db/schema.js';
 import { newId } from '../../src/db/connection.js';
@@ -14,8 +15,11 @@ import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
 import { generateAnswer, requestAnswers } from '../../src/materials/answers.js';
 import { gradeQuestion, intakeVerdict } from '../../src/materials/grading.js';
-import { assembledQuestionTexts } from '../../src/materials/answerSheet.js';
+import { assembledQuestionTexts, capturePairing, decisiveIntakeAttempt, decisiveMarks, effectivePageKindOf, preferredQuestionStem } from '../../src/materials/answerSheet.js';
+import { assembledEffectiveStem, readQuestion } from '../../src/materials/queries.js';
 import { includeQuestions, questionIntakeVerdict } from '../../src/materials/learning.js';
+import { createStudentApi } from '../../src/web/api.js';
+import { readIntakeCandidateDetail } from '../../src/web/intakeCandidateDetail.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
 import { MobileRecognitionStore } from '../../src/mobile/store.js';
 import { AdmissionController } from '../../src/mobile/admission.js';
@@ -43,7 +47,19 @@ async function fixture() {
   await uploads.initialize();
   cleanups.push(async () => { await scheduler.stop(); db.close(); rmSync(dir, { recursive: true, force: true }); });
   const jpeg = (color: string) => sharp({ create: { width: 32, height: 24, channels: 3, background: color } }).jpeg().toBuffer();
-  return { db, store, jobs, uploads, captureId, jpeg };
+  return { db, dir, store, jobs, uploads, scheduler, captureId, jpeg };
+}
+
+/** Mount the student API so questionOnPhoto is exercised through the real select route. */
+async function apiBase(f: Awaited<ReturnType<typeof fixture>>): Promise<string> {
+  const app = express();
+  app.use('/s/api', createStudentApi({
+    mobileDataDir: f.dir, materials: f.store, service: f.scheduler, timeZone: 'Asia/Singapore', now: () => new Date(),
+  }, { studentHostWorker: true, service: f.scheduler, materialsJobs: f.jobs, accountRoleOf: () => 'student', inviteExpiresOf: () => null }));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  cleanups.push(async () => { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  return `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 }
 
 function fragment(uploads: Uploads, assetId: string, role: Fragment['role'], text: string, number: string, subpart: string | null, order: number): Fragment {
@@ -349,5 +365,231 @@ describe('answer sheet joined to paper subparts', () => {
       { questionId: q20_1.id, reason: '题干或图形尚未通过检查' },
       { questionId: q21_1.id, reason: '缺少所需图形' },
     ]));
+  });
+});
+
+describe('#381 multi-page paper + answer-sheet pairing', () => {
+  const upload = async (f: Awaited<ReturnType<typeof fixture>>, name: string, color: string, hints: CaptureHints) =>
+    f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: name, bytes: await f.jpeg(color), hints });
+  const run = (f: Awaited<ReturnType<typeof fixture>>, set: Extraction[], leadJobId: string) =>
+    extractMaterial(f.store, { extract: async () => ({ ...set[0]!, set }) }, leadJobId, new AbortController().signal);
+
+  it('merges a paper "22." with an answer-sheet "22" (subpart + diagram) into one question and one group', async () => {
+    for (const order of ['paper-first', 'sheet-first'] as const) {
+      const f = await fixture();
+      const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: order === 'paper-first' ? 1 : 2, pageCount: 2, pageKind: 'paper' });
+      const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: order === 'paper-first' ? 2 : 1, pageCount: 2, pageKind: 'answer_sheet' });
+      const stem = { ...fragment(f.uploads, paper.assetId, 'question', '合成题干：计算第 22 题的值。', '22.', '(1)', 0), requiresDiagram: true };
+      const diagram = fragment(f.uploads, paper.assetId, 'diagram', '合成第 22 题的图', '22', '(1)', 1);
+      const work = fragment(f.uploads, sheet.assetId, 'student_work', 'WRONG 合成答题卡作答 22', '22', '(1)', 0);
+      const mark = fragment(f.uploads, sheet.assetId, 'teacher_mark', '×', '22', '(1)', 1);
+      const paperEx = extraction(paper.assetId, [stem, diagram], 1);
+      const sheetEx = extraction(sheet.assetId, [work, mark], 2);
+      const set = order === 'paper-first' ? [paperEx, sheetEx] : [sheetEx, paperEx];
+      await run(f, set, order === 'paper-first' ? paper.job.id : sheet.job.id);
+      const questions = f.store.listQuestions();
+      expect(questions).toHaveLength(1);
+      const q = questions[0]!;
+      expect(q.unresolved).toEqual([]);
+      expect(readQuestion(f.store, q.id)!.missing).not.toContain('diagram');
+      expect(q.stem.filter(s => s.role === 'question').map(s => s.text)).toEqual(['合成题干：计算第 22 题的值。']);
+      expect(q.stem.some(s => s.role === 'diagram' && s.text === '合成第 22 题的图')).toBe(true);
+      expect(q.attempts.flatMap(a => a.fragments).map(w => w.text)).toEqual(['WRONG 合成答题卡作答 22']);
+      expect(q.teacherMarks.map(m => m.text)).toEqual(['×']);
+      expect(intakeVerdict(q, f.store).verdict).toBe('wrong');
+      const groups = buildIntakeGroups(f.store, questions, [], new Map());
+      expect(groups).toHaveLength(1);
+      expect(groups[0]!.title).toBe('第 22 题');
+      expect(groups[0]!.candidates[0]!.excerpt).toContain('合成题干');
+    }
+  });
+
+  it('joins an answer-sheet reprinted stem to the paper stem, prefers paper text, and accepts the paper photo in both orders', async () => {
+    for (const order of ['paper-first', 'sheet-first'] as const) {
+      const f = await fixture();
+      const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: order === 'paper-first' ? 1 : 2, pageCount: 2, pageKind: 'paper' });
+      const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: order === 'paper-first' ? 2 : 1, pageCount: 2, pageKind: 'answer_sheet' });
+      // The sheet reprint sits on the lower physical page so it is the raw-first stem;
+      // every student-facing surface must still prefer the paper stem/photo/crop.
+      const paperStem = { ...fragment(f.uploads, paper.assetId, 'question', '17. 解方程：x²-6x-7=0.', '17', null, 0), page: 2 };
+      const sheetStem = { ...fragment(f.uploads, sheet.assetId, 'question', '17.（6分）解方程：x²-6x-7=0', '17', null, 0), page: 1 };
+      const work = { ...fragment(f.uploads, sheet.assetId, 'student_work', 'WRONG 合成正式作答 17', '17', null, 1), page: 1 };
+      const mark = { ...fragment(f.uploads, sheet.assetId, 'teacher_mark', '×', '17', null, 2), page: 1 };
+      const paperEx = extraction(paper.assetId, [paperStem], 1);
+      const sheetEx = extraction(sheet.assetId, [sheetStem, work, mark], 2);
+      const set = order === 'paper-first' ? [paperEx, sheetEx] : [sheetEx, paperEx];
+      await run(f, set, order === 'paper-first' ? paper.job.id : sheet.job.id);
+      const questions = f.store.listQuestions();
+      expect(questions).toHaveLength(1);
+      const q = questions[0]!;
+      expect(q.unresolved).toEqual([]);
+      // Raw storage keeps both stems (conservative dependency invalidation).
+      expect(q.stem.filter(s => s.role === 'question').map(s => s.text).sort())
+        .toEqual(['17. 解方程：x²-6x-7=0.', '17.（6分）解方程：x²-6x-7=0'].sort());
+      expect(assembledQuestionTexts(f.store, q)).toEqual(['17. 解方程：x²-6x-7=0.']);
+      const effective = assembledEffectiveStem(f.store, q).filter(s => s.role === 'question');
+      expect(effective.map(s => s.text)).toEqual(['17. 解方程：x²-6x-7=0.']);
+      expect(effective.every(s => s.assetId === paper.assetId)).toBe(true);
+      const groups = buildIntakeGroups(f.store, questions, [], new Map());
+      expect(groups).toHaveLength(1);
+      const candidate = groups[0]!.candidates[0]!;
+      expect(candidate.excerpt).toContain('解方程');
+      expect(candidate.excerpt).not.toContain('（6分）');
+      expect(candidate.photoId).toBe(paper.assetId);
+      expect(candidate.crop).toContain(paperStem.fragmentId);
+      const detail = readIntakeCandidateDetail(f.store, q.id, q.revision);
+      expect(detail.ok).toBe(true);
+      if (detail.ok) expect(detail.detail.stem.filter(s => s.role === 'question').map(s => s.text)).toEqual(['17. 解方程：x²-6x-7=0.']);
+      // questionOnPhoto via the real select route accepts the paper photoId regardless of reconcile order.
+      const base = await apiBase(f);
+      // The intake list (materialsIntake assetOf/cropOf) also prefers the paper photo and crop.
+      const intake = await (await fetch(`${base}/s/api/intake`, { headers: { accept: 'application/json' } })).json() as { photos: { id: string; candidates: { crop: string | null }[] }[] };
+      const paperPhoto = intake.photos.find(photo => photo.id === paper.assetId);
+      expect(paperPhoto?.candidates.some(candidate => candidate.crop?.includes(paperStem.fragmentId))).toBe(true);
+      const response = await fetch(`${base}/s/api/intake/photos/${paper.assetId}/select`, {
+        method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ ids: [`${q.id}:${q.revision}`] }),
+      });
+      expect(response.status).toBe(200);
+      expect((await response.json() as { included: number }).included).toBe(1);
+      expect(f.store.getQuestion(q.id)!.itemId).toBeTruthy();
+    }
+  });
+
+  it('keeps an answer-sheet reprinted stem as fallback when no paper page was uploaded', async () => {
+    const f = await fixture();
+    const sheet = await f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: 's.jpg', bytes: await f.jpeg('#eee'), hints: { captureMode: 'single' } });
+    const sheetStem = fragment(f.uploads, sheet.assetId, 'question', '17.（6分）解方程：x²-6x-7=0', '17', null, 0);
+    const work = fragment(f.uploads, sheet.assetId, 'student_work', 'WRONG 合成正式作答 17', '17', null, 1);
+    const mark = fragment(f.uploads, sheet.assetId, 'teacher_mark', '×', '17', null, 2);
+    await extractMaterial(f.store, { extract: async () => extraction(sheet.assetId, [sheetStem, work, mark], 1) }, sheet.job.id, new AbortController().signal);
+    const q = f.store.listQuestions()[0]!;
+    expect(assembledQuestionTexts(f.store, q)).toEqual(['17.（6分）解方程：x²-6x-7=0']);
+    expect(preferredQuestionStem(f.store, q, q.stem).filter(s => s.role === 'question').map(s => s.text)).toEqual(['17.（6分）解方程：x²-6x-7=0']);
+  });
+
+  it('resolves an untagged 8-page set: stray-mark paper pages stay paper, stemless-heavy sheet page is a sheet, sheet work/marks win', async () => {
+    for (const order of ['paper-first', 'sheet-first'] as const) {
+      const f = await fixture();
+      const hints = (pageIndex: number): CaptureHints => ({ captureMode: 'multi', pageIndex, pageCount: 8 });
+      const paperBase = order === 'paper-first' ? 0 : 4;
+      const sheetBase = order === 'paper-first' ? 4 : 0;
+      const p1 = await upload(f, 'p1.jpg', '#d01', hints(paperBase + 1));
+      const p2 = await upload(f, 'p2.jpg', '#d02', hints(paperBase + 2));
+      const p3 = await upload(f, 'p3.jpg', '#d03', hints(paperBase + 3));
+      const p4 = await upload(f, 'p4.jpg', '#d04', hints(paperBase + 4));
+      const s1 = await upload(f, 's1.jpg', '#e01', hints(sheetBase + 1));
+      const s2 = await upload(f, 's2.jpg', '#e02', hints(sheetBase + 2));
+      const s3 = await upload(f, 's3.jpg', '#e03', hints(sheetBase + 3));
+      const s4 = await upload(f, 's4.jpg', '#e04', hints(sheetBase + 4));
+      const q = (asset: string, number: string, text: string, order: number) => fragment(f.uploads, asset, 'question', text, number, null, order);
+      const w = (asset: string, number: string, text: string, order: number) => fragment(f.uploads, asset, 'student_work', text, number, null, order);
+      const m = (asset: string, number: string, text: string, order: number) => fragment(f.uploads, asset, 'teacher_mark', text, number, null, order);
+      const P1 = extraction(p1.assetId, [q(p1.assetId, '1', '合成试卷题干一。', 0), q(p1.assetId, '2', '合成试卷题干二。', 1), q(p1.assetId, '3', '合成试卷题干三。', 2)], 1);
+      const P2 = extraction(p2.assetId, [q(p2.assetId, '4', '合成试卷题干四。', 0), q(p2.assetId, '5', '合成试卷题干五。', 1)], 2);
+      const P3 = extraction(p3.assetId, [q(p3.assetId, '6', '合成试卷题干六。', 0), q(p3.assetId, '7', '合成试卷题干七。', 1), q(p3.assetId, '8', '合成试卷题干八。', 2), m(p3.assetId, '7', '√', 3), w(p3.assetId, '7', '合成草稿七', 4)], 3);
+      const P4 = extraction(p4.assetId, [q(p4.assetId, '9', '合成试卷题干九。', 0), q(p4.assetId, '10', '合成试卷题干十。', 1), q(p4.assetId, '11', '合成试卷题干十一。', 2), m(p4.assetId, '10', '√', 3), w(p4.assetId, '10', '合成草稿十', 4)], 4);
+      const S1 = extraction(s1.assetId, [w(s1.assetId, '1', 'WRONG 合成正式作答一', 0), m(s1.assetId, '1', '×', 1), w(s1.assetId, '2', 'RIGHT 合成正式作答二', 2), m(s1.assetId, '2', '√', 3)], 5);
+      const S2 = extraction(s2.assetId, [w(s2.assetId, '3', 'WRONG 合成正式作答三', 0), m(s2.assetId, '3', '×', 1), w(s2.assetId, '4', 'RIGHT 合成正式作答四', 2), m(s2.assetId, '4', '√', 3)], 6);
+      const S3 = extraction(s3.assetId, [w(s3.assetId, '5', 'WRONG 合成正式作答五', 0), m(s3.assetId, '5', '×', 1), w(s3.assetId, '6', 'RIGHT 合成正式作答六', 2), m(s3.assetId, '6', '√', 3)], 7);
+      const S4 = extraction(s4.assetId, [q(s4.assetId, '7', '合成短题干七。', 0), w(s4.assetId, '7', 'WRONG 合成正式作答七', 1), m(s4.assetId, '7', '×', 2), w(s4.assetId, '8', 'WRONG 合成正式作答八', 3), m(s4.assetId, '8', '×', 4), w(s4.assetId, '9', '合成正式作答九', 5), w(s4.assetId, '10', 'WRONG 合成正式作答十', 6), m(s4.assetId, '10', '×', 7)], 8);
+      const papers = [P1, P2, P3, P4], sheets = [S1, S2, S3, S4];
+      const set = order === 'paper-first' ? [...papers, ...sheets] : [...sheets, ...papers];
+      await run(f, set, order === 'paper-first' ? p1.job.id : s1.job.id);
+      expect(capturePairing(f.store, f.captureId)).toBe('paired');
+      expect(effectivePageKindOf(f.store, p3.assetId)).toBe('paper');
+      expect(effectivePageKindOf(f.store, p4.assetId)).toBe('paper');
+      expect(effectivePageKindOf(f.store, s4.assetId)).toBe('answer_sheet');
+      const questions = f.store.listQuestions();
+      expect(questions).toHaveLength(11);
+      const byNumber = (n: string) => questions.find(item => item.number === n)!;
+      const q7 = byNumber('7');
+      expect(q7.unresolved).toEqual([]);
+      expect(q7.attempts).toHaveLength(2);
+      expect(decisiveMarks(f.store, q7).map(mark => mark.text)).toEqual(['×']);
+      expect(decisiveIntakeAttempt(f.store, q7, () => true)!.fragments.filter(fr => fr.role === 'student_work').map(fr => fr.text)).toEqual(['WRONG 合成正式作答七']);
+      const q10 = byNumber('10');
+      expect(decisiveMarks(f.store, q10).map(mark => mark.text)).toEqual(['×']);
+      expect(decisiveIntakeAttempt(f.store, q10, () => true)!.fragments.filter(fr => fr.role === 'student_work').map(fr => fr.text)).toEqual(['WRONG 合成正式作答十']);
+      const groups = buildIntakeGroups(f.store, questions, [], new Map());
+      expect(groups).toHaveLength(11);
+      const card7 = groups.find(group => group.title === '第 7 题')!;
+      expect(card7.candidates[0]!.excerpt).toBe('合成试卷题干七。');
+      expect(card7.candidates[0]!.photoId).toBe(p3.assetId);
+      expect(groups.some(group => group.candidates.some(candidate => candidate.excerpt.includes('合成短题干七')))).toBe(false);
+    }
+  });
+
+  it('resolves a partially-tagged set with fully-reprinted mixed sheet pages (worked and shorter-reprint)', async () => {
+    for (const order of ['paper-first', 'sheet-first'] as const) {
+      const f = await fixture();
+      const paperBase = order === 'paper-first' ? 0 : 3;
+      const sheetBase = order === 'paper-first' ? 3 : 0;
+      const paperHints = (pageIndex: number): CaptureHints => ({ captureMode: 'multi', pageIndex, pageCount: 6, pageKind: 'paper' });
+      const p1 = await upload(f, 'p1.jpg', '#d01', paperHints(paperBase + 1));
+      const p2 = await upload(f, 'p2.jpg', '#d02', paperHints(paperBase + 2));
+      const p3 = await upload(f, 'p3.jpg', '#d03', paperHints(paperBase + 3));
+      const s1 = await upload(f, 's1.jpg', '#e01', { captureMode: 'multi', pageIndex: sheetBase + 1, pageCount: 6, pageKind: 'answer_sheet' });
+      const s2 = await upload(f, 's2.jpg', '#e02', { captureMode: 'multi', pageIndex: sheetBase + 2, pageCount: 6 });
+      const s3 = await upload(f, 's3.jpg', '#e03', { captureMode: 'multi', pageIndex: sheetBase + 3, pageCount: 6 });
+      const q = (asset: string, number: string, text: string, order: number) => fragment(f.uploads, asset, 'question', text, number, null, order);
+      const w = (asset: string, number: string, text: string, order: number) => fragment(f.uploads, asset, 'student_work', text, number, null, order);
+      const m = (asset: string, number: string, text: string, order: number) => fragment(f.uploads, asset, 'teacher_mark', text, number, null, order);
+      const P1 = extraction(p1.assetId, [q(p1.assetId, '12', '合成试卷题干十二，完整较长的题干。', 0), q(p1.assetId, '13', '合成试卷题干十三，完整较长的题干。', 1)], 1);
+      const P2 = extraction(p2.assetId, [q(p2.assetId, '15', '合成试卷题干十五，完整较长的题干。', 0), q(p2.assetId, '16', '合成试卷题干十六，完整较长的题干。', 1)], 2);
+      const P3 = extraction(p3.assetId, [q(p3.assetId, '17', '合成试卷题干十七，完整较长的题干。', 0), q(p3.assetId, '18', '合成试卷题干十八，完整较长的题干。', 1)], 3);
+      const S1 = extraction(s1.assetId, [w(s1.assetId, '15', 'WRONG 合成正式作答十五', 0), m(s1.assetId, '15', '×', 1), w(s1.assetId, '16', 'RIGHT 合成正式作答十六', 2), m(s1.assetId, '16', '√', 3)], 4);
+      const S2 = extraction(s2.assetId, [q(s2.assetId, '12', '合成短题干十二。', 0), q(s2.assetId, '13', '合成短题干十三。', 1), w(s2.assetId, '12', 'WRONG 合成正式作答十二', 2), m(s2.assetId, '12', '×', 3), w(s2.assetId, '13', 'RIGHT 合成正式作答十三', 4), m(s2.assetId, '13', '√', 5)], 5);
+      const S3 = extraction(s3.assetId, [q(s3.assetId, '17', '合成短题干十七。', 0), q(s3.assetId, '18', '合成短题干十八。', 1), w(s3.assetId, '17', 'WRONG 合成正式作答十七', 2), m(s3.assetId, '17', '×', 3)], 6);
+      const papers = [P1, P2, P3], sheets = [S1, S2, S3];
+      const set = order === 'paper-first' ? [...papers, ...sheets] : [...sheets, ...papers];
+      await run(f, set, order === 'paper-first' ? p1.job.id : s1.job.id);
+      expect(capturePairing(f.store, f.captureId)).toBe('paired');
+      expect(effectivePageKindOf(f.store, s2.assetId)).toBe('answer_sheet');
+      expect(effectivePageKindOf(f.store, s3.assetId)).toBe('answer_sheet');
+      const questions = f.store.listQuestions();
+      const byNumber = (n: string) => questions.find(item => item.number === n)!;
+      expect(assembledQuestionTexts(f.store, byNumber('12'))).toEqual(['合成试卷题干十二，完整较长的题干。']);
+      expect(decisiveMarks(f.store, byNumber('12')).map(mark => mark.text)).toEqual(['×']);
+      expect(assembledQuestionTexts(f.store, byNumber('17'))).toEqual(['合成试卷题干十七，完整较长的题干。']);
+      expect(assembledQuestionTexts(f.store, byNumber('18'))).toEqual(['合成试卷题干十八，完整较长的题干。']);
+      const groups = buildIntakeGroups(f.store, questions, [], new Map());
+      const card12 = groups.find(group => group.title === '第 12 题')!;
+      expect(card12.candidates[0]!.excerpt).toContain('合成试卷题干十二');
+      expect(groups.some(group => group.candidates.some(candidate => candidate.excerpt.includes('合成短题干')))).toBe(false);
+    }
+  });
+
+  it('leaves an untagged mixed page null when its stems are not all covered by paper siblings', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 3, pageKind: 'paper' });
+    const pureSheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 3 });
+    const mixed = await upload(f, 'm.jpg', '#ccc', { captureMode: 'multi', pageIndex: 3, pageCount: 3 });
+    const P = extraction(paper.assetId, [fragment(f.uploads, paper.assetId, 'question', '合成试卷题干二十，完整较长的题干。', '20', null, 0)], 1);
+    const S = extraction(pureSheet.assetId, [fragment(f.uploads, pureSheet.assetId, 'student_work', '合成正式作答二十二', '22', null, 0), fragment(f.uploads, pureSheet.assetId, 'teacher_mark', '×', '22', null, 1)], 2);
+    const M = extraction(mixed.assetId, [
+      fragment(f.uploads, mixed.assetId, 'question', '合成试卷题干二十，完整较长的题干。', '20', null, 0),
+      fragment(f.uploads, mixed.assetId, 'teacher_mark', '×', '20', null, 1),
+      fragment(f.uploads, mixed.assetId, 'question', '合成试卷题干二十一。', '21', null, 2),
+      fragment(f.uploads, mixed.assetId, 'teacher_mark', '×', '21', null, 3),
+    ], 3);
+    await run(f, [P, S, M], paper.job.id);
+    expect(capturePairing(f.store, f.captureId)).toBe('paired');
+    expect(effectivePageKindOf(f.store, mixed.assetId)).toBeNull();
+  });
+
+  it('still refuses to merge two paper pages with conflicting stems in a paired set', async () => {
+    const f = await fixture();
+    const a = await upload(f, 'a.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 3, pageKind: 'paper' });
+    const b = await upload(f, 'b.jpg', '#ccc', { captureMode: 'multi', pageIndex: 2, pageCount: 3, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 3, pageCount: 3, pageKind: 'answer_sheet' });
+    const S = extraction(sheet.assetId, [fragment(f.uploads, sheet.assetId, 'teacher_mark', '×', '5', null, 0)], 1);
+    const A = extraction(a.assetId, [fragment(f.uploads, a.assetId, 'question', '合成题干甲', '5', null, 0)], 2);
+    const B = extraction(b.assetId, [fragment(f.uploads, b.assetId, 'question', '合成题干乙', '5', null, 0)], 3);
+    await run(f, [A, B, S], a.job.id);
+    const stemQuestions = f.store.listQuestions().filter(question => question.stem.some(s => s.role === 'question'));
+    expect(stemQuestions).toHaveLength(2);
+    expect(stemQuestions.map(question => question.stem.find(s => s.role === 'question')!.text).sort()).toEqual(['合成题干甲', '合成题干乙'].sort());
+    expect(stemQuestions.every(question => question.stem.filter(s => s.role === 'question').length === 1)).toBe(true);
   });
 });

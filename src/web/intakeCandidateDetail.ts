@@ -1,4 +1,4 @@
-import { contextQuestions, questionInPairedSet } from '../materials/answerSheet.js';
+import { contextQuestions, preferredQuestionStem, questionInPairedSet } from '../materials/answerSheet.js';
 import { intakeVerdict } from '../materials/grading.js';
 import { findPreview } from '../materials/intakeProgress.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
@@ -45,7 +45,7 @@ function assembledStem(store: MaterialStore, question: QuestionBundle): Fragment
   const parents = questionInPairedSet(store, question) ? contextQuestions(question, store.listQuestions()) : [];
   const seen = new Set<string>();
   const stem: Fragment[] = [];
-  for (const fragment of [...parents.flatMap(parent => parent.stem), ...question.stem]) {
+  for (const fragment of [...parents.flatMap(parent => preferredQuestionStem(store, parent, parent.stem)), ...preferredQuestionStem(store, question, question.stem)]) {
     if (seen.has(fragment.fragmentId)) continue;
     seen.add(fragment.fragmentId);
     stem.push(fragment);

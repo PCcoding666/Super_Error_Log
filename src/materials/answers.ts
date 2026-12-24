@@ -6,7 +6,7 @@ import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { runWithTrace, skipCurrentTrace } from '../observability/aiTrace.js';
-import { contextQuestions, questionInPairedSet } from './answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, questionInPairedSet } from './answerSheet.js';
 import { answerBasis, assembledEffectiveStem, currentLink, dependenciesCurrent, readQuestion, type MaterialBasis } from './queries.js';
 import { createMaterialActionProvider, validateMaterialAnswer, type MaterialAnswerProvider, type MaterialProviderOptions } from './provider.js';
 const norm = (s: string) => s.replace(/\s+/gu, '');
@@ -195,7 +195,8 @@ export function importAnswerText(store: MaterialStore, documentId: string, text:
                 continue;
             }
             const number = m[1]!, subpart = m[2] ?? null;
-            const matches = questions.filter(q => q.number === number && q.stem.some(f => f.role === 'question' && f.subpart === subpart));
+            const canonical = canonicalQuestionNumber(number);
+            const matches = questions.filter(q => canonical !== null && canonicalQuestionNumber(q.number) === canonical && q.stem.some(f => f.role === 'question' && f.subpart === subpart));
             if (matches.length !== 1) {
                 pending.push({ number: subpart ? `${number}(${subpart})` : number, text: line });
                 continue;

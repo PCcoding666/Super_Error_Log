@@ -1,3 +1,4 @@
+import { canonicalQuestionNumber } from './answerSheet.js';
 import type { Extraction, Fragment, QuestionBundle } from './contracts.js';
 import type { MaterialStore } from './store.js';
 
@@ -65,5 +66,5 @@ export function expectedIntakeStem(store: MaterialStore, question: QuestionBundl
   }
   return expected.filter(f => (f.role === 'question' || f.role === 'diagram') &&
     question.stem.some(s => s.assetId === f.assetId && s.sourceHash === f.sourceHash &&
-      (s.fragmentId === f.fragmentId || (s.number !== null && s.number === f.number))));
+      (s.fragmentId === f.fragmentId || (canonicalQuestionNumber(s.number) !== null && canonicalQuestionNumber(s.number) === canonicalQuestionNumber(f.number)))));
 }
