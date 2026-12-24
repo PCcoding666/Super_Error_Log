@@ -179,3 +179,42 @@ test('#382 day-filter switch pending shows 正在查找… without day-filter-em
     await expect(page.locator('.intake-status')).not.toContainText('还没有录入');
   } finally { await g.close(); }
 });
+
+test('#382 switching filter after prior failure clears stale failure while new query is pending; overlapping retries keep loading', async ({ page }) => {
+  const g = await materialGateway({});
+  const held: Route[] = [];
+  let mode: 'fail' | 'hold' | 'empty' = 'fail';
+  try {
+    await loginToNotebook(page, g.base, g.codes[0]!);
+    await page.route('**/s/api/intake*', async route => {
+      if (!isIntakeList(route)) return route.continue();
+      if (mode === 'fail') return route.fulfill(failureFulfill);
+      if (mode === 'hold') { held.push(route); return; }
+      return route.fulfill(emptyFulfill);
+    });
+    await page.goto(g.base + '/s/new');
+    await expect(page.locator('.intake-status span')).toHaveText('暂时没读到录入记录');
+    // Double-tap retry while both requests are held: finishing the first must not drop retrying before the second finishes.
+    mode = 'hold';
+    const retry = page.locator('.problem').getByRole('button', { name: '再试一次' });
+    await retry.click();
+    await expect.poll(() => held.length).toBe(1);
+    await retry.click();
+    await expect.poll(() => held.length).toBe(2);
+    await expect(page.locator('.intake-status span')).toHaveText('正在查找…');
+    await held.shift()!.fulfill(failureFulfill);
+    await expect(page.locator('.intake-status span')).toHaveText('正在查找…');
+    await expect(page.getByTestId('intake-loading-spinner')).toBeVisible();
+    await held.shift()!.fulfill(failureFulfill);
+    await expect(page.locator('.intake-status span')).toHaveText('暂时没读到录入记录');
+    // Switching day filter after a failed unfiltered load must show loading, not stale failure.
+    await page.getByTestId('day-filter-toggle').click();
+    await expect.poll(() => held.length).toBe(1);
+    await expect(page.locator('.intake-status span')).toHaveText('正在查找…');
+    await expect(page.getByTestId('intake-loading-spinner')).toBeVisible();
+    await expect(page.locator('.problem')).toHaveCount(0);
+    await expect(page.getByTestId('day-filter-empty')).toHaveCount(0);
+    mode = 'empty';
+    for (const route of held.splice(0)) await route.fulfill(emptyFulfill);
+  } finally { await g.close(); }
+});
