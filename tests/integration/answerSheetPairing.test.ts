@@ -17,7 +17,7 @@ import { generateAnswer, requestAnswers } from '../../src/materials/answers.js';
 import { gradeQuestion, intakeVerdict } from '../../src/materials/grading.js';
 import { assembledQuestionTexts, capturePairing, decisiveIntakeAttempt, decisiveMarks, effectivePageKindOf, preferredQuestionStem } from '../../src/materials/answerSheet.js';
 import { assembledEffectiveStem, readQuestion } from '../../src/materials/queries.js';
-import { includeQuestions, questionIntakeVerdict } from '../../src/materials/learning.js';
+import { includeQuestions, questionIntakeVerdict, verifiedMaterialStem } from '../../src/materials/learning.js';
 import { createStudentApi } from '../../src/web/api.js';
 import { readIntakeCandidateDetail } from '../../src/web/intakeCandidateDetail.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
@@ -591,5 +591,40 @@ describe('#381 multi-page paper + answer-sheet pairing', () => {
     expect(stemQuestions).toHaveLength(2);
     expect(stemQuestions.map(question => question.stem.find(s => s.role === 'question')!.text).sort()).toEqual(['合成题干甲', '合成题干乙'].sort());
     expect(stemQuestions.every(question => question.stem.filter(s => s.role === 'question').length === 1)).toBe(true);
+  });
+
+  it('review regressions: noisy sheet reprint does not poison verifiedMaterialStem, punctuation-only number never merges into unnumbered question, and bare subpart 1 does not swallow 10', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '17. 完整清晰的试卷题干。', '17', null, 0),
+      { ...fragment(f.uploads, paper.assetId, 'question', '无编号独立题干。', '1', null, 1), number: null },
+      fragment(f.uploads, paper.assetId, 'question', '16-1 独立小题一。', '16', '1', 2),
+      fragment(f.uploads, paper.assetId, 'question', '16-10 独立小题十。', '16', '10', 3),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      { ...fragment(f.uploads, sheet.assetId, 'question', '17.（6分）模糊重印题干', '17', null, 0), check: 'low', uncertainties: ['blurry'] },
+      fragment(f.uploads, sheet.assetId, 'student_work', '作答十七', '17', null, 1),
+      fragment(f.uploads, sheet.assetId, 'question', '纯标点题号片段', '...', null, 2),
+      fragment(f.uploads, sheet.assetId, 'student_work', '作答十六之十', '16', '10', 3),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    const questions = f.store.listQuestions();
+    const q17 = questions.find(q => q.number === '17')!;
+    expect(q17.stem.filter(s => s.role === 'question')).toHaveLength(2);
+    expect(verifiedMaterialStem(q17, [], f.store)).toBe(true);
+    // Punctuation-only "..." must not collide with the unnumbered (number: null) question.
+    const unnumbered = questions.filter(q => q.number === null);
+    const punct = questions.filter(q => q.number === '...');
+    expect(unnumbered).toHaveLength(1);
+    expect(punct).toHaveLength(1);
+    expect(unnumbered[0]!.stem.map(s => s.text)).toEqual(['无编号独立题干。']);
+    // Bare subpart "1" must not act as parent context for subpart "10".
+    const q16_10 = questions.find(q => q.number === '16' && q.stem.some(s => s.subpart === '10'))!;
+    expect(assembledQuestionTexts(f.store, q16_10)).toEqual(['16-10 独立小题十。']);
+    const groups = buildIntakeGroups(f.store, questions, [], new Map());
+    const card16 = groups.find(g => g.title === '第 16 题')!;
+    expect(card16.candidates.map(c => c.label)).toEqual(['1', '10']);
   });
 });

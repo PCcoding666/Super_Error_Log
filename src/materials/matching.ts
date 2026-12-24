@@ -183,14 +183,17 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
       let selectedAttempt: string | undefined;
       if (hints.questionId) {
         const explicit=readQuestion(store,hints.questionId); if (!explicit) throw new Error('question not found');
-        if (first.number!==null&&explicit.number!==null&&canonicalQuestionNumber(first.number)!==canonicalQuestionNumber(explicit.number)) reason='number_conflict';
+        const firstNum = canonicalQuestionNumber(first.number);
+        const explicitNum = canonicalQuestionNumber(explicit.number);
+        if (first.number!==null&&explicit.number!==null&&(firstNum===null||explicitNum===null?first.number!==explicit.number:firstNum!==explicitNum)) reason='number_conflict';
         else if (documentId&&explicit.documentId&&explicit.documentId!==documentId) reason='document_conflict';
         else { questionId=explicit.id; selectedAttempt=hints.attemptId; }
       }
       if (!questionId && !reason && documentId && first.number!==null) {
+        const wantedNumber = canonicalQuestionNumber(first.number);
         const wanted = normalizeSubpart(first.subpart);
-        const candidates=store.listQuestions().filter(q=>{
-          if (q.documentId!==documentId||canonicalQuestionNumber(q.number)!==canonicalQuestionNumber(first.number)) return false;
+        const candidates=wantedNumber===null ? [] : store.listQuestions().filter(q=>{
+          if (q.documentId!==documentId||canonicalQuestionNumber(q.number)!==wantedNumber) return false;
           if (!paired) return true;
           const stem = q.stem.find(fragment => fragment.role==='question') ?? q.stem[0] ?? q.teacherMarks[0] ?? q.attempts.flatMap(attempt => attempt.fragments)[0];
           return normalizeSubpart(stem?.subpart ?? null) === wanted;

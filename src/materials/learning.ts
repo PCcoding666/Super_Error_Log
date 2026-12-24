@@ -1,4 +1,4 @@
-import { assembledQuestionTexts, decisiveMarks, pageKindOf, questionInPairedSet } from './answerSheet.js';
+import { assembledQuestionTexts, decisiveMarks, pageKindOf, preferredQuestionStem, questionInPairedSet } from './answerSheet.js';
 import { expectedIntakeStem, readIntakeProgress } from './intakeProgressState.js';
 import { SUBJECTS, type Subject } from '../domain/types.js';
 import { newId, now } from '../db/connection.js';
@@ -103,19 +103,22 @@ export function sortQuestions<T extends import('./contracts.js').QuestionBundle>
  });
 }
 /** Early (preview) selections need a verified, complete source stem before they file.
- * Explicit inclusion of an already extracted low-confidence question keeps its v2 policy. */
-export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, expected:import('./contracts.js').Fragment[]=[]):boolean {
+ * Explicit inclusion of an already extracted low-confidence question keeps its v2 policy.
+ * When `store` is supplied for a paired set, a noisy answer-sheet stem reprint does not poison a verified paper stem. */
+export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, expected:import('./contracts.js').Fragment[]=[], store?:MaterialStore):boolean {
+ const stem = store ? preferredQuestionStem(store, q, q.stem) : q.stem;
+ const filteredExpected = store ? preferredQuestionStem(store, q, expected) : expected;
  return !unsupportedSubject(q.subject)&&!q.missing.includes('stem')&&!q.missing.includes('diagram')
-  &&q.stem.some(f=>f.role==='question'&&!!f.text.trim())
-  &&q.stem.every(f=>f.check==='passed'&&!f.uncertainties.length)
-  &&q.stem.filter(f=>f.role==='question'&&f.requiresDiagram).every(f=>q.stem.some(d=>diagramCovers(f,d)))
-  &&expected.every(f=>q.stem.some(s=>s.fragmentId===f.fragmentId&&s.sourceHash===f.sourceHash&&s.role===f.role));
+  &&stem.some(f=>f.role==='question'&&!!f.text.trim())
+  &&stem.every(f=>f.check==='passed'&&!f.uncertainties.length)
+  &&stem.filter(f=>f.role==='question'&&f.requiresDiagram).every(f=>stem.some(d=>diagramCovers(f,d)))
+  &&filteredExpected.every(f=>stem.some(s=>s.fragmentId===f.fragmentId&&s.sourceHash===f.sourceHash&&s.role===f.role));
 }
 /** The pre-#216 automatic-filing evidence test. Kept ONLY to decide whether an item that was already
  * filed before #216 (no inclusion row) keeps its place; it never files anything by itself any more. */
 function automaticMistake(store:MaterialStore,questionId:string):boolean {
  const q=readQuestion(store,questionId)!;
- if(!verifiedMaterialStem(q,expectedIntakeStem(store,q))) return false;
+ if(!verifiedMaterialStem(q,expectedIntakeStem(store,q),store)) return false;
  if(sheetVerdict(store,q)) return false;
  if(q.grades.some(g=>!g.stale&&g.source!=='intake'&&(g.result==='incorrect'||g.result==='partial'||(!!g.score&&typeof g.score.total==="number"&&g.score.total>0&&g.score.earned<g.score.total)))) return true;
  const full=fullMarksOf(q.stem.filter(f=>f.role==='question').map(f=>f.text).join('\n'));

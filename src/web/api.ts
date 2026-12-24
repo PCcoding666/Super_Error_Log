@@ -794,7 +794,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       for (const pick of regular) {
         const question = questions.get(pick.questionId);
         if (!question) { failed.push({ id: pick.clientId, message: '题目不存在。' }); continue; }
-        if (!questionOnPhoto(question, photoId)) { failed.push({ id: pick.clientId, message: '这道题不在这张照片上。' }); continue; }
+        if (!questionOnPhoto(question, photoId, store)) { failed.push({ id: pick.clientId, message: '这道题不在这张照片上。' }); continue; }
         if (question.itemId) { failed.push({ id: pick.clientId, message: '这道题已经在错题本里。' }); continue; }
         accepted.push(pick);
       }

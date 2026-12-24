@@ -167,9 +167,13 @@ export function invalidateLinkDependencies(store:MaterialStore,questionIds:strin
     const all = store.listQuestions();
     const touched = all.filter(q => questions.has(q.id) && questionInPairedSet(store, q));
     if (touched.length) {
-      const pairedKeys = new Set(touched.map(q => `${q.documentId ?? ''}\0${canonicalQuestionNumber(q.number) ?? ''}`));
+      const pairedKeys = new Set(touched.flatMap(q => {
+        const canonical = canonicalQuestionNumber(q.number);
+        return q.documentId && canonical !== null ? [`${q.documentId}\0${canonical}`] : [];
+      }));
       for (const candidate of all) {
-        if (candidate.documentId && candidate.number !== null && pairedKeys.has(`${candidate.documentId}\0${canonicalQuestionNumber(candidate.number) ?? ''}`)) {
+        const canonical = canonicalQuestionNumber(candidate.number);
+        if (candidate.documentId && canonical !== null && pairedKeys.has(`${candidate.documentId}\0${canonical}`)) {
           questions.add(candidate.id);
         }
       }

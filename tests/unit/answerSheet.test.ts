@@ -38,6 +38,7 @@ describe('answer sheet pairing', () => {
 
   it('normalizes a printed subpart without changing a different blank into the same one', () => {
     expect(normalizeSubpart(' （2） ')).toBe('(2)');
+    expect(normalizeSubpart('（１）')).toBe('(1)');
     expect(normalizeSubpart('(2)')).not.toBe(normalizeSubpart('(2)⑤'));
     expect(normalizeSubpart(null)).toBeNull();
   });

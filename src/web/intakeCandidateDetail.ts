@@ -28,9 +28,9 @@ export function readIntakeCandidateDetail(store: MaterialStore, questionId: stri
   if (preview) {
     const { progress, fragment } = preview;
     const q = store.listQuestions().find(q => q.stem.some(f => f.fragmentId === fragment.fragmentId));
-    if (q && progress.phase === 'done') return { ok: true, detail: { ...toDetail(store, q), id: questionId, revision, status: previewStatus(progress, fragment, q) } };
+    if (q && progress.phase === 'done') return { ok: true, detail: { ...toDetail(store, q), id: questionId, revision, status: previewStatus(progress, fragment, q, store) } };
     return { ok: true, detail: { id: questionId, revision, label: questionLabel(fragment.number),
-      subject: progress.extraction.document.subject, status: previewStatus(progress, fragment, q), ...intakeVerdict(q, store),
+      subject: progress.extraction.document.subject, status: previewStatus(progress, fragment, q, store), ...intakeVerdict(q, store),
       stem: [{ role: 'question', text: fragment.text, number: fragment.number, check: fragment.check, uncertainties: fragment.uncertainties, requiresDiagram: fragment.requiresDiagram }],
       crop: previewCrop(fragment, 'big'), figures: previewDiagrams(fragment, progress.extraction.fragments).map(item => ({ crop: previewCrop(item, 'big') })),
       source: assetImageUrl(fragment.assetId, fragment.sourceHash, 'big'), work: [], marks: [], answers: [], grades: [] } };

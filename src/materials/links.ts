@@ -153,7 +153,8 @@ export function assignDocument(store:MaterialStore,input:{assetId:string;documen
           for (const f of fragments) { const link=currentLink(store,f.fragmentId); if (link?.question_id!==id) continue; if (link.attempt_id&&!attempts.has(link.attempt_id)) attempts.set(link.attempt_id,store.createAttempt(provisional).id); store.linkFragment(f.fragmentId,f.revision,{questionId:provisional,attemptId:link.attempt_id?attempts.get(link.attempt_id)!:null},link.revision,{reason:'document_assignment'}); }
           id=provisional;
         }
-        const candidates=store.listQuestions().filter(c=>c.id!==id&&c.documentId===input.documentId&&q.number!==null&&canonicalQuestionNumber(c.number)===canonicalQuestionNumber(q.number));
+        const targetNum = canonicalQuestionNumber(q.number);
+        const candidates=targetNum===null ? [] : store.listQuestions().filter(c=>c.id!==id&&c.documentId===input.documentId&&canonicalQuestionNumber(c.number)===targetNum);
         store.db.prepare('UPDATE material_question SET document_id=?,unresolved_json=?,revision=revision+1 WHERE owner_id=? AND id=?').run(input.documentId,JSON.stringify(q.unresolved.filter(r=>r!=='document')),store.studentId,id);
         if (candidates.length===1) {
           const merged=mergeQuestions(store,id,candidates[0]!.id,afterLinks);

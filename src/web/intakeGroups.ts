@@ -93,7 +93,7 @@ export function buildIntakeGroups(
   const pending = pendingIntake ?? pendingIntakeQuestionIds(store, new Set(paired.map(question => question.id)));
   const byKey = new Map<string, QuestionBundle[]>();
   for (const question of paired) {
-    const key = `${question.documentId ?? ''}\0${canonicalQuestionNumber(question.number) ?? ''}`;
+    const key = `${question.documentId ?? ''}\0${canonicalQuestionNumber(question.number) ?? question.number ?? ''}`;
     byKey.set(key, [...(byKey.get(key) ?? []), question]);
   }
   const groups: IntakeGroup[] = [];
@@ -143,7 +143,7 @@ export function buildIntakeGroups(
         label: subpart ? subpart : (questionLabel(number)),
         excerpt,
         crop: cropOf(store, question, assembled),
-        ...candidateDiagram(question.stem.length ? question.stem : assembled),
+        ...candidateDiagram(preferred.length ? preferred : assembled),
         photoId,
         verdict: row.verdict.verdict,
         preselected: row.verdict.preselected,

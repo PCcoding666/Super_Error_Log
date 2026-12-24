@@ -19,10 +19,14 @@ export type PairingPage = {
 
 export type SetPairing = 'paired' | 'worksheet';
 
-/** Trim, fold fullwidth parentheses, and drop spaces. The stored subpart text is left unchanged. */
+/** Trim, fold fullwidth parentheses and digits, and drop spaces. The stored subpart text is left unchanged. */
 export function normalizeSubpart(value: string | null | undefined): string | null {
   if (value == null) return null;
-  const text = value.trim().replace(/（/gu, '(').replace(/）/gu, ')').replace(/\s+/gu, '');
+  const text = value.trim()
+    .replace(/（/gu, '(')
+    .replace(/）/gu, ')')
+    .replace(/[０-９]/gu, digit => String.fromCharCode(digit.charCodeAt(0) - 0xFEE0))
+    .replace(/\s+/gu, '');
   return text.length ? text : null;
 }
 
@@ -216,6 +220,13 @@ export function questionSubpart(question: QuestionBundle): string | null {
   return normalizeSubpart(work?.subpart ?? null);
 }
 
+function isProperSubpartPrefix(parent: string, child: string): boolean {
+  if (child === parent || !child.startsWith(parent)) return false;
+  // Do not let bare numeric subpart "1" swallow "10" (digits continuing into a larger number).
+  if (/[0-9]$/.test(parent) && /^[0-9]/.test(child.slice(parent.length))) return false;
+  return true;
+}
+
 /**
  * A stem that only introduces a more specific blank: no mark and no answer of its own.
  * It stays linked, and it is not its own checkbox.
@@ -223,26 +234,30 @@ export function questionSubpart(question: QuestionBundle): string | null {
 export function isContextQuestion(question: QuestionBundle, siblings: readonly QuestionBundle[]): boolean {
   if (question.teacherMarks.length || question.attempts.some(attempt => attempt.fragments.length)) return false;
   if (!question.stem.some(fragment => fragment.role === 'question')) return false;
+  const canonical = canonicalQuestionNumber(question.number);
+  if (canonical === null) return false;
   const subpart = questionSubpart(question);
   return siblings.some(other => {
-    if (other.id === question.id || canonicalQuestionNumber(other.number) !== canonicalQuestionNumber(question.number) || other.documentId !== question.documentId) return false;
+    if (other.id === question.id || canonicalQuestionNumber(other.number) !== canonical || other.documentId !== question.documentId) return false;
     const otherSubpart = questionSubpart(other);
     if (otherSubpart === null || otherSubpart === subpart) return false;
     if (subpart === null) return true;
-    return otherSubpart.startsWith(subpart);
+    return isProperSubpartPrefix(subpart, otherSubpart);
   });
 }
 
 /** Parent stems whose subpart is a proper prefix of this blank, nearest last is not required. */
 export function contextQuestions(question: QuestionBundle, siblings: readonly QuestionBundle[]): QuestionBundle[] {
+  const canonical = canonicalQuestionNumber(question.number);
+  if (canonical === null) return [];
   const subpart = questionSubpart(question);
   return siblings.filter(other => {
-    if (other.id === question.id || canonicalQuestionNumber(other.number) !== canonicalQuestionNumber(question.number) || other.documentId !== question.documentId) return false;
+    if (other.id === question.id || canonicalQuestionNumber(other.number) !== canonical || other.documentId !== question.documentId) return false;
     if (!other.stem.some(fragment => fragment.role === 'question')) return false;
     const parent = questionSubpart(other);
     if (parent === subpart) return false;
     if (parent === null) return subpart !== null;
-    return subpart !== null && subpart.startsWith(parent);
+    return subpart !== null && isProperSubpartPrefix(parent, subpart);
   }).sort((a, b) => (questionSubpart(a)?.length ?? 0) - (questionSubpart(b)?.length ?? 0));
 }
 

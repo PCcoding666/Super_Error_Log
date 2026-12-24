@@ -30,8 +30,8 @@ export function candidateDiagram(stem: readonly Fragment[], preview?: Fragment):
   return {};
 }
 
-export function previewStatus(progress: SavedIntakeProgress, fragment: Fragment, question?: QuestionBundle): NonNullable<IntakeCandidate['status']> {
-  if (question && verifiedMaterialStem(question, progress.extraction.fragments.filter(f => (f.role === 'question' || f.role === 'diagram') && (f.fragmentId === fragment.fragmentId || (canonicalQuestionNumber(f.number) !== null && canonicalQuestionNumber(f.number) === canonicalQuestionNumber(fragment.number)))))) return 'verified';
+export function previewStatus(progress: SavedIntakeProgress, fragment: Fragment, question?: QuestionBundle, store?: MaterialStore): NonNullable<IntakeCandidate['status']> {
+  if (question && verifiedMaterialStem(question, progress.extraction.fragments.filter(f => (f.role === 'question' || f.role === 'diagram') && (f.fragmentId === fragment.fragmentId || (canonicalQuestionNumber(f.number) !== null && canonicalQuestionNumber(f.number) === canonicalQuestionNumber(fragment.number)))), store)) return 'verified';
   if (['failed', 'interrupted'].includes(progress.jobState) || fragment.check === 'failed' || fragment.check === 'low' || progress.phase === 'done') return 'needs_review';
   return fragment.text || progress.phase === 'enriching' ? 'verifying' : 'preliminary';
 }
@@ -45,7 +45,7 @@ export function previewCandidates(progress: SavedIntakeProgress, questions: Ques
     return [{ id: `${fragment.fragmentId}:${progress.extraction.revision}`, label: questionLabel(fragment.number),
       excerpt: fragment.text.slice(0, 60), crop: previewCrop(fragment, 'list'),
       ...candidateDiagram(progress.extraction.fragments, fragment),
-      status: previewStatus(progress, fragment, q), submitted: progress.selected.includes(fragment.fragmentId),
+      status: previewStatus(progress, fragment, q, store), submitted: progress.selected.includes(fragment.fragmentId),
       sourceKey: fragmentSourceKey(fragment), ...intakeVerdict(q, store) }];
   });
 }
