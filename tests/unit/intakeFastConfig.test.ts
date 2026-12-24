@@ -63,9 +63,10 @@ describe('material_fast model configuration', () => {
     }
   });
 
-  it('explicit per-stage env vars each override the qwen4-max default', () => {
+  it('explicit per-stage env vars each override both stageDefaults (qwen4-max) and SEL_AI_MODEL', () => {
     const config = configInFreshProcess({
       SEL_AI_MODE: 'bailian',
+      SEL_AI_MODEL: 'general-model',
       SEL_AI_MODEL_MATERIAL_EXTRACT: 'pick-extract',
       SEL_AI_MODEL_MATERIAL_VERIFY: 'pick-verify',
       SEL_AI_MODEL_MATERIAL_FAST: 'pick-fast',
@@ -77,9 +78,9 @@ describe('material_fast model configuration', () => {
     expect(config.aiModels.material_fast).toBe('pick-fast');
     expect(config.aiModels.explain).toBe('pick-explain');
     expect(config.aiModels.explainer).toBe('pick-explainer');
-    // Stages without an explicit override keep their own defaults.
+    // Stages without an explicit override keep their own stageDefault or fall back to SEL_AI_MODEL.
     expect(config.aiModels.answer_read).toBe('qwen3.8-max');
-    expect(config.aiModels.material_answer).toBe('qwen3.8-27b');
+    expect(config.aiModels.material_answer).toBe('general-model');
   });
 
   it('falls back to the general default outside bailian and honours an explicit override', () => {

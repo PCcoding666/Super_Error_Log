@@ -12,7 +12,7 @@ export interface EvaluationModel {
   rates: Record<EvaluationRegion, TokenRates>;
   settings: typeof EVALUATION_SETTINGS;
   sourceUrl: string;
-  verifiedDate: string;
+  verifiedDate: '2026-09-07' | '2026-12-20';
 }
 
 export const EVALUATION_SETTINGS = {
