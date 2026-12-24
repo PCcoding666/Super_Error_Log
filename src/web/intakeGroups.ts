@@ -1,4 +1,4 @@
-import { contextQuestions, effectivePageKindOf, isContextQuestion, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, effectivePageKindOf, isContextQuestion, preferredQuestionStem, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
 import type { CaptureHints, Fragment, QuestionBundle } from '../materials/contracts.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
 import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
@@ -47,18 +47,20 @@ function assetIds(question: QuestionBundle): string[] {
   return [...new Set(ids)];
 }
 
-function photoOf(question: QuestionBundle): string | null {
-  return question.stem.find(fragment => fragment.role === 'question')?.assetId
-    ?? question.stem[0]?.assetId
+function photoOf(store: MaterialStore, question: QuestionBundle): string | null {
+  const stem = preferredQuestionStem(store, question, question.stem);
+  return stem.find(fragment => fragment.role === 'question')?.assetId
+    ?? stem[0]?.assetId
     ?? question.teacherMarks[0]?.assetId
     ?? question.attempts.flatMap(attempt => attempt.fragments)[0]?.assetId
     ?? null;
 }
 
-function cropOf(question: QuestionBundle, fallbackStem: readonly Fragment[] = []): string | null {
-  const fragment = question.stem.find(item => item.role === 'question')
+function cropOf(store: MaterialStore, question: QuestionBundle, fallbackStem: readonly Fragment[] = []): string | null {
+  const stem = preferredQuestionStem(store, question, question.stem);
+  const fragment = stem.find(item => item.role === 'question')
     ?? fallbackStem.find(item => item.role === 'question')
-    ?? question.stem[0]
+    ?? stem[0]
     ?? question.teacherMarks[0]
     ?? question.attempts.flatMap(attempt => attempt.fragments)[0];
   return fragment ? fragmentCropUrl(fragment, 'list') : null;
@@ -91,7 +93,7 @@ export function buildIntakeGroups(
   const pending = pendingIntake ?? pendingIntakeQuestionIds(store, new Set(paired.map(question => question.id)));
   const byKey = new Map<string, QuestionBundle[]>();
   for (const question of paired) {
-    const key = `${question.documentId ?? ''}\0${question.number ?? ''}`;
+    const key = `${question.documentId ?? ''}\0${canonicalQuestionNumber(question.number) ?? question.number ?? ''}`;
     byKey.set(key, [...(byKey.get(key) ?? []), question]);
   }
   const groups: IntakeGroup[] = [];
@@ -126,21 +128,22 @@ export function buildIntakeGroups(
         continue;
       }
       if (intents.get(question.id) === false) continue;
-      const photoId = photoOf(question);
+      const photoId = photoOf(store, question);
       if (!photoId) continue;
       const subpart = questionSubpart(question);
       const assembled = assembledEffectiveStem(store, question, paired);
-      const ownStem = question.stem.some(fragment => fragment.role === 'question' && fragment.text.trim());
+      const preferred = preferredQuestionStem(store, question, question.stem);
+      const ownStem = preferred.some(fragment => fragment.role === 'question' && fragment.text.trim());
       const hasStem = ownStem || assembled.some(fragment => fragment.role === 'question' && fragment.text.trim());
       const excerpt = !hasStem
         ? '题干不在上传的页面里'
-        : ownStem ? stemFirstSentence(question, 60) : stemFirstSentence({ ...question, stem: assembled }, 60);
+        : ownStem ? stemFirstSentence({ ...question, stem: preferred }, 60) : stemFirstSentence({ ...question, stem: assembled }, 60);
       candidates.push({
         id: `${question.id}:${question.revision}`,
         label: subpart ? subpart : (questionLabel(number)),
         excerpt,
-        crop: cropOf(question, assembled),
-        ...candidateDiagram(question.stem.length ? question.stem : assembled),
+        crop: cropOf(store, question, assembled),
+        ...candidateDiagram(preferred.length ? preferred : assembled),
         photoId,
         verdict: row.verdict.verdict,
         preselected: row.verdict.preselected,

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { ChatOptions, ChatTrace } from '../ai/chatClient.js';
+import { canonicalQuestionNumber } from '../materials/answerSheet.js';
 import { markOutcome } from '../materials/learning.js';
 import { MAX_SET_PAGES } from '../materials/setLimits.js';
 import { createMaterialProvider, type ExtractedMaterial, type MaterialPageImage, type MaterialRequestExecutor } from '../materials/provider.js';
@@ -112,7 +113,7 @@ export function allFragments(result: ExtractedMaterial | Extraction): Fragment[]
  * The model writes the same printed number as "1" on one run and "1." on another (baseline 2026-11-29). Expectations
  * compare on this key; `numbers` in the result keeps what the model wrote, so format drift stays visible.
  */
-export function numberKey(value: string): string { return value.trim().replace(/[.．、。:：\s]+$/u, ''); }
+export function numberKey(value: string): string { return canonicalQuestionNumber(value) ?? ''; }
 
 /** Expectation for one verdict: a passed teacher mark with that number decides it; a mark of any check was at least seen. */
 function verdictHits(fragments: Fragment[], expected: string[], want: 'wrong' | 'right'): { expected: string[]; decided: string[]; seen: string[] } {

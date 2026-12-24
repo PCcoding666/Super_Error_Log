@@ -1,4 +1,4 @@
-import { contextQuestions, questionInPairedSet } from '../materials/answerSheet.js';
+import { contextQuestions, preferredQuestionStem, questionInPairedSet } from '../materials/answerSheet.js';
 import { intakeVerdict } from '../materials/grading.js';
 import { findPreview } from '../materials/intakeProgress.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
@@ -28,9 +28,9 @@ export function readIntakeCandidateDetail(store: MaterialStore, questionId: stri
   if (preview) {
     const { progress, fragment } = preview;
     const q = store.listQuestions().find(q => q.stem.some(f => f.fragmentId === fragment.fragmentId));
-    if (q && progress.phase === 'done') return { ok: true, detail: { ...toDetail(store, q), id: questionId, revision, status: previewStatus(progress, fragment, q) } };
+    if (q && progress.phase === 'done') return { ok: true, detail: { ...toDetail(store, q), id: questionId, revision, status: previewStatus(progress, fragment, q, store) } };
     return { ok: true, detail: { id: questionId, revision, label: questionLabel(fragment.number),
-      subject: progress.extraction.document.subject, status: previewStatus(progress, fragment, q), ...intakeVerdict(q, store),
+      subject: progress.extraction.document.subject, status: previewStatus(progress, fragment, q, store), ...intakeVerdict(q, store),
       stem: [{ role: 'question', text: fragment.text, number: fragment.number, check: fragment.check, uncertainties: fragment.uncertainties, requiresDiagram: fragment.requiresDiagram }],
       crop: previewCrop(fragment, 'big'), figures: previewDiagrams(fragment, progress.extraction.fragments).map(item => ({ crop: previewCrop(item, 'big') })),
       source: assetImageUrl(fragment.assetId, fragment.sourceHash, 'big'), work: [], marks: [], answers: [], grades: [] } };
@@ -45,7 +45,7 @@ function assembledStem(store: MaterialStore, question: QuestionBundle): Fragment
   const parents = questionInPairedSet(store, question) ? contextQuestions(question, store.listQuestions()) : [];
   const seen = new Set<string>();
   const stem: Fragment[] = [];
-  for (const fragment of [...parents.flatMap(parent => parent.stem), ...question.stem]) {
+  for (const fragment of [...parents.flatMap(parent => preferredQuestionStem(store, parent, parent.stem)), ...preferredQuestionStem(store, question, question.stem)]) {
     if (seen.has(fragment.fragmentId)) continue;
     seen.add(fragment.fragmentId);
     stem.push(fragment);

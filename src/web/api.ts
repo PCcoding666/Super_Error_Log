@@ -38,7 +38,7 @@ import { explainerAudio, explainerState, requestExplainer } from '../v2/explaine
 import { canDiscardV2Item, discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
-import { assembledQuestionTexts } from '../materials/answerSheet.js';
+import { assembledQuestionTexts, preferredQuestionStem } from '../materials/answerSheet.js';
 import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
 import { assembledEffectiveStem } from '../materials/queries.js';
 import { excludeQuestions, includeQuestions, inclusionIntents, markedRight, materialIntakeSummary, notYetIncluded, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../materials/learning.js';
@@ -63,8 +63,8 @@ NotebookGroup,NotebookItem,NotebookResponse,SettingsResponse,UploadModeResponse,
 } from './apiTypes.js';
 
 function questionOnPhoto(question: QuestionBundle, photoId: string, store?: NonNullable<WebContext['materials']>): boolean {
-  const stem = question.stem.find(fragment => fragment.role === 'question');
-  if (stem) return stem.assetId === photoId;
+  const stems = question.stem.filter(fragment => fragment.role === 'question');
+  if (stems.length) return stems.some(fragment => fragment.assetId === photoId);
   if (question.stem.some(fragment => fragment.assetId === photoId)
     || question.teacherMarks.some(fragment => fragment.assetId === photoId)
     || question.attempts.some(attempt => attempt.fragments.some(fragment => fragment.assetId === photoId))) return true;
@@ -604,7 +604,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const intents = inclusionIntents(store);
     const pending = new Map(notYetIncluded(store, all, intents).map(group => [group.assetId, group.questions]));
     const assetOf = (q: QuestionBundle): string | null =>
-      q.stem.find(f => f.role === 'question')?.assetId
+      preferredQuestionStem(store, q, q.stem).find(f => f.role === 'question')?.assetId
       ?? assembledEffectiveStem(store, q, all).find(f => f.role === 'question')?.assetId
       ?? q.stem[0]?.assetId
       ?? q.teacherMarks[0]?.assetId
@@ -625,7 +625,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       included.set(asset, [...(included.get(asset) ?? []), q]);
     }
     const cropOf = (q: QuestionBundle, size: 'thumb' | 'list'): string | null => {
-      const f = q.stem.find(fragment => fragment.role === 'question')
+      const f = preferredQuestionStem(store, q, q.stem).find(fragment => fragment.role === 'question')
         ?? assembledEffectiveStem(store, q, all).find(fragment => fragment.role === 'question')
         ?? q.stem[0];
       return f ? fragmentCropUrl(f, size) : null;
@@ -794,7 +794,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       for (const pick of regular) {
         const question = questions.get(pick.questionId);
         if (!question) { failed.push({ id: pick.clientId, message: '题目不存在。' }); continue; }
-        if (!questionOnPhoto(question, photoId)) { failed.push({ id: pick.clientId, message: '这道题不在这张照片上。' }); continue; }
+        if (!questionOnPhoto(question, photoId, store)) { failed.push({ id: pick.clientId, message: '这道题不在这张照片上。' }); continue; }
         if (question.itemId) { failed.push({ id: pick.clientId, message: '这道题已经在错题本里。' }); continue; }
         accepted.push(pick);
       }

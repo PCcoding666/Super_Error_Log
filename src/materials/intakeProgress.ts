@@ -56,7 +56,7 @@ export function flushIntakeSelections(store: MaterialStore, assetId: string): vo
   if (!progress) return;
   const dismissed = new Set(progress.dismissed ?? []);
   for (const q of store.listQuestions()) {
-    if (!q.stem.some(f => progress.selected.includes(f.fragmentId) && !dismissed.has(f.fragmentId)) || !verifiedMaterialStem(q, expectedIntakeStem(store, q))) continue;
+    if (!q.stem.some(f => progress.selected.includes(f.fragmentId) && !dismissed.has(f.fragmentId)) || !verifiedMaterialStem(q, expectedIntakeStem(store, q), store)) continue;
     if (q.itemId || inclusionIntent(store, q.id) === false) continue;
     setQuestionIncluded(store, q.id, true, q.revision);
   }

@@ -1,4 +1,5 @@
 import type { Box } from '../media/images.js';
+import { canonicalQuestionNumber } from './answerSheet.js';
 import type { MaterialRole } from './contracts.js';
 
 /** Reads of these regions must not fail a page whose question stems were extracted. */
@@ -24,7 +25,7 @@ export function selectableQuestion(fragment: { role: string; uncertainties: read
 /** Rejected headings keep their stored text, box, number and role_mismatch note, but never join a numbered question. */
 export function intakeGroupKey(fragment: { fragmentId: string; number: string | null; role: string; uncertainties: readonly string[] }): string {
   if (isRejectedQuestion(fragment)) return `rejected:${fragment.fragmentId}`;
-  return fragment.number === null ? `unknown:${fragment.fragmentId}` : `number:${fragment.number}`;
+  return fragment.number === null ? `unknown:${fragment.fragmentId}` : `number:${canonicalQuestionNumber(fragment.number) ?? fragment.number}`;
 }
 
 type SideRegion = {
@@ -84,7 +85,8 @@ type OptionRow = {
 const CHECK_RANK: Record<CheckName, number> = { failed: 0, unchecked: 1, low: 2, passed: 3 };
 
 function sameQuestion(a: OptionRow, b: OptionRow): boolean {
-  return a.role === 'question' && b.role === 'question' && a.number !== null && a.number === b.number && (a.subpart ?? null) === (b.subpart ?? null) && (a.page ?? null) === (b.page ?? null);
+  const number = canonicalQuestionNumber(a.number);
+  return a.role === 'question' && b.role === 'question' && number !== null && number === canonicalQuestionNumber(b.number) && (a.subpart ?? null) === (b.subpart ?? null) && (a.page ?? null) === (b.page ?? null);
 }
 
 /** The options row stays stored. It is not its own card when this question already has a stem, or an earlier options row. */
@@ -117,7 +119,7 @@ export function mergeOptionOnlyFragments<T extends OptionRow>(fragments: T[]): T
   const groups = new Map<string, T[]>();
   for (const fragment of fragments) {
     if (fragment.role !== 'question' || fragment.number === null) continue;
-    const key = `${fragment.number}\0${fragment.subpart ?? ''}\0${fragment.page ?? ''}`;
+    const key = `${canonicalQuestionNumber(fragment.number) ?? fragment.number}\0${fragment.subpart ?? ''}\0${fragment.page ?? ''}`;
     groups.set(key, [...(groups.get(key) ?? []), fragment]);
   }
   for (const group of groups.values()) {

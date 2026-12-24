@@ -6,7 +6,7 @@ import { AiError } from '../ai/errors.js';
 import { cropPhoto, normalizePhoto, validateBox, type Box } from '../media/images.js';
 import { canonicalMarkText, markDecidesOutcome, TEACHER_MARK_KINDS } from './markText.js';
 import { assignUniqueSideDiagramNumbers, mergeOptionOnlyFragments } from './regionPolicy.js';
-import { normalizeSubpart } from './answerSheet.js';
+import { canonicalQuestionNumber, normalizeSubpart } from './answerSheet.js';
 import { unsupportedSubject } from './subjects.js';
 import { MAX_SET_PAGES } from './setLimits.js';
 import { FAST_INSTRUCTION, FAST_JSON_SCHEMA, FAST_MAX_TOKENS, FAST_SCHEMA, intakeFastModeEnabled, mapFastPage, mockFastPage, validateFastPage, type FastPage } from './fastExtract.js';
@@ -731,8 +731,9 @@ export function createMaterialProvider(options: MaterialProviderOptions, binding
         const merged = mergeOptionOnlyFragments(fragments);
         fragments.splice(0, fragments.length, ...merged);
         for (const fragment of fragments) if (fragment.role === 'question' && fragment.requiresDiagram) {
-          const supported = fragment.number !== null && fragment.page !== null && fragments.some(f =>
-            f.role === 'diagram' && f.check === 'passed' && f.number === fragment.number &&
+          const number = canonicalQuestionNumber(fragment.number);
+          const supported = number !== null && fragment.page !== null && fragments.some(f =>
+            f.role === 'diagram' && f.check === 'passed' && canonicalQuestionNumber(f.number) === number &&
             f.page === fragment.page && f.subpart === fragment.subpart);
           if (!supported) {
             if (fragment.check === 'passed') fragment.check = 'low'; fragment.uncertainties.push('missing_diagram');

@@ -1,4 +1,4 @@
-import { effectivePageKindOf, normalizeSubpart, pairingForAsset } from './answerSheet.js';
+import { canonicalQuestionNumber, effectivePageKindOf, normalizeSubpart, pairingForAsset, questionInPairedSet } from './answerSheet.js';
 import { syncMaterialLearning } from './learning.js';
 import { newId } from '../db/connection.js';
 import type { CaptureHints, DocumentClues, Extraction, Fragment, QuestionBundle } from './contracts.js';
@@ -9,7 +9,7 @@ import { intakeGroupKey, isRejectedQuestion } from './regionPolicy.js';
 /** Paired sets keep each blank separate. A worksheet still groups a printed number together. */
 function groupKey(fragment: { fragmentId: string; number: string | null; subpart: string | null; role: string; uncertainties: readonly string[] }, paired: boolean): string {
   if (!paired || isRejectedQuestion(fragment) || fragment.number === null) return intakeGroupKey(fragment);
-  return `number:${fragment.number}\0${normalizeSubpart(fragment.subpart) ?? ''}`;
+  return `number:${canonicalQuestionNumber(fragment.number) ?? fragment.number}\0${normalizeSubpart(fragment.subpart) ?? ''}`;
 }
 
 type Asset = { id:string; document_id:string|null; hints_json:string; extraction_json:string|null };
@@ -65,7 +65,7 @@ function compatible(store:MaterialStore,q:QuestionBundle,fragments:Fragment[],ex
     return !((aKind==='answer_sheet'&&bKind==='paper')||(aKind==='paper'&&bKind==='answer_sheet'));
   };
   for (const f of fragments) {
-    if (existing.some(e=>e.role==='question'&&f.role==='question'&&normalizeSubpart(e.subpart)===normalizeSubpart(f.subpart)&&e.text.trim()!==f.text.trim())) return false;
+    if (existing.some(e=>e.role==='question'&&f.role==='question'&&normalizeSubpart(e.subpart)===normalizeSubpart(f.subpart)&&e.text.trim()!==f.text.trim()&&sameSide(e.assetId,f.assetId))) return false;
     if ((f.role==='student_work'||f.role==='correction')&&!explicitAttempt&&existing.some(e=>e.role==='student_work'&&e.assetId!==f.assetId&&sameSide(e.assetId,f.assetId))) return false;
     // Null never covers a named scope (or vice versa). An explicit selected
     // attempt can carry a user-authorized continuation across subparts.
@@ -125,7 +125,8 @@ export function mergeQuestions(store:MaterialStore,one:string,two:string,afterLi
   if (!photoLoser&&!stemLoser&&(a.answers.length||b.answers.length||a.grades.length||b.grades.length)) {
     setUnresolved(store,a.id,[...a.unresolved,'result_history_conflict']); setUnresolved(store,b.id,[...b.unresolved,'result_history_conflict']); return null;
   }
-  if (!compatible(store,a,allFragments(store,b))) return null;
+  const paired = questionInPairedSet(store, a) || questionInPairedSet(store, b);
+  if (!compatible(store,a,allFragments(store,b),undefined,paired)) return null;
   // A photo-only supplement retains the stem identity and any existing learning/history.
   // Other history-free merges retain the existing learning link, then the earlier identity.
   const order=store.db.prepare('SELECT id FROM material_question WHERE owner_id=? AND id IN (?,?) ORDER BY rowid').all(store.studentId,one,two) as {id:string}[];
@@ -182,14 +183,17 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
       let selectedAttempt: string | undefined;
       if (hints.questionId) {
         const explicit=readQuestion(store,hints.questionId); if (!explicit) throw new Error('question not found');
-        if (first.number!==null&&explicit.number!==null&&first.number!==explicit.number) reason='number_conflict';
+        const firstNum = canonicalQuestionNumber(first.number);
+        const explicitNum = canonicalQuestionNumber(explicit.number);
+        if (first.number!==null&&explicit.number!==null&&(firstNum===null||explicitNum===null?first.number!==explicit.number:firstNum!==explicitNum)) reason='number_conflict';
         else if (documentId&&explicit.documentId&&explicit.documentId!==documentId) reason='document_conflict';
         else { questionId=explicit.id; selectedAttempt=hints.attemptId; }
       }
       if (!questionId && !reason && documentId && first.number!==null) {
+        const wantedNumber = canonicalQuestionNumber(first.number);
         const wanted = normalizeSubpart(first.subpart);
-        const candidates=store.listQuestions().filter(q=>{
-          if (q.documentId!==documentId||q.number!==first.number) return false;
+        const candidates=wantedNumber===null ? [] : store.listQuestions().filter(q=>{
+          if (q.documentId!==documentId||canonicalQuestionNumber(q.number)!==wantedNumber) return false;
           if (!paired) return true;
           const stem = q.stem.find(fragment => fragment.role==='question') ?? q.stem[0] ?? q.teacherMarks[0] ?? q.attempts.flatMap(attempt => attempt.fragments)[0];
           return normalizeSubpart(stem?.subpart ?? null) === wanted;

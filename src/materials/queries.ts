@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUBJECTS, type Subject } from '../domain/types.js';
-import { contextQuestions, questionInPairedSet } from './answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, preferredQuestionStem, questionInPairedSet } from './answerSheet.js';
 import type { Extraction, Fragment, QuestionBundle } from './contracts.js';
 import type { MaterialStore } from './store.js';
 
@@ -31,9 +31,9 @@ export function resolveQuestionId(store: MaterialStore, id: string): string {
 }
 /** Same printed number and exact subpart are required; shared/unknown scopes are not inferred. */
 export function diagramCovers(question: Fragment, diagram: Fragment): boolean {
+  const number = canonicalQuestionNumber(question.number);
   return diagram.role==='diagram' && diagram.check==='passed' && diagram.uncertainties.length===0 &&
-    question.number===diagram.number && question.subpart===diagram.subpart &&
-    question.number!==null;
+    number!==null && number===canonicalQuestionNumber(diagram.number) && question.subpart===diagram.subpart;
 }
 /** Fill only absent metadata from currently linked stem origins. Never persist the
  * inference: moving/undoing its supporting links must remove it as well. Stored
@@ -59,9 +59,10 @@ export function effectiveSubject(store: MaterialStore, stored: string | null, st
 }
 export function readQuestion(store: MaterialStore, questionId: string): QuestionBundle | null {
   const q=store.getQuestion(resolveQuestionId(store,questionId)); if (!q) return null;
-  const requires=q.stem.filter(f=>f.role==='question'&&f.requiresDiagram);
+  const stem=preferredQuestionStem(store,q,q.stem);
+  const requires=stem.filter(f=>f.role==='question'&&f.requiresDiagram);
   q.missing=q.missing.filter(value=>value!=='diagram');
-  if (requires.some(question=>!q.stem.some(diagram=>diagramCovers(question,diagram)))) q.missing.push('diagram');
+  if (requires.some(question=>!stem.some(diagram=>diagramCovers(question,diagram)))) q.missing.push('diagram');
   // Association establishes availability, not a new extraction verification. Keep raw checks/uncertainties.
   return q;
 }
@@ -99,7 +100,7 @@ export function effectiveFragmentCheck(store:MaterialStore,questionId:string,fra
  * is association-only missing_diagram backed by effectiveFragmentCheck's durable provenance. */
 export function effectiveQuestionStem(store:MaterialStore,questionId:string):Fragment[] {
  const q=readQuestion(store,questionId);if(!q)throw new Error('question not found');
- return q.stem.map(f=>f.check==='low'&&effectiveFragmentCheck(store,q.id,f.fragmentId)==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f));
+ return preferredQuestionStem(store,q,q.stem).map(f=>f.check==='low'&&effectiveFragmentCheck(store,q.id,f.fragmentId)==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f));
 }
 
 /**
@@ -167,9 +168,13 @@ export function invalidateLinkDependencies(store:MaterialStore,questionIds:strin
     const all = store.listQuestions();
     const touched = all.filter(q => questions.has(q.id) && questionInPairedSet(store, q));
     if (touched.length) {
-      const pairedKeys = new Set(touched.map(q => `${q.documentId ?? ''}\0${q.number ?? ''}`));
+      const pairedKeys = new Set(touched.flatMap(q => {
+        const canonical = canonicalQuestionNumber(q.number);
+        return q.documentId && canonical !== null ? [`${q.documentId}\0${canonical}`] : [];
+      }));
       for (const candidate of all) {
-        if (candidate.documentId && candidate.number !== null && pairedKeys.has(`${candidate.documentId}\0${candidate.number}`)) {
+        const canonical = canonicalQuestionNumber(candidate.number);
+        if (candidate.documentId && canonical !== null && pairedKeys.has(`${candidate.documentId}\0${canonical}`)) {
           questions.add(candidate.id);
         }
       }

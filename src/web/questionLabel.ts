@@ -3,5 +3,7 @@
 export function questionLabel(number: string | number | null | undefined): string {
   const text = number == null ? '' : String(number).trim();
   if (!text) return '题号不清';
-  return /^[0-9０-９]/.test(text) ? `第 ${text} 题` : text;
+  if (!/^[0-9０-９]/.test(text)) return text;
+  // A printed number may carry trailing punctuation ("22."); drop it before formatting.
+  return `第 ${text.replace(/[.．、。:：\s]+$/u, '')} 题`;
 }
