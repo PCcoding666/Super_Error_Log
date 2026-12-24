@@ -1,4 +1,5 @@
-import { assembledQuestionTexts, decisiveMarks, pageKindOf, preferredQuestionStem, questionInPairedSet } from './answerSheet.js';
+import { assembledQuestionTexts, decisiveMarks, pageKindOf, preferredQuestionStem, questionInPairedSet, type PairingLookup } from './answerSheet.js';
+import type { IntakeEvalContext } from './grading.js';
 import { expectedIntakeStem, readIntakeProgress } from './intakeProgressState.js';
 import { SUBJECTS, type Subject } from '../domain/types.js';
 import { newId, now } from '../db/connection.js';
@@ -44,11 +45,11 @@ export function materialPracticeEligible(store:MaterialStore, questionId:string)
  return effectiveQuestionStem(store,q.id).every(f=>(f.check==='passed'||f.check==='low')&&!f.uncertainties.includes('missing_diagram'));
 }
 /** What intake should do with this question. A blank with no stem in the upload stays confirm. */
-export function questionIntakeVerdict(store: MaterialStore, q: import('./contracts.js').QuestionBundle): { verdict: 'wrong' | 'partial' | 'right' | 'confirm'; preselected: boolean } {
-  const stem = assembledEffectiveStem(store, q).filter(f => f.role === 'question' && f.text.trim());
+export function questionIntakeVerdict(store: MaterialStore, q: import('./contracts.js').QuestionBundle, context?: IntakeEvalContext): { verdict: 'wrong' | 'partial' | 'right' | 'confirm'; preselected: boolean } {
+  const stem = assembledEffectiveStem(store, q, context?.allQuestions, context?.pairing).filter(f => f.role === 'question' && f.text.trim());
   if (!stem.length) return { verdict: 'confirm', preselected: false };
   const full = fullMarksOf(stem.map(f => f.text).join('\n'));
-  const outcomes = decisiveMarks(store, q)
+  const outcomes = decisiveMarks(store, q, context?.pairing)
     .filter(f => f.check === 'passed' && !f.uncertainties.length)
     .map(f => markFragmentVerdict(f, full).outcome);
   if (outcomes.includes('wrong')) return { verdict: 'wrong', preselected: true };
@@ -105,9 +106,9 @@ export function sortQuestions<T extends import('./contracts.js').QuestionBundle>
 /** Early (preview) selections need a verified, complete source stem before they file.
  * Explicit inclusion of an already extracted low-confidence question keeps its v2 policy.
  * When `store` is supplied for a paired set, a noisy answer-sheet stem reprint does not poison a verified paper stem. */
-export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, expected:import('./contracts.js').Fragment[]=[], store?:MaterialStore):boolean {
- const stem = store ? preferredQuestionStem(store, q, q.stem) : q.stem;
- const filteredExpected = store ? preferredQuestionStem(store, q, expected, q.stem) : expected;
+export function verifiedMaterialStem(q:import('./contracts.js').QuestionBundle, expected:import('./contracts.js').Fragment[]=[], store?:MaterialStore, lookup?:PairingLookup):boolean {
+ const stem = store ? preferredQuestionStem(store, q, q.stem, q.stem, lookup) : q.stem;
+ const filteredExpected = store ? preferredQuestionStem(store, q, expected, q.stem, lookup) : expected;
  return !unsupportedSubject(q.subject)&&!q.missing.includes('stem')&&!q.missing.includes('diagram')
   &&stem.some(f=>f.role==='question'&&!!f.text.trim())
   &&stem.every(f=>f.check==='passed'&&!f.uncertainties.length)
@@ -277,11 +278,11 @@ export function setQuestionIncluded(store:MaterialStore,questionId:string,includ
  * not yet in the notebook and never explicitly removed. #216: teacher-ticked (right) questions are
  * offered too — the student decides what is filed. Grouped by the photo of their first stem, in paper
  * and question-number order. */
-export function notYetIncluded(store:MaterialStore,questions=store.listQuestions(),intents=inclusionIntents(store)):{assetId:string;questions:import('./contracts.js').QuestionBundle[]}[] {
+export function notYetIncluded(store:MaterialStore,questions=store.listQuestions(),intents=inclusionIntents(store),pairing?:PairingLookup):{assetId:string;questions:import('./contracts.js').QuestionBundle[]}[] {
  const groups=new Map<string,import('./contracts.js').QuestionBundle[]>();
  for(const q of sortQuestions(store,questions)){
   if(q.itemId||unsupportedSubject(q.subject)||intents.has(q.id))continue;
-  const stem=assembledEffectiveStem(store,q,questions).filter(f=>f.role==='question');
+  const stem=assembledEffectiveStem(store,q,questions,pairing).filter(f=>f.role==='question');
   if(!stem.length)continue;
   const assetId=stem[0]!.assetId;
   groups.set(assetId,[...(groups.get(assetId)??[]),q]);

@@ -1,4 +1,4 @@
-import { contextQuestions, decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet } from './answerSheet.js';
+import { contextQuestions, decisiveIntakeAttempt, isContextQuestion, pairingForAsset, questionInPairedSet, type PairingLookup } from './answerSheet.js';
 import { decisiveTeacherMark, inclusionIntent, questionIntakeVerdict, syncMaterialLearning } from './learning.js';
 import { createHash } from 'node:crypto';
 import { newId } from '../db/connection.js';
@@ -97,13 +97,28 @@ export function registerMaterialGrading(store:MaterialStore,jobs:MaterialJobs,up
 
 export type IntakeVerdict = 'wrong' | 'partial' | 'right' | 'confirm';
 
+/** Request-scoped evaluation inputs (#383): the full unfiltered question list exactly as
+ * store.listQuestions() would return it, plus a request-scoped pairing lookup. Omitting
+ * either keeps the uncached behavior byte-for-byte. */
+export interface IntakeEvalContext {
+  allQuestions?: readonly QuestionBundle[];
+  pairing?: PairingLookup;
+}
+
+function toEvalContext(context?: readonly QuestionBundle[] | IntakeEvalContext): IntakeEvalContext {
+  if (!context) return {};
+  // Array.isArray does not remove readonly arrays from the negative branch, so narrow explicitly.
+  if (Array.isArray(context)) return { allQuestions: context };
+  return context as IntakeEvalContext;
+}
+
 function readableForIntake(fragment: Fragment, requireText: boolean): boolean {
   if (blocksProvisionalGrade(fragment)) return false;
   return !requireText || !!fragment.text.trim();
 }
 
-function stemForIntake(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): Fragment[] {
-  return store ? assembledEffectiveStem(store, question, allQuestions) : question.stem;
+function stemForIntake(question: QuestionBundle, store?: MaterialStore, context?: IntakeEvalContext): Fragment[] {
+  return store ? assembledEffectiveStem(store, question, context?.allQuestions, context?.pairing) : question.stem;
 }
 
 export function questionHasStudentWork(question: QuestionBundle): boolean {
@@ -112,13 +127,13 @@ export function questionHasStudentWork(question: QuestionBundle): boolean {
   );
 }
 
-function hasReadableIntakeStem(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
+function hasReadableIntakeStem(question: QuestionBundle, store?: MaterialStore, context?: IntakeEvalContext): boolean {
   if (question.missing.includes('diagram') || question.unresolved.length) return false;
-  if (store && questionInPairedSet(store, question)) {
-    const parents = contextQuestions(question, allQuestions ?? store.listQuestions());
+  if (store && questionInPairedSet(store, question, context?.pairing)) {
+    const parents = contextQuestions(question, context?.allQuestions ?? store.listQuestions());
     if (parents.some(parent => parent.missing.includes('diagram') || parent.unresolved.length > 0)) return false;
   }
-  const combined = stemForIntake(question, store, allQuestions);
+  const combined = stemForIntake(question, store, context);
   const stems = combined.filter(fragment => fragment.role === 'question');
   if (!stems.length || stems.some(fragment => !readableForIntake(fragment, true))) return false;
   if (combined.some(fragment => fragment.role === 'diagram' && !readableForIntake(fragment, false))) return false;
@@ -126,9 +141,10 @@ function hasReadableIntakeStem(question: QuestionBundle, store?: MaterialStore, 
 }
 
 /** Provisional wrong/right/partial needs readable stem and work. Anything else stays confirm. */
-export function intakeProvisionalReady(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
-  if (!hasReadableIntakeStem(question, store, allQuestions)) return false;
-  const attempt = decisiveIntakeAttempt(store, question, fragment => readableForIntake(fragment, true));
+export function intakeProvisionalReady(question: QuestionBundle, store?: MaterialStore, context?: readonly QuestionBundle[] | IntakeEvalContext): boolean {
+  const evalContext = toEvalContext(context);
+  if (!hasReadableIntakeStem(question, store, evalContext)) return false;
+  const attempt = decisiveIntakeAttempt(store, question, fragment => readableForIntake(fragment, true), evalContext.pairing);
   if (!attempt) return false;
   const work = attempt.fragments.filter(fragment => fragment.role === 'student_work');
   return work.length > 0 && work.every(fragment => readableForIntake(fragment, true));
@@ -141,13 +157,14 @@ function applicableGrade(question: QuestionBundle): Grade | undefined {
 }
 
 /** True when a readable question has no decisive teacher mark, no decided grade, and no student work. */
-export function isIntakeUnanswered(question: QuestionBundle, store?: MaterialStore, allQuestions?: readonly QuestionBundle[]): boolean {
+export function isIntakeUnanswered(question: QuestionBundle, store?: MaterialStore, context?: readonly QuestionBundle[] | IntakeEvalContext): boolean {
+  const evalContext = toEvalContext(context);
   if (questionHasStudentWork(question)) return false;
-  const combined = stemForIntake(question, store, allQuestions);
+  const combined = stemForIntake(question, store, evalContext);
   if (!combined.some(fragment => fragment.role === 'question' && fragment.text.trim().length > 0)) return false;
   if (store) {
-    if (questionInPairedSet(store, question) && isContextQuestion(question, allQuestions ?? store.listQuestions())) return false;
-    if (questionIntakeVerdict(store, question).verdict !== 'confirm') return false;
+    if (questionInPairedSet(store, question, evalContext.pairing) && isContextQuestion(question, evalContext.allQuestions ?? store.listQuestions())) return false;
+    if (questionIntakeVerdict(store, question, evalContext).verdict !== 'confirm') return false;
   } else if (decisiveTeacherMark(question) !== null) {
     return false;
   }
@@ -157,24 +174,25 @@ export function isIntakeUnanswered(question: QuestionBundle, store?: MaterialSto
 /** Server-owned page verdict. Teacher marks win. A missing or unfinished grade stays confirm.
  * Pass the store so a paired answer sheet (including a partial deduction) wins over an intake grade.
  * Without a store, only the marks already on the question are considered. */
-export function intakeVerdict(question?: QuestionBundle, store?: MaterialStore): { verdict: IntakeVerdict; preselected: boolean; unanswered?: boolean } {
+export function intakeVerdict(question?: QuestionBundle, store?: MaterialStore, context?: readonly QuestionBundle[] | IntakeEvalContext): { verdict: IntakeVerdict; preselected: boolean; unanswered?: boolean } {
   const confirm = { verdict: 'confirm' as const, preselected: false };
   if (!question) return confirm;
+  const evalContext = toEvalContext(context);
   if (store) {
-    const teacher = questionIntakeVerdict(store, question);
+    const teacher = questionIntakeVerdict(store, question, evalContext);
     if (teacher.verdict !== 'confirm') return teacher;
   } else {
     const mark = decisiveTeacherMark(question);
     if (mark === 'wrong') return { verdict: 'wrong', preselected: true };
     if (mark === 'right') return { verdict: 'right', preselected: false };
   }
-  if (intakeProvisionalReady(question, store)) {
+  if (intakeProvisionalReady(question, store, evalContext)) {
     const grade = applicableGrade(question);
     if (grade?.result === 'incorrect') return { verdict: 'wrong', preselected: true };
     if (grade?.result === 'partial') return { verdict: 'partial', preselected: true };
     if (grade?.result === 'correct') return { verdict: 'right', preselected: false };
   }
-  if (isIntakeUnanswered(question, store)) return { verdict: 'confirm', preselected: false, unanswered: true };
+  if (isIntakeUnanswered(question, store, evalContext)) return { verdict: 'confirm', preselected: false, unanswered: true };
   return confirm;
 }
 

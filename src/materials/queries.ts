@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUBJECTS, type Subject } from '../domain/types.js';
-import { canonicalQuestionNumber, contextQuestions, preferredQuestionStem, questionInPairedSet } from './answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, preferredQuestionStem, questionInPairedSet, type PairingLookup } from './answerSheet.js';
 import type { Extraction, Fragment, QuestionBundle } from './contracts.js';
 import type { MaterialStore } from './store.js';
 
@@ -97,24 +97,28 @@ export function effectiveFragmentCheck(store:MaterialStore,questionId:string,fra
 }
 
 /** Derived action input only: retain raw extraction/history in storage. The sole promoted case
- * is association-only missing_diagram backed by effectiveFragmentCheck's durable provenance. */
+ * is association-only missing_diagram backed by effectiveFragmentCheck's durable provenance.
+ * Reuses an already-loaded bundle (#383): no second readQuestion/getQuestion on q.id. */
+export function effectiveQuestionStemFor(store:MaterialStore,q:QuestionBundle,lookup?:PairingLookup):Fragment[] {
+ return preferredQuestionStem(store,q,q.stem,q.stem,lookup).map(f=>f.check==='low'&&effectiveFragmentCheck(store,q.id,f.fragmentId)==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f));
+}
 export function effectiveQuestionStem(store:MaterialStore,questionId:string):Fragment[] {
  const q=readQuestion(store,questionId);if(!q)throw new Error('question not found');
- return preferredQuestionStem(store,q,q.stem).map(f=>f.check==='low'&&effectiveFragmentCheck(store,q.id,f.fragmentId)==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f));
+ return effectiveQuestionStemFor(store,q);
 }
 
 /**
  * Stem fragments with parent context stems prepended for paired sets (paper + answer sheet).
  * Keeps fragment order and deduplicates by fragmentId.
  */
-export function assembledEffectiveStem(store:MaterialStore,question:QuestionBundle,allQuestions?:readonly QuestionBundle[]):Fragment[] {
- const own=effectiveQuestionStem(store,question.id);
- if(!questionInPairedSet(store,question))return own;
+export function assembledEffectiveStem(store:MaterialStore,question:QuestionBundle,allQuestions?:readonly QuestionBundle[],lookup?:PairingLookup):Fragment[] {
+ const own=effectiveQuestionStemFor(store,question,lookup);
+ if(!questionInPairedSet(store,question,lookup))return own;
  const parents=contextQuestions(question,allQuestions??store.listQuestions());
  if(!parents.length)return own;
  const seen=new Set<string>();
  const combined:Fragment[]=[];
- for(const fragment of [...parents.flatMap(parent=>effectiveQuestionStem(store,parent.id)),...own]){
+ for(const fragment of [...parents.flatMap(parent=>effectiveQuestionStemFor(store,parent,lookup)),...own]){
   if(seen.has(fragment.fragmentId))continue;
   seen.add(fragment.fragmentId);
   combined.push(fragment);

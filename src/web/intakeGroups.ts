@@ -1,7 +1,7 @@
-import { canonicalQuestionNumber, contextQuestions, effectivePageKindOf, isContextQuestion, preferredQuestionStem, questionInPairedSet, questionSubpart } from '../materials/answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, effectivePageKindOf, isContextQuestion, preferredQuestionStem, questionInPairedSet, questionSubpart, type PairingLookup } from '../materials/answerSheet.js';
 import type { CaptureHints, Fragment, QuestionBundle } from '../materials/contracts.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
-import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
+import { intakeVerdict, pendingIntakeQuestionIds, type IntakeEvalContext } from '../materials/grading.js';
 import { inclusionIntents } from '../materials/learning.js';
 import { assembledEffectiveStem } from '../materials/queries.js';
 import type { MaterialStore } from '../materials/store.js';
@@ -20,7 +20,7 @@ type AssetFace = {
   printedPage: number | null;
 };
 
-function faces(store: MaterialStore): Map<string, AssetFace> {
+function faces(store: MaterialStore, pairing?: PairingLookup): Map<string, AssetFace> {
   const rows = store.db.prepare(`SELECT a.id, a.capture_id, a.hints_json, a.extraction_json, s.content_hash FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.owner_id=?`).all(store.studentId) as { id: string; capture_id: string; hints_json: string; extraction_json: string | null; content_hash: string }[];
   const map = new Map<string, AssetFace>();
   for (const row of rows) {
@@ -33,7 +33,7 @@ function faces(store: MaterialStore): Map<string, AssetFace> {
         if (typeof page === 'number' && Number.isSafeInteger(page) && page > 0) printed = page;
       } catch { printed = null; }
     }
-    map.set(row.id, { id: row.id, captureId: row.capture_id, sourceHash: row.content_hash, pageKind: hints.pageKind ?? effectivePageKindOf(store, row.id), pageIndex: hints.pageIndex ?? null, printedPage: printed });
+    map.set(row.id, { id: row.id, captureId: row.capture_id, sourceHash: row.content_hash, pageKind: hints.pageKind ?? effectivePageKindOf(store, row.id, pairing), pageIndex: hints.pageIndex ?? null, printedPage: printed });
   }
   return map;
 }
@@ -47,8 +47,8 @@ function assetIds(question: QuestionBundle): string[] {
   return [...new Set(ids)];
 }
 
-function photoOf(store: MaterialStore, question: QuestionBundle): string | null {
-  const stem = preferredQuestionStem(store, question, question.stem);
+function photoOf(store: MaterialStore, question: QuestionBundle, pairing?: PairingLookup): string | null {
+  const stem = preferredQuestionStem(store, question, question.stem, question.stem, pairing);
   return stem.find(fragment => fragment.role === 'question')?.assetId
     ?? stem[0]?.assetId
     ?? question.teacherMarks[0]?.assetId
@@ -56,8 +56,8 @@ function photoOf(store: MaterialStore, question: QuestionBundle): string | null 
     ?? null;
 }
 
-function cropOf(store: MaterialStore, question: QuestionBundle, fallbackStem: readonly Fragment[] = []): string | null {
-  const stem = preferredQuestionStem(store, question, question.stem);
+function cropOf(store: MaterialStore, question: QuestionBundle, fallbackStem: readonly Fragment[] = [], pairing?: PairingLookup): string | null {
+  const stem = preferredQuestionStem(store, question, question.stem, question.stem, pairing);
   const fragment = stem.find(item => item.role === 'question')
     ?? fallbackStem.find(item => item.role === 'question')
     ?? stem[0]
@@ -86,10 +86,11 @@ export function buildIntakeGroups(
   filed: IntakeQuestion[],
   filedByQuestion: Map<string, string>,
   pendingIntake?: { grading: ReadonlySet<string>; answering: ReadonlySet<string> },
+  context?: IntakeEvalContext,
 ): IntakeGroup[] {
-  const known = faces(store);
+  const known = faces(store, context?.pairing);
   const intents = inclusionIntents(store);
-  const paired = questions.filter(question => questionInPairedSet(store, question));
+  const paired = questions.filter(question => questionInPairedSet(store, question, context?.pairing));
   const pending = pendingIntake ?? pendingIntakeQuestionIds(store, new Set(paired.map(question => question.id)));
   const byKey = new Map<string, QuestionBundle[]>();
   for (const question of paired) {
@@ -113,7 +114,9 @@ export function buildIntakeGroups(
         || a.id.localeCompare(b.id));
     const candidates: IntakeCandidate[] = [];
     const questionsInGroup: IntakeQuestion[] = [];
-    const ordered = rows.map(question => ({ question, verdict: intakeVerdict(question, store) }))
+    // Verdicts use the full unfiltered list (context.allQuestions === store.listQuestions()),
+    // exactly like the uncached intakeVerdict(question, store) baseline.
+    const ordered = rows.map(question => ({ question, verdict: intakeVerdict(question, store, context) }))
       .sort((a, b) => {
         const focus = (verdict: string) => verdict === 'wrong' || verdict === 'partial';
         return Number(focus(b.verdict.verdict)) - Number(focus(a.verdict.verdict))
@@ -128,11 +131,13 @@ export function buildIntakeGroups(
         continue;
       }
       if (intents.get(question.id) === false) continue;
-      const photoId = photoOf(store, question);
+      const photoId = photoOf(store, question, context?.pairing);
       if (!photoId) continue;
       const subpart = questionSubpart(question);
-      const assembled = assembledEffectiveStem(store, question, paired);
-      const preferred = preferredQuestionStem(store, question, question.stem);
+      // Keep the filtered `paired` list here (NOT context.allQuestions): excerpts/crops must
+      // match the existing day-filtered behavior byte-for-byte.
+      const assembled = assembledEffectiveStem(store, question, paired, context?.pairing);
+      const preferred = preferredQuestionStem(store, question, question.stem, question.stem, context?.pairing);
       const ownStem = preferred.some(fragment => fragment.role === 'question' && fragment.text.trim());
       const hasStem = ownStem || assembled.some(fragment => fragment.role === 'question' && fragment.text.trim());
       const excerpt = !hasStem
@@ -142,7 +147,7 @@ export function buildIntakeGroups(
         id: `${question.id}:${question.revision}`,
         label: subpart ? subpart : (questionLabel(number)),
         excerpt,
-        crop: cropOf(store, question, assembled),
+        crop: cropOf(store, question, assembled, context?.pairing),
         ...candidateDiagram(preferred.length ? preferred : assembled),
         photoId,
         verdict: row.verdict.verdict,

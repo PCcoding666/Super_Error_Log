@@ -38,8 +38,8 @@ import { explainerAudio, explainerState, requestExplainer } from '../v2/explaine
 import { canDiscardV2Item, discardV2Item, getRegisteredPhotos, restoreV2Item } from '../v2/weekService.js';
 import { MobileRequestError, type MobileRecognitionService } from '../mobile/service.js';
 import { canRecover } from '../mobile/contracts.js';
-import { assembledQuestionTexts, preferredQuestionStem } from '../materials/answerSheet.js';
-import { intakeVerdict, pendingIntakeQuestionIds } from '../materials/grading.js';
+import { assembledQuestionTexts, createPairingLookup, preferredQuestionStem } from '../materials/answerSheet.js';
+import { intakeVerdict, pendingIntakeQuestionIds, type IntakeEvalContext } from '../materials/grading.js';
 import { assembledEffectiveStem } from '../materials/queries.js';
 import { excludeQuestions, includeQuestions, inclusionIntents, markedRight, materialIntakeSummary, notYetIncluded, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../materials/learning.js';
 import { ASSET_PAGE_SIZE, createdAtRangeSql, DayFilterError, instantInRange, parseAssetDayFilter, type AssetDayFilter } from '../materials/dayFilter.js';
@@ -600,12 +600,17 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const jobs = store.db.prepare(`SELECT j.id, j.state, j.asset_id, j.error FROM material_job j WHERE j.owner_id=? AND j.kind='extract'
       AND NOT EXISTS (SELECT 1 FROM material_job n WHERE n.owner_id=j.owner_id AND n.kind='extract' AND n.asset_id=j.asset_id AND n.rowid>j.rowid)`).all(store.studentId) as { id: string; state: string; asset_id: string | null; error: string | null }[];
     const jobByAsset = new Map(jobs.map(job => [job.asset_id, job]));
-    const all = sortQuestions(store, store.listQuestions()).filter(q => !unplacedMaterial(q));
+    // #383: one full read per request. rawAll is the exact uncached store.listQuestions()
+    // equivalent; the pairing lookup memoizes only within this request, never across requests.
+    const pairing = createPairingLookup(store);
+    const rawAll = store.listQuestions(pairing);
+    const all = sortQuestions(store, rawAll).filter(q => !unplacedMaterial(q));
+    const intakeContext: IntakeEvalContext = { allQuestions: rawAll, pairing };
     const intents = inclusionIntents(store);
-    const pending = new Map(notYetIncluded(store, all, intents).map(group => [group.assetId, group.questions]));
+    const pending = new Map(notYetIncluded(store, all, intents, pairing).map(group => [group.assetId, group.questions]));
     const assetOf = (q: QuestionBundle): string | null =>
-      preferredQuestionStem(store, q, q.stem).find(f => f.role === 'question')?.assetId
-      ?? assembledEffectiveStem(store, q, all).find(f => f.role === 'question')?.assetId
+      preferredQuestionStem(store, q, q.stem, q.stem, pairing).find(f => f.role === 'question')?.assetId
+      ?? assembledEffectiveStem(store, q, all, pairing).find(f => f.role === 'question')?.assetId
       ?? q.stem[0]?.assetId
       ?? q.teacherMarks[0]?.assetId
       ?? q.attempts.flatMap(a => a.fragments)[0]?.assetId
@@ -625,8 +630,8 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       included.set(asset, [...(included.get(asset) ?? []), q]);
     }
     const cropOf = (q: QuestionBundle, size: 'thumb' | 'list'): string | null => {
-      const f = preferredQuestionStem(store, q, q.stem).find(fragment => fragment.role === 'question')
-        ?? assembledEffectiveStem(store, q, all).find(fragment => fragment.role === 'question')
+      const f = preferredQuestionStem(store, q, q.stem, q.stem, pairing).find(fragment => fragment.role === 'question')
+        ?? assembledEffectiveStem(store, q, all, pairing).find(fragment => fragment.role === 'question')
         ?? q.stem[0];
       return f ? fragmentCropUrl(f, size) : null;
     };
@@ -642,8 +647,8 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const failed = job?.state === 'failed' || job?.state === 'interrupted';
       const questions: IntakeQuestion[] = (included.get(asset.id) ?? []).map(q => ({ id: q.itemId!, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), chapter: (() => { try { return categoryForItem(q.itemId!).chapter || '未分类'; } catch { return q.subject ?? '未分类'; } })(), thumb: cropOf(q, 'thumb') ?? `/s/img/item/${q.itemId}?s=thumb` }));
       const pendingQuestions = (pending.get(asset.id) ?? []).filter(q => !preview || !progressQuestion(preview, q));
-      const candidates: IntakeCandidate[] = pendingQuestions.map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...candidateDiagram(q.stem), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store) }));
-      if (preview) candidates.push(...previewCandidates(preview, all, intents, store));
+      const candidates: IntakeCandidate[] = pendingQuestions.map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...candidateDiagram(q.stem), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store, intakeContext) }));
+      if (preview) candidates.push(...previewCandidates(preview, all, intents, store, intakeContext));
       const state = processing ? (preview ? (preview.phase === 'located' ? 'located' : 'enriching') : 'finding') : failed ? 'failed' : other ? 'unsupported' : candidates.length ? 'needsPick' : 'done';
       const correct = all.filter(q => assetOf(q) === asset.id && markedRight(q)).length;
       const photoGrading = state === 'needsPick' && pendingQuestions.some(q => pendingIntake.grading.has(q.id));
@@ -677,7 +682,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const filedQuestions = photos.flatMap(photo => photo.questions);
     const filedByQuestion = new Map<string, string>();
     for (const question of listedQuestions) if (question.itemId) filedByQuestion.set(question.id, question.itemId);
-    const groups = buildIntakeGroups(store, listedQuestions, filedQuestions, filedByQuestion, pendingIntake);
+    const groups = buildIntakeGroups(store, listedQuestions, filedQuestions, filedByQuestion, pendingIntake, intakeContext);
     for (const group of groups) {
       for (const candidate of group.candidates) {
         // #216: right rows are offered too — the student decides what is filed, on the card and the photo list alike.

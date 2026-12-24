@@ -195,7 +195,8 @@ function pageFragments(store: MaterialStore, assetId: string): Fragment[] {
 }
 
 /** Explicit page kind tag when present; otherwise inferred from extracted fragment roles and cross-page stem asymmetry. */
-export function effectivePageKindOf(store: MaterialStore, assetId: string): CapturePageKind | null {
+export function effectivePageKindOf(store: MaterialStore, assetId: string, lookup?: PairingLookup): CapturePageKind | null {
+  if (lookup) return lookup.effectivePageKindOf(assetId);
   const explicit = pageKindOf(store, assetId);
   if (explicit) return explicit;
   const fragments = pageFragments(store, assetId);
@@ -317,7 +318,8 @@ function capturePages(store: MaterialStore, captureId: string): PairingPage[] {
   return capturePagesWithIds(store, captureId);
 }
 
-export function capturePairing(store: MaterialStore, captureId: string): SetPairing {
+export function capturePairing(store: MaterialStore, captureId: string, lookup?: PairingLookup): SetPairing {
+  if (lookup) return lookup.capturePairing(captureId);
   const count = store.db.prepare('SELECT count(*) AS n FROM material_asset WHERE owner_id=? AND capture_id=?').get(store.studentId, captureId) as { n: number };
   if (count.n < 2) return 'worksheet';
   return recognizePairing(capturePages(store, captureId));
@@ -336,10 +338,50 @@ function captureIdOfDocument(store: MaterialStore, documentId: string | null): s
   return row ? captureId : null;
 }
 
-export function questionInPairedSet(store: MaterialStore, question: { documentId: string | null }): boolean {
+export function questionInPairedSet(store: MaterialStore, question: { documentId: string | null }, lookup?: PairingLookup): boolean {
+  if (lookup) return lookup.questionInPairedSet(question);
   const captureId = captureIdOfDocument(store, question.documentId);
   if (!captureId) return false;
   return capturePairing(store, captureId) === 'paired';
+}
+
+/**
+ * Request-scoped, read-only memoization of the pairing lookups above (#383).
+ * A lookup lives only for one request: it is never persisted and never shared across
+ * requests, so a mutation between requests is always seen by the next lookup. Within
+ * one read-only request every memoized value equals a fresh uncached query.
+ */
+export interface PairingLookup {
+  captureIdOfDocument(documentId: string | null): string | null;
+  capturePairing(captureId: string): SetPairing;
+  questionInPairedSet(question: { documentId: string | null }): boolean;
+  effectivePageKindOf(assetId: string): CapturePageKind | null;
+}
+
+export function createPairingLookup(store: MaterialStore): PairingLookup {
+  const captureIds = new Map<string | null, string | null>();
+  const pairings = new Map<string, SetPairing>();
+  const pageKinds = new Map<string, CapturePageKind | null>();
+  const lookup: PairingLookup = {
+    captureIdOfDocument(documentId) {
+      if (!captureIds.has(documentId)) captureIds.set(documentId, captureIdOfDocument(store, documentId));
+      return captureIds.get(documentId) ?? null;
+    },
+    capturePairing(captureId) {
+      if (!pairings.has(captureId)) pairings.set(captureId, capturePairing(store, captureId));
+      return pairings.get(captureId)!;
+    },
+    questionInPairedSet(question) {
+      const captureId = lookup.captureIdOfDocument(question.documentId);
+      if (!captureId) return false;
+      return lookup.capturePairing(captureId) === 'paired';
+    },
+    effectivePageKindOf(assetId) {
+      if (!pageKinds.has(assetId)) pageKinds.set(assetId, effectivePageKindOf(store, assetId));
+      return pageKinds.get(assetId) ?? null;
+    },
+  };
+  return lookup;
 }
 
 /** The printed subpart of the stem, or of the mark/work when the stem was not in the upload. */
@@ -394,10 +436,10 @@ export function contextQuestions(question: QuestionBundle, siblings: readonly Qu
 }
 
 /** Marks that decide right/wrong. In a paired set the answer sheet wins when it has a mark. */
-export function decisiveMarks(store: MaterialStore, question: QuestionBundle): Fragment[] {
+export function decisiveMarks(store: MaterialStore, question: QuestionBundle, lookup?: PairingLookup): Fragment[] {
   const marks = question.teacherMarks;
-  if (!questionInPairedSet(store, question)) return marks;
-  const sheet = marks.filter(mark => effectivePageKindOf(store, mark.assetId) === 'answer_sheet');
+  if (!questionInPairedSet(store, question, lookup)) return marks;
+  const sheet = marks.filter(mark => effectivePageKindOf(store, mark.assetId, lookup) === 'answer_sheet');
   return sheet.length ? sheet : marks;
 }
 
@@ -411,15 +453,16 @@ export function decisiveIntakeAttempt(
   store: MaterialStore | undefined,
   question: QuestionBundle,
   readableWork: (fragment: Fragment) => boolean,
+  lookup?: PairingLookup,
 ): QuestionBundle['attempts'][number] | null {
   const withWork = question.attempts.filter(attempt =>
     attempt.fragments.some(fragment => fragment.role === 'student_work'),
   );
   if (!withWork.length) return null;
   let chosen: QuestionBundle['attempts'][number] | null = null;
-  if (store && questionInPairedSet(store, question)) {
+  if (store && questionInPairedSet(store, question, lookup)) {
     const sheetAttempts = withWork.filter(attempt =>
-      attempt.fragments.some(fragment => fragment.role === 'student_work' && effectivePageKindOf(store, fragment.assetId) === 'answer_sheet'),
+      attempt.fragments.some(fragment => fragment.role === 'student_work' && effectivePageKindOf(store, fragment.assetId, lookup) === 'answer_sheet'),
     );
     if (sheetAttempts.length > 0) chosen = sheetAttempts.length === 1 ? sheetAttempts[0]! : null;
     else chosen = withWork.length === 1 ? withWork[0]! : null;
@@ -443,11 +486,12 @@ export function preferredQuestionStem(
   question: { documentId: string | null },
   stem: readonly Fragment[],
   sourceStem: readonly Fragment[] = stem,
+  lookup?: PairingLookup,
 ): Fragment[] {
-  if (!questionInPairedSet(store, question)) return [...stem];
-  const hasPaperStem = sourceStem.some(fragment => fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId) === 'paper');
+  if (!questionInPairedSet(store, question, lookup)) return [...stem];
+  const hasPaperStem = sourceStem.some(fragment => fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId, lookup) === 'paper');
   if (!hasPaperStem) return [...stem];
-  return stem.filter(fragment => !(fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId) === 'answer_sheet'));
+  return stem.filter(fragment => !(fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId, lookup) === 'answer_sheet'));
 }
 
 export function assembledQuestionTexts(store: MaterialStore, question: QuestionBundle): string[] {
