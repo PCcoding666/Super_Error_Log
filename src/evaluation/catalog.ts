@@ -12,7 +12,7 @@ export interface EvaluationModel {
   rates: Record<EvaluationRegion, TokenRates>;
   settings: typeof EVALUATION_SETTINGS;
   sourceUrl: string;
-  verifiedDate: '2026-09-07';
+  verifiedDate: string;
 }
 
 export const EVALUATION_SETTINGS = {
@@ -52,6 +52,18 @@ export const MODEL_CATALOG = {
     settings: EVALUATION_SETTINGS,
     sourceUrl: 'https://help.aliyun.com/zh/model-studio/qwen3-8-flash',
     verifiedDate: '2026-09-07',
+  },
+  // issue #376：生产 strict json_schema 阶段（material_extract/verify/fast、explain、explainer）的默认模型。
+  // 北京按量价 10 / 30 为 Issue #376 核实的 DashScope 北京按量付费价；新加坡暂按北京同价参考（未单独核实）。
+  'qwen4-max': {
+    id: 'qwen4-max', multimodal: true,
+    rates: {
+      beijing: { inputCnyPerMillion: 10, outputCnyPerMillion: 30 },
+      singapore: { inputCnyPerMillion: 10, outputCnyPerMillion: 30 },
+    },
+    settings: EVALUATION_SETTINGS,
+    sourceUrl: 'https://help.aliyun.com/zh/model-studio/models',
+    verifiedDate: '2026-12-20',
   },
 } as const satisfies Record<string, EvaluationModel>;
 
