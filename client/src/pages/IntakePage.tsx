@@ -102,17 +102,17 @@ export function IntakePage(): ReactNode {
   const [filter, dispatchFilter] = useReducer(reduceUploadDayFilter, undefined, () => initialUploadDayFilter());
   const listParams = intakeListParams(filter);
   const filterKey = `${listParams.date ?? ''}\0${listParams.page ?? ''}`;
-  const activeFilterKey = useRef(filterKey);
-  activeFilterKey.current = filterKey;
+  const loadGeneration = useRef(0);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const { data, error, reload } = useLoad(async () => {
     const requested = filterKey;
+    const ticket = ++loadGeneration.current;
     try {
       const next = await api.intake(listParams);
-      if (activeFilterKey.current === requested) setErrorKey(null);
+      if (loadGeneration.current === ticket) setErrorKey(null);
       return next;
     } catch (caught) {
-      if (activeFilterKey.current === requested) setErrorKey(requested);
+      if (loadGeneration.current === ticket) setErrorKey(requested);
       throw caught;
     }
   }, [filterKey]);

@@ -207,6 +207,18 @@ test('#382 switching filter after prior failure clears stale failure while new q
     await expect(page.getByTestId('intake-loading-spinner')).toBeVisible();
     await held.shift()!.fulfill(failureFulfill);
     await expect(page.locator('.intake-status span')).toHaveText('暂时没读到录入记录');
+    // Out-of-order overlapping retries: if the newer retry fails before the older retry succeeds,
+    // the superseded older 200 must not clear errorKey and leave the page stuck on 正在查找….
+    await retry.click();
+    await expect.poll(() => held.length).toBe(1);
+    await retry.click();
+    await expect.poll(() => held.length).toBe(2);
+    const [olderRetry, newerRetry] = held.splice(0, 2);
+    await newerRetry!.fulfill(failureFulfill);
+    await expect(page.locator('.intake-status span')).toHaveText('暂时没读到录入记录');
+    await olderRetry!.fulfill(emptyFulfill);
+    await expect(page.locator('.intake-status span')).toHaveText('暂时没读到录入记录');
+    await expect(page.locator('.problem')).toBeVisible();
     // Switching day filter after a failed unfiltered load must show loading, not stale failure.
     await page.getByTestId('day-filter-toggle').click();
     await expect.poll(() => held.length).toBe(1);
