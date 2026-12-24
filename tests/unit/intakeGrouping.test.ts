@@ -274,6 +274,23 @@ describe('intake status line', () => {
     expect(intakeStatusText(statusInput({ listReady: false, counts: { failed: 3, finding: 2 } }))).toBe('正在查找…');
   });
 
+  it('#382: a failed load says 暂时没读到录入记录; loading keeps 正在查找…; ready empty still 还没有录入; uploading wins', () => {
+    // Not ready and not failed: still loading (initial load or day-filter switch).
+    expect(intakeStatusText(statusInput({ listReady: false, loadFailed: false }))).toBe('正在查找…');
+    // Not ready and failed: report the failure instead of pretending to search or claiming empty.
+    expect(intakeStatusText(statusInput({ listReady: false, loadFailed: true }))).toBe('暂时没读到录入记录');
+    expect(intakeStatusText(statusInput({ listReady: false, loadFailed: true, counts: { failed: 3, finding: 2 }, expanded: 4 })))
+      .toBe('暂时没读到录入记录');
+    // A ready (successful) empty list is never overridden by a stale loadFailed flag.
+    expect(intakeStatusText(statusInput({ listReady: true, loadFailed: true, expanded: 0 }))).toBe('还没有录入');
+    expect(intakeStatusText(statusInput({ listReady: true, loadFailed: true, expanded: 2 }))).toBe('这一批没有新增错题');
+    // Uploading still takes priority over the failure copy.
+    expect(intakeStatusText(statusInput({ pendingUploads: 1, uploadsRemaining: 1, listReady: false, loadFailed: true })))
+      .toBe('正在上传 · 还剩 1 张');
+    // Backward compatibility: callers that omit loadFailed keep the old loading copy.
+    expect(intakeStatusText(statusInput({ listReady: false }))).toBe('正在查找…');
+  });
+
   it('status precedence: uploading beats counts; counts+found combine; counts+busy stay counts only', () => {
     // Uploading wins even with counts and a found result present.
     expect(intakeStatusText(statusInput({ pendingUploads: 2, uploadsRemaining: 1, counts: { failed: 1, finding: 0 }, found: 3, expanded: 4 })))
