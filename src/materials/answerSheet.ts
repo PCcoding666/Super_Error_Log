@@ -97,20 +97,18 @@ function inferCrossPageSides(pages: readonly PairingPage[]): Array<CapturePageKi
   const stats = pages.map(page => {
     const stemMaxChars = new Map<string, number>();
     const bareOnly = new Map<string, boolean>();
-    const stemNumbers = new Set<string>();
     for (const fragment of page.fragments ?? []) {
       if (fragment.role !== 'question') continue;
       if (fragment.uncertainties?.includes('role_mismatch')) continue;
       const num = canonicalQuestionNumber(fragment.number);
       if (num === null) continue;
-      stemNumbers.add(num);
       const key = `${num}\0${normalizeSubpart(fragment.subpart) ?? ''}`;
       const text = (fragment.text ?? '').trim();
       stemMaxChars.set(key, Math.max(stemMaxChars.get(key) ?? 0, text.length));
       bareOnly.set(key, (bareOnly.get(key) ?? true) && isBareHeaderShell(text));
     }
     const hasWorkOrMark = page.roles.some(role => role === 'student_work' || role === 'teacher_mark' || role === 'correction');
-    return { stemMaxChars, bareOnly, stemNumbers, hasWorkOrMark };
+    return { stemMaxChars, bareOnly, hasWorkOrMark };
   });
 
   const clearlyShorter = (aIndex: number, bIndex: number, key: string): boolean => {
@@ -127,22 +125,27 @@ function inferCrossPageSides(pages: readonly PairingPage[]): Array<CapturePageKi
     if (!own.stemMaxChars.size) return null;
     let shorterKeys = 0;
     let longerKeys = 0;
-    const coveredNumbers = new Set<string>();
+    const coveredKeys = new Set<string>();
     for (const key of own.stemMaxChars.keys()) {
       let isShorter = false;
       let isLonger = false;
-      const num = key.split('\0')[0]!;
+      const sep = key.indexOf('\0');
+      const num = key.slice(0, sep);
+      const subpart = key.slice(sep + 1);
+      const allowParentCover = subpart !== '' && Boolean(own.bareOnly.get(key));
       for (let other = 0; other < pages.length; other++) {
         if (other === index || !pages[other]!.fragments?.length) continue;
-        if (stats[other]!.stemNumbers.has(num)) coveredNumbers.add(num);
+        if (stats[other]!.stemMaxChars.has(key) || (allowParentCover && stats[other]!.stemMaxChars.has(`${num}\0`))) {
+          coveredKeys.add(key);
+        }
         if (clearlyShorter(index, other, key)) isShorter = true;
         if (clearlyShorter(other, index, key)) isLonger = true;
       }
       if (isShorter) shorterKeys++;
       if (isLonger) longerKeys++;
     }
-    const allNumbersCovered = coveredNumbers.size === own.stemNumbers.size;
-    if (own.hasWorkOrMark && allNumbersCovered && shorterKeys > 0 && longerKeys === 0) return 'answer_sheet';
+    const allKeysCovered = coveredKeys.size === own.stemMaxChars.size;
+    if (own.hasWorkOrMark && allKeysCovered && shorterKeys > 0 && longerKeys === 0) return 'answer_sheet';
     if (longerKeys > 0 && shorterKeys === 0) return 'paper';
     return null;
   });

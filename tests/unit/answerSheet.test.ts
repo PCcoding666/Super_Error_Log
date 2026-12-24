@@ -226,6 +226,50 @@ describe('#381 recognizePairing mixed pages', () => {
       },
     ])).toBe('worksheet');
   });
+
+  it('requires every (number, subpart) stem key to be covered so a shorter 16(1) continuation plus uncovered 16(2) stays worksheet', () => {
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question'],
+        fragments: [
+          { role: 'question', number: '16', subpart: '(1)', text: '16.(1) 合成长题干：已知几何与代数条件以及多步说明，证明两三角形全等并求边长。' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '16', subpart: '(1)', text: '16.(1) 续：写出结论。' },
+          { role: 'question', number: '16', subpart: '(2)', text: '16.(2) 独立第二小问：求动点满足面积最小时的坐标。' },
+          { role: 'teacher_mark', number: '16', subpart: '(2)', text: '×' },
+        ],
+      },
+    ])).toBe('worksheet');
+  });
+
+  it('still allows bare subpart headers on an answer sheet when covered by the parent paper question stem', () => {
+    expect(recognizePairing([
+      {
+        pageKind: null,
+        roles: ['question'],
+        fragments: [
+          { role: 'question', number: '16', text: '16.（9分）合成完整大题题干，包含（1）求解析式；（2）求面积最大值。' },
+        ],
+      },
+      {
+        pageKind: null,
+        roles: ['question', 'student_work', 'teacher_mark'],
+        fragments: [
+          { role: 'question', number: '16', text: '16.（9分）' },
+          { role: 'question', number: '16', subpart: '(1)', text: '（1）' },
+          { role: 'student_work', number: '16', subpart: '(1)', text: '合成作答一' },
+          { role: 'question', number: '16', subpart: '(2)', text: '（2）' },
+          { role: 'teacher_mark', number: '16', subpart: '(2)', text: '×' },
+        ],
+      },
+    ])).toBe('paired');
+  });
 });
 
 describe('#381 previewDiagrams canonical number', () => {
