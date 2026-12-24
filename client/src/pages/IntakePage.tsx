@@ -101,7 +101,21 @@ export function IntakePage(): ReactNode {
   const uploads = useUploads();
   const [filter, dispatchFilter] = useReducer(reduceUploadDayFilter, undefined, () => initialUploadDayFilter());
   const listParams = intakeListParams(filter);
-  const { data, error, reload } = useLoad(() => api.intake(listParams), [listParams.date ?? '', listParams.page ?? '']);
+  const filterKey = `${listParams.date ?? ''}\0${listParams.page ?? ''}`;
+  const loadGeneration = useRef(0);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
+  const { data, error, reload } = useLoad(async () => {
+    const requested = filterKey;
+    const ticket = ++loadGeneration.current;
+    try {
+      const next = await api.intake(listParams);
+      if (loadGeneration.current === ticket) setErrorKey(null);
+      return next;
+    } catch (caught) {
+      if (loadGeneration.current === ticket) setErrorKey(requested);
+      throw caught;
+    }
+  }, [filterKey]);
   // #288: 重进录入页沿用本次应用内存里学生自己的勾选；硬刷新 / 新标签从空开始，旧题不会被自动勾回。
   const [storedPicks, setPicked] = useState(() => intakePickMemory.picksSnapshot());
   const namespace = data?.mode === 'materials' ? data.draftNamespace : data?.mode;
@@ -214,6 +228,17 @@ export function IntakePage(): ReactNode {
   const batchSize = uploadedIds.size + uploads.filter(entry => !entry.photoId).length;
   // 筛选切换后，上一份结果（全部或另一天）先不要当成这一次的列表。
   const listReady = intakeResponseMatches(filter, data);
+  // #382: 列表没就绪时区分「还在加载」和「加载失败」。error 按当前筛选键归属，避免旧查询的错误污染新筛选；
+  // retrying 按重试序号守卫，连点「再试一次」不会提前清除；3 秒后台轮询不走这里，不引起状态行闪烁。
+  const retryTicket = useRef(0);
+  const [retrying, setRetrying] = useState(false);
+  const currentError = error && errorKey === filterKey ? error : null;
+  const loadFailed = !listReady && !!currentError && !retrying;
+  const retryLoad = (): void => {
+    const ticket = ++retryTicket.current;
+    setRetrying(true);
+    void reload().finally(() => { if (retryTicket.current === ticket) setRetrying(false); });
+  };
   const sourcePhotos: IntakePhoto[] = (listReady ? data?.photos : []) ?? [];
   const photos: IntakePhoto[] = hiddenCandidates.size || hiddenQuestions.size
     ? sourcePhotos.map(photo => {
@@ -238,10 +263,13 @@ export function IntakePage(): ReactNode {
   // the subtitle must say so instead of claiming 已加入错题本.
   const pendingWrong = current.reduce((n, photo) => n + photo.candidates.filter(candidate => !candidate.submitted && isFocusVerdict(readVerdict(candidate.verdict))).length, 0);
   const pendingUploads = uploads.filter(entry => !entry.photoId);
+  // #382: 初次加载（或筛选切换）还没结果、也没失败时给一个加载指示，不再误报「还没有录入」。
+  const initialLoading = !listReady && !loadFailed && pendingUploads.length === 0;
   const statusText = intakeStatusText({
     pendingUploads: pendingUploads.length,
     uploadsRemaining: pendingUploads.filter(entry => entry.state !== 'failed').length,
     listReady,
+    loadFailed,
     dayFilter: filter.enabled,
     busy,
     counts: intakeActionableCounts(photos, uploadedIds),
@@ -867,7 +895,10 @@ export function IntakePage(): ReactNode {
     <IonContent fullscreen className="intake" ref={setContent}>
       <div className="intake-top">
         <h1 ref={setHeaderTitle}>录入</h1>
-        <p className="muted" role="status">{statusText}</p>
+        <p className="muted intake-status" role="status">
+          {initialLoading ? <IonSpinner name="lines-small" aria-hidden="true" data-testid="intake-loading-spinner" /> : null}
+          <span>{statusText}</span>
+        </p>
       </div>
       <IonList inset lines="full" className="intake-filter">
         <IonItem>
@@ -889,8 +920,8 @@ export function IntakePage(): ReactNode {
         </IonItem>)}
         {pendingUploads.some(entry => entry.state === 'failed' && entry.retryable) ? <IonItem lines="none"><IonButton slot="end" fill="clear" onClick={() => uploader.retry()} data-testid="upload-retry">再试一次</IonButton></IonItem> : null}
       </IonList> : null}
-      {error ? <Problem message={error.message} requestId={error.requestId} onRetry={() => void reload()} /> : null}
-      {filter.enabled && listReady && !busy && !photos.length && !error ? <div className="intake-day-empty" data-testid="day-filter-empty">
+      {currentError ? <Problem message={currentError.message} requestId={currentError.requestId} onRetry={retryLoad} /> : null}
+      {filter.enabled && listReady && !busy && !photos.length && !currentError ? <div className="intake-day-empty" data-testid="day-filter-empty">
         <b>这一天没有上传的材料</b>
         <p>换一天看看，或关掉筛选看全部。</p>
       </div> : null}

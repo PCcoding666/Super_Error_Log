@@ -49,7 +49,7 @@ describe('新加坡自然日', () => {
     const filtered = { filter: { date: '2026-11-04' }, page: 0 };
     expect(intakeResponseMatches({ enabled: false, day: '2026-11-04', page: 0 }, filtered)).toBe(false);
     expect(intakeResponseMatches({ enabled: false, day: '2026-11-04', page: 0 }, {})).toBe(true);
-    expect(intakeResponseMatches({ enabled: false, day: '2026-11-04', page: 0 }, null)).toBe(true);
+    expect(intakeResponseMatches({ enabled: false, day: '2026-11-04', page: 0 }, null)).toBe(false);
     expect(intakeResponseMatches(today, null)).toBe(false);
     expect(intakeResponseMatches({ ...today, page: 1 }, filtered)).toBe(false);
     expect(intakeResponseMatches(today, filtered)).toBe(true);
