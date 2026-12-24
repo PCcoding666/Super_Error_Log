@@ -4,7 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { newId } from '../db/connection.js';
 import { validateBox } from '../media/images.js';
 import { answersConflict, projectImportedFragment } from './answers.js';
-import { preferredQuestionStem } from './answerSheet.js';
+import { createPairingLookup, preferredQuestionStem, type PairingLookup } from './answerSheet.js';
 import { diagramCovers, effectiveSubject, invalidateLinkDependencies, resolveQuestionId } from './queries.js';
 import type { Fragment, Grade, LinkChange, LinkTarget, QuestionBundle, ReferenceAnswer } from './contracts.js';
 
@@ -91,12 +91,13 @@ export class MaterialStore {
     });
   }
 
-  listQuestions(): QuestionBundle[] {
+  listQuestions(lookup?: PairingLookup): QuestionBundle[] {
     const rows=this.db.prepare(`SELECT q.id FROM material_question q WHERE q.owner_id=? AND NOT EXISTS (SELECT 1 FROM material_legacy_map m WHERE m.owner_id=q.owner_id AND m.source_kind='question_alias' AND m.source_key=q.id) ORDER BY q.created_at,q.id`).all(this.studentId) as {id:string}[];
-    return rows.map(row=>this.getQuestion(row.id)!);
+    const pairing = lookup ?? createPairingLookup(this);
+    return rows.map(row=>this.getQuestion(row.id, pairing)!);
   }
 
-  getQuestion(id: string): QuestionBundle | null {
+  getQuestion(id: string, lookup?: PairingLookup): QuestionBundle | null {
     id=resolveQuestionId(this,id);
     const row=this.db.prepare('SELECT * FROM material_question WHERE owner_id=? AND id=?').get(this.studentId,id) as QuestionRow|undefined;
     if (!row) return null;
@@ -115,7 +116,7 @@ export class MaterialStore {
     const grades=this.db.prepare(`SELECT g.content_json,g.stale FROM material_grade g JOIN material_attempt a ON a.owner_id=g.owner_id AND a.id=g.attempt_id WHERE g.owner_id=? AND a.question_id=? AND NOT EXISTS (
       SELECT 1 FROM material_grade n WHERE n.owner_id=g.owner_id AND n.id=g.id AND n.revision>g.revision) ORDER BY g.id`).all(this.studentId,id) as {content_json:string;stale:number}[];
     const missing:QuestionBundle['missing']=[];
-    const effectiveStem=preferredQuestionStem(this,{documentId:row.document_id},stem);
+    const effectiveStem=preferredQuestionStem(this,{documentId:row.document_id},stem,stem,lookup);
     if (!effectiveStem.some(f=>f.role==='question'&&f.text.trim())) missing.push('stem');
     if (effectiveStem.some(f=>f.role==='question'&&f.requiresDiagram&&!effectiveStem.some(d=>diagramCovers(f,d)))) missing.push('diagram');
     if (!attempts.some(a=>a.fragments.some(f=>f.role==='student_work'))) missing.push('work');

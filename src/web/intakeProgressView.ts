@@ -1,7 +1,7 @@
-import { canonicalQuestionNumber } from '../materials/answerSheet.js';
+import { canonicalQuestionNumber, type PairingLookup } from '../materials/answerSheet.js';
 import type { Fragment, QuestionBundle } from '../materials/contracts.js';
 import { fragmentCropUrl } from '../materials/displayDerivatives.js';
-import { intakeVerdict } from '../materials/grading.js';
+import { intakeVerdict, type IntakeEvalContext } from '../materials/grading.js';
 import type { SavedIntakeProgress } from '../materials/intakeProgress.js';
 import type { MaterialStore } from '../materials/store.js';
 import { verifiedMaterialStem } from '../materials/learning.js';
@@ -30,12 +30,12 @@ export function candidateDiagram(stem: readonly Fragment[], preview?: Fragment):
   return {};
 }
 
-export function previewStatus(progress: SavedIntakeProgress, fragment: Fragment, question?: QuestionBundle, store?: MaterialStore): NonNullable<IntakeCandidate['status']> {
-  if (question && verifiedMaterialStem(question, progress.extraction.fragments.filter(f => (f.role === 'question' || f.role === 'diagram') && (f.fragmentId === fragment.fragmentId || (canonicalQuestionNumber(f.number) !== null && canonicalQuestionNumber(f.number) === canonicalQuestionNumber(fragment.number)))), store)) return 'verified';
+export function previewStatus(progress: SavedIntakeProgress, fragment: Fragment, question?: QuestionBundle, store?: MaterialStore, lookup?: PairingLookup): NonNullable<IntakeCandidate['status']> {
+  if (question && verifiedMaterialStem(question, progress.extraction.fragments.filter(f => (f.role === 'question' || f.role === 'diagram') && (f.fragmentId === fragment.fragmentId || (canonicalQuestionNumber(f.number) !== null && canonicalQuestionNumber(f.number) === canonicalQuestionNumber(fragment.number)))), store, lookup)) return 'verified';
   if (['failed', 'interrupted'].includes(progress.jobState) || fragment.check === 'failed' || fragment.check === 'low' || progress.phase === 'done') return 'needs_review';
   return fragment.text || progress.phase === 'enriching' ? 'verifying' : 'preliminary';
 }
-export function previewCandidates(progress: SavedIntakeProgress, questions: QuestionBundle[], intents: Map<string, boolean>, store?: MaterialStore): IntakeCandidate[] {
+export function previewCandidates(progress: SavedIntakeProgress, questions: QuestionBundle[], intents: Map<string, boolean>, store?: MaterialStore, context?: IntakeEvalContext): IntakeCandidate[] {
   if (unsupportedSubject(progress.extraction.document.subject)) return [];
   const dismissed = new Set(progress.dismissed ?? []);
   return progress.extraction.fragments.filter(f => selectableQuestion(f) && !dismissed.has(f.fragmentId) && !coveredOptionRow(f, progress.extraction.fragments)).flatMap(fragment => {
@@ -45,8 +45,8 @@ export function previewCandidates(progress: SavedIntakeProgress, questions: Ques
     return [{ id: `${fragment.fragmentId}:${progress.extraction.revision}`, label: questionLabel(fragment.number),
       excerpt: fragment.text.slice(0, 60), crop: previewCrop(fragment, 'list'),
       ...candidateDiagram(progress.extraction.fragments, fragment),
-      status: previewStatus(progress, fragment, q, store), submitted: progress.selected.includes(fragment.fragmentId),
-      sourceKey: fragmentSourceKey(fragment), ...intakeVerdict(q, store) }];
+      status: previewStatus(progress, fragment, q, store, context?.pairing), submitted: progress.selected.includes(fragment.fragmentId),
+      sourceKey: fragmentSourceKey(fragment), ...intakeVerdict(q, store, context) }];
   });
 }
 export function photoProgress(progress: SavedIntakeProgress): NonNullable<IntakePhoto['progress']> {
