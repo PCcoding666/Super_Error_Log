@@ -226,10 +226,13 @@ export function effectivePageKindOf(store: MaterialStore, assetId: string): Capt
  */
 function mixedPageKind(store: MaterialStore, captureId: string, assetId: string, fragments: readonly Fragment[]): CapturePageKind | null {
   const byNumber = new Map<string, Fragment[]>();
+  const byKey = new Map<string, Fragment[]>();
   for (const fragment of fragments) {
     const number = canonicalQuestionNumber(fragment.number);
     if (number === null) continue;
     byNumber.set(number, [...(byNumber.get(number) ?? []), fragment]);
+    const key = `${number}\0${normalizeSubpart(fragment.subpart) ?? ''}`;
+    byKey.set(key, [...(byKey.get(key) ?? []), fragment]);
   }
   const stemNumbers = [...byNumber.entries()].filter(([, items]) => items.some(f => f.role === 'question')).map(([number]) => number);
   const withStem = stemNumbers.length;
@@ -238,7 +241,11 @@ function mixedPageKind(store: MaterialStore, captureId: string, assetId: string,
   const markedNumbers = [...byNumber.values()].filter(items => items.some(f => f.role === 'teacher_mark')).length;
   if (stemlessWorkOrMark > withStem) return 'answer_sheet';
   if (!(withStem > 0 && stemlessWorkOrMark === 0)) return null;
-  // Collect question stems from paper siblings (tagged paper, or untagged paper-like roles).
+  const stemKeys = [...byKey.entries()]
+    .filter(([, items]) => items.some(f => f.role === 'question' && !f.uncertainties?.includes('role_mismatch')))
+    .map(([key]) => key);
+  if (!stemKeys.length) return null;
+  // Collect question stems from paper siblings (tagged paper, or untagged paper-like roles), keyed by (number, normalizedSubpart).
   const paperStems = new Map<string, string[]>();
   const siblings = store.db.prepare('SELECT id, hints_json FROM material_asset WHERE owner_id=? AND capture_id=? AND id!=?').all(store.studentId, captureId, assetId) as { id: string; hints_json: string }[];
   for (const sibling of siblings) {
@@ -248,21 +255,43 @@ function mixedPageKind(store: MaterialStore, captureId: string, assetId: string,
     const isPaper = pageKind === 'paper' || (pageKind === null && pageLooksLikePaper(siblingFragments.map(f => f.role)));
     if (!isPaper) continue;
     for (const fragment of siblingFragments) {
-      if (fragment.role !== 'question') continue;
+      if (fragment.role !== 'question' || fragment.uncertainties?.includes('role_mismatch')) continue;
       const number = canonicalQuestionNumber(fragment.number);
       if (number === null) continue;
-      paperStems.set(number, [...(paperStems.get(number) ?? []), fragment.text]);
+      const key = `${number}\0${normalizeSubpart(fragment.subpart) ?? ''}`;
+      paperStems.set(key, [...(paperStems.get(key) ?? []), fragment.text]);
     }
   }
-  const overlaps = stemNumbers.filter(number => paperStems.has(number));
-  const allOverlap = overlaps.length === stemNumbers.length;
-  const workedOrMarked = (number: string) => (byNumber.get(number) ?? []).some(f => f.role === 'student_work' || f.role === 'teacher_mark');
-  const allWorked = stemNumbers.every(workedOrMarked);
-  const shorterReprint = (number: string) => {
-    const paperTexts = paperStems.get(number) ?? [];
+  const paperTextsFor = (key: string): string[] => {
+    const exact = paperStems.get(key);
+    if (exact?.length) return exact;
+    const sep = key.indexOf('\0');
+    const num = key.slice(0, sep);
+    const subpart = key.slice(sep + 1);
+    if (subpart === '') return [];
+    const ownQuestions = (byKey.get(key) ?? []).filter(f => f.role === 'question' && !f.uncertainties?.includes('role_mismatch'));
+    if (ownQuestions.length > 0 && ownQuestions.every(f => isBareHeaderShell(f.text))) {
+      return paperStems.get(`${num}\0`) ?? [];
+    }
+    return [];
+  };
+  const overlaps = stemKeys.filter(key => paperTextsFor(key).length > 0);
+  const allOverlap = overlaps.length === stemKeys.length;
+  const workedOrMarked = (key: string) => {
+    const sep = key.indexOf('\0');
+    const num = key.slice(0, sep);
+    const subpart = key.slice(sep + 1);
+    const items = subpart === '' ? (byNumber.get(num) ?? []) : (byKey.get(key) ?? []);
+    return items.some(f => f.role === 'student_work' || f.role === 'teacher_mark');
+  };
+  const allWorked = stemKeys.every(workedOrMarked);
+  const shorterReprint = (key: string) => {
+    const paperTexts = paperTextsFor(key);
     if (!paperTexts.length) return false;
     const longest = Math.max(...paperTexts.map(text => text.trim().length));
-    return (byNumber.get(number) ?? []).filter(f => f.role === 'question').every(f => f.text.trim().length < longest);
+    return (byKey.get(key) ?? [])
+      .filter(f => f.role === 'question' && !f.uncertainties?.includes('role_mismatch'))
+      .every(f => f.text.trim().length < longest);
   };
   const allShorterReprints = overlaps.length > 0 && overlaps.every(shorterReprint);
   if (allOverlap && (allWorked || allShorterReprints)) return 'answer_sheet';

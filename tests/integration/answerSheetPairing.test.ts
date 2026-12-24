@@ -698,4 +698,27 @@ describe('#381 multi-page paper + answer-sheet pairing', () => {
     // previewStatus passes only the current answer-sheet page's expected fragments; verifiedMaterialStem must still pass.
     expect(verifiedMaterialStem(fromList, [sheetStem], f.store)).toBe(true);
   });
+
+  it('codex review regression: mixedPageKind fallback in an already-paired capture keeps uncovered subpart 16(2) page null and preserves 16(1) continuation', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 3, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 3, pageKind: 'answer_sheet' });
+    const mixed = await upload(f, 'm.jpg', '#ccc', { captureMode: 'multi', pageIndex: 3, pageCount: 3 });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '16.(1) 合成长题干：已知几何与代数条件以及多步说明，求边长。', '16', '(1)', 0),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'student_work', '合成答题卡作答', '16', '(1)', 0),
+    ], 2);
+    const M = extraction(mixed.assetId, [
+      fragment(f.uploads, mixed.assetId, 'question', '16.(1) 续：写出结论。', '16', '(1)', 0),
+      fragment(f.uploads, mixed.assetId, 'question', '16.(2) 独立第二小问：求动点坐标。', '16', '(2)', 1),
+      fragment(f.uploads, mixed.assetId, 'teacher_mark', '×', '16', '(2)', 2),
+    ], 3);
+    await run(f, [P, S, M], paper.job.id);
+    expect(capturePairing(f.store, f.captureId)).toBe('paired');
+    expect(effectivePageKindOf(f.store, mixed.assetId)).toBeNull();
+    const q16_1 = f.store.listQuestions().find(q => q.number === '16' && q.stem.some(s => s.subpart === '(1)'))!;
+    expect(preferredQuestionStem(f.store, q16_1, q16_1.stem).some(s => s.assetId === mixed.assetId)).toBe(true);
+  });
 });
