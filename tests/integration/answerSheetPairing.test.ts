@@ -718,7 +718,11 @@ describe('#381 multi-page paper + answer-sheet pairing', () => {
     await run(f, [P, S, M], paper.job.id);
     expect(capturePairing(f.store, f.captureId)).toBe('paired');
     expect(effectivePageKindOf(f.store, mixed.assetId)).toBeNull();
-    const q16_1 = f.store.listQuestions().find(q => q.number === '16' && q.stem.some(s => s.subpart === '(1)'))!;
-    expect(preferredQuestionStem(f.store, q16_1, q16_1.stem).some(s => s.assetId === mixed.assetId)).toBe(true);
+    const all = f.store.listQuestions();
+    const paperQ16_1 = all.find(q => q.number === '16' && q.stem.some(s => s.assetId === paper.assetId && s.subpart === '(1)'))!;
+    const mixedQ16_1 = all.find(q => q.number === '16' && q.stem.some(s => s.assetId === mixed.assetId && s.subpart === '(1)'))!;
+    expect(paperQ16_1).toBeDefined();
+    expect(mixedQ16_1).toBeDefined();
+    expect(preferredQuestionStem(f.store, mixedQ16_1, [...paperQ16_1.stem, ...mixedQ16_1.stem]).some(s => s.assetId === mixed.assetId)).toBe(true);
   });
 });
