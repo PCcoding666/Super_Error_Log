@@ -29,6 +29,7 @@ import { presentActionSheet } from '../lib/sheets';
 import { useLoad, useUploads } from '../lib/hooks';
 import { useHeaderCollapse } from '../lib/useHeaderCollapse';
 import { uploader } from '../lib/uploader';
+import { createIntakeRefresh } from '../lib/intakeRefresh';
 
 function timeLabel(iso: string): string {
   const date = new Date(iso);
@@ -103,10 +104,14 @@ export function IntakePage(): ReactNode {
   const listParams = intakeListParams(filter);
   const filterKey = `${listParams.date ?? ''}\0${listParams.page ?? ''}`;
   const loadGeneration = useRef(0);
+  // #393: 定时刷新交给 intakeRefresh 调度：在途读 / 串行上传占线时让路。reload 经 ref 永远取当前筛选。
+  const reloadRef = useRef<() => Promise<void>>(async () => {});
+  const [refresh] = useState(() => createIntakeRefresh({ reload: () => reloadRef.current() }));
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const { data, error, reload } = useLoad(async () => {
     const requested = filterKey;
     const ticket = ++loadGeneration.current;
+    refresh.loadStarted();
     try {
       const next = await api.intake(listParams);
       if (loadGeneration.current === ticket) setErrorKey(null);
@@ -114,8 +119,11 @@ export function IntakePage(): ReactNode {
     } catch (caught) {
       if (loadGeneration.current === ticket) setErrorKey(requested);
       throw caught;
+    } finally {
+      refresh.loadEnded();
     }
   }, [filterKey]);
+  reloadRef.current = reload;
   // #288: 重进录入页沿用本次应用内存里学生自己的勾选；硬刷新 / 新标签从空开始，旧题不会被自动勾回。
   const [storedPicks, setPicked] = useState(() => intakePickMemory.picksSnapshot());
   const namespace = data?.mode === 'materials' ? data.draftNamespace : data?.mode;
@@ -223,7 +231,24 @@ export function IntakePage(): ReactNode {
   // 传完的照片会留在队列里直到点「完成」。只有全部列表或今天的第一页一定会收录它。
   const awaitingUpload = intakeWaitsForUpload(filter) && uploads.some(entry => entry.state === 'succeeded' && !!entry.photoId && !data?.photos.some(photo => photo.id === entry.photoId));
   const busy = !!data?.busy || uploading || awaitingUpload;
-  useEffect(() => { if (!busy) return; const timer = setInterval(() => { void reload(); }, 3000); return () => clearInterval(timer); }, [busy, reload]);
+  // #393: 串行上传阶段（哪怕只剩一张）定时刷新让路给 POST；backoff / failed 不占线，重试间隙照常刷新。
+  const sending = uploads.some(entry => entry.state === 'queued' || entry.state === 'preparing' || entry.state === 'uploading');
+  useEffect(() => { refresh.update({ busy, sending }); }, [refresh, busy, sending]);
+  useEffect(() => () => refresh.dispose(), [refresh]);
+  useEffect(() => {
+    const onVisibility = (): void => { if (document.visibilityState === 'visible') refresh.foreground(); };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [refresh]);
+  // 上传拿到回执的那一刻要一份新读；首份快照不算，避免挂载时重复读。
+  const seenSucceeded = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const current = new Set(uploads.filter(entry => entry.state === 'succeeded').map(entry => entry.key));
+    const previous = seenSucceeded.current;
+    seenSucceeded.current = current;
+    if (!previous) return;
+    for (const key of current) if (!previous.has(key)) { refresh.uploadSettled(); break; }
+  }, [uploads, refresh]);
 
   const batchSize = uploadedIds.size + uploads.filter(entry => !entry.photoId).length;
   // 筛选切换后，上一份结果（全部或另一天）先不要当成这一次的列表。

@@ -373,7 +373,8 @@ export class Uploader {
     return slot.id;
   }
   private async send(entry: UploadEntry): Promise<{ photoId: string; duplicate: boolean }> {
-    const onProgress = (p: number): void => { entry.progress = p; entry.message = p >= 100 ? '上传完成，正在处理照片…' : `正在上传 ${p}%`; this.emit(); };
+    // #393: 字节传完（100%）只是「已发送」，服务器回执（ack）才算上传成功；文案不再提前说「上传完成」。
+    const onProgress = (p: number): void => { entry.progress = p; entry.message = p >= 100 ? '已发送，等待服务器确认…' : `正在上传 ${p}%`; this.emit(); };
     const mode = await this.resolveMode();
     const hintsJson = JSON.stringify(entry.hints);
     if (mode.kind === 'legacy') {

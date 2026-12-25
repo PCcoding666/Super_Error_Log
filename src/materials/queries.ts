@@ -71,7 +71,11 @@ export function readQuestion(store: MaterialStore, questionId: string, lookup?: 
  * Historical checkpoints without the trusted original source hash remain low. Raw evidence is never rewritten.
  */
 export function effectiveFragmentCheck(store:MaterialStore,questionId:string,fragmentId:string):Fragment['check'] {
-  const q=readQuestion(store,questionId); if (!q) return 'unchecked';
+  const q=readQuestion(store,questionId);
+  return q ? checkLoadedFragment(store,q,fragmentId) : 'unchecked';
+}
+
+function checkLoadedFragment(store:MaterialStore,q:QuestionBundle,fragmentId:string):Fragment['check'] {
   const f=[...q.stem,...q.attempts.flatMap(a=>a.fragments),...q.teacherMarks].find(fragment=>fragment.fragmentId===fragmentId);
   if (!f) return 'unchecked';
   if (f.check!=='low'||f.role!=='question'||!f.requiresDiagram||!f.uncertainties.length||f.uncertainties.some(u=>u!=='missing_diagram')||!q.stem.some(d=>diagramCovers(f,d))) return f.check;
@@ -96,11 +100,31 @@ export function effectiveFragmentCheck(store:MaterialStore,questionId:string,fra
   return f.check;
 }
 
+/** Request-scoped stem memo (#393). Keyed by bundle/context-array object identity, so it can
+ * never serve a stale result across requests: each request loads fresh bundles. Only valid while
+ * the store is not mutated and the same pairing lookup is used (the read-only GET intake path).
+ * Callers must treat returned arrays as read-only. */
+export interface StemMemo {
+  readonly effective: WeakMap<QuestionBundle, Fragment[]>;
+  readonly assembled: WeakMap<readonly QuestionBundle[], WeakMap<QuestionBundle, Fragment[]>>;
+}
+export function createStemMemo(): StemMemo {
+  return { effective: new WeakMap(), assembled: new WeakMap() };
+}
+
 /** Derived action input only: retain raw extraction/history in storage. The sole promoted case
  * is association-only missing_diagram backed by effectiveFragmentCheck's durable provenance.
  * Reuses an already-loaded bundle (#383): no second readQuestion/getQuestion on q.id. */
-export function effectiveQuestionStemFor(store:MaterialStore,q:QuestionBundle,lookup?:PairingLookup):Fragment[] {
- return preferredQuestionStem(store,q,q.stem,q.stem,lookup).map(f=>f.check==='low'&&effectiveFragmentCheck(store,q.id,f.fragmentId)==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f));
+export function effectiveQuestionStemFor(store:MaterialStore,q:QuestionBundle,lookup?:PairingLookup,memo?:StemMemo):Fragment[] {
+ const cached=memo?.effective.get(q); if (cached) return cached;
+ // Only a read-only intake request supplies a memo. Other callers may hold a stale bundle.
+ const stem=preferredQuestionStem(store,q,q.stem,q.stem,lookup).map((f):Fragment=>{
+  if(f.check!=='low')return structuredClone(f);
+  const check=memo?checkLoadedFragment(store,q,f.fragmentId):effectiveFragmentCheck(store,q.id,f.fragmentId);
+  return check==='passed'?{...f,check:'passed',uncertainties:[]}:structuredClone(f);
+ });
+ memo?.effective.set(q,stem);
+ return stem;
 }
 export function effectiveQuestionStem(store:MaterialStore,questionId:string):Fragment[] {
  const q=readQuestion(store,questionId);if(!q)throw new Error('question not found');
@@ -111,19 +135,29 @@ export function effectiveQuestionStem(store:MaterialStore,questionId:string):Fra
  * Stem fragments with parent context stems prepended for paired sets (paper + answer sheet).
  * Keeps fragment order and deduplicates by fragmentId.
  */
-export function assembledEffectiveStem(store:MaterialStore,question:QuestionBundle,allQuestions?:readonly QuestionBundle[],lookup?:PairingLookup):Fragment[] {
- const own=effectiveQuestionStemFor(store,question,lookup);
- if(!questionInPairedSet(store,question,lookup))return own;
+export function assembledEffectiveStem(store:MaterialStore,question:QuestionBundle,allQuestions?:readonly QuestionBundle[],lookup?:PairingLookup,memo?:StemMemo):Fragment[] {
+ const cached=allQuestions&&memo?memo.assembled.get(allQuestions)?.get(question):undefined;
+ if(cached)return cached;
+ const own=effectiveQuestionStemFor(store,question,lookup,memo);
+ const remember=(result:Fragment[]):Fragment[]=>{
+  if(allQuestions&&memo){
+   let byQuestion=memo.assembled.get(allQuestions);
+   if(!byQuestion){byQuestion=new WeakMap();memo.assembled.set(allQuestions,byQuestion);}
+   byQuestion.set(question,result);
+  }
+  return result;
+ };
+ if(!questionInPairedSet(store,question,lookup))return remember(own);
  const parents=contextQuestions(question,allQuestions??store.listQuestions());
- if(!parents.length)return own;
+ if(!parents.length)return remember(own);
  const seen=new Set<string>();
  const combined:Fragment[]=[];
- for(const fragment of [...parents.flatMap(parent=>effectiveQuestionStemFor(store,parent,lookup)),...own]){
+ for(const fragment of [...parents.flatMap(parent=>effectiveQuestionStemFor(store,parent,lookup,memo)),...own]){
   if(seen.has(fragment.fragmentId))continue;
   seen.add(fragment.fragmentId);
   combined.push(fragment);
  }
- return combined;
+ return remember(combined);
 }
 
 function pairedRawStem(store:MaterialStore,question:QuestionBundle):Fragment[] {

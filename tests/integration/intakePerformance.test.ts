@@ -723,3 +723,64 @@ describe('#388 write-path amplification', () => {
     }
   });
 });
+
+/** #393: low-confidence multi-fragment paired history + many photos must not re-read question
+ * bundles per stem call site (or per asset × question scan). Synthetic data only; asserts exact
+ * read counts, byte-for-byte baseline verdict/group equivalence, per-photo √ counts, and
+ * request-local isolation (a mark changed between requests is visible immediately). */
+describe('#393 intake stem-read amplification', () => {
+  it('GET /s/api/intake reads each question bundle once even with low-check paired stems, keeps baseline verdicts/groups and per-photo √ counts', async () => {
+    const f = await fixture();
+    const singleIds = Array.from({ length: 24 }, (_, i) => addSingle(f.store, i + 1));
+    const set = await buildPairedSet(f);
+    // Turn the paired paper stems low-confidence: every uncached assembledEffectiveStem call
+    // re-read the bundle (getQuestion) per low fragment, per call site, per asset scan.
+    f.db.prepare(`UPDATE material_fragment SET content_json=json_set(content_json,'$.check','low')
+      WHERE owner_id=? AND json_extract(content_json,'$.role')='question'
+      AND asset_id IN (SELECT id FROM material_asset WHERE owner_id=? AND capture_id=?)`)
+      .run(f.store.studentId, f.store.studentId, set.captureId);
+
+    const rawAll = f.store.listQuestions();
+    const baseline = baselineVerdicts(f.store, rawAll);
+    const all = sortQuestions(f.store, rawAll).filter(q => !unplacedMaterial(q));
+    const uncachedGroups = buildIntakeGroups(f.store, all, [], new Map());
+
+    const listSpy = vi.spyOn(f.store, 'listQuestions');
+    const getSpy = vi.spyOn(f.store, 'getQuestion');
+    const body = await f.intake();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(getSpy).toHaveBeenCalledTimes(rawAll.length);
+
+    const candidates = candidatesOf(body);
+    expectBaselineEquivalence(candidates, baseline);
+    expect(body.groups ?? []).toEqual(uncachedGroups);
+
+    // Per-photo √ counts stay per-asset: ticked singles show exactly 1, never a global count.
+    const photos = body.photos as (Photo & { statusText: string })[];
+    for (const [i, id] of singleIds.entries()) {
+      const photo = photos.find(p => p.candidates.some(c => c.id.startsWith(`${id}:`)))!;
+      const index = i + 1;
+      if (index % 4 === 1) expect(photo.statusText, `single ${index}`).toBe('1 道打了 √ · 想加入的题勾上');
+      else if (index % 4 === 0) expect(photo.statusText, `single ${index}`).toBe('勾选后点「加入」才会进错题本');
+    }
+
+    // Request-local only: flip one ticked single's mark to × between requests; the next GET
+    // sees it immediately and still reads each bundle exactly once (no stale cross-request memo).
+    const target = singleIds[0]!;
+    const mark = f.store.getQuestion(target)!.teacherMarks[0]!;
+    f.db.prepare(`UPDATE material_fragment SET content_json=json_set(content_json,'$.text','×') WHERE owner_id=? AND id=?`)
+      .run(f.store.studentId, mark.fragmentId);
+    listSpy.mockClear();
+    getSpy.mockClear();
+    const body2 = await f.intake();
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(getSpy).toHaveBeenCalledTimes(rawAll.length);
+    const candidate2 = candidatesOf(body2).find(c => c.id.startsWith(`${target}:`))!;
+    expect(candidate2.verdict).toBe('wrong');
+    expect(candidate2.preselected).toBe(true);
+    const photo2 = (body2.photos as (Photo & { statusText: string })[]).find(p => p.candidates.some(c => c.id.startsWith(`${target}:`)))!;
+    expect(photo2.statusText).toBe('勾选后点「加入」才会进错题本');
+    listSpy.mockRestore();
+    getSpy.mockRestore();
+  });
+});
