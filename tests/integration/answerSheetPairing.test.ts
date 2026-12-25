@@ -17,7 +17,7 @@ import { answerEligibility, generateAnswer, requestAnswers } from '../../src/mat
 import { gradeQuestion, intakeVerdict } from '../../src/materials/grading.js';
 import { assembledQuestionTexts, capturePairing, decisiveIntakeAttempt, decisiveMarks, effectivePageKindOf, preferredQuestionStem } from '../../src/materials/answerSheet.js';
 import { assembledEffectiveStem, readQuestion } from '../../src/materials/queries.js';
-import { includeQuestions, questionIntakeVerdict, verifiedMaterialStem } from '../../src/materials/learning.js';
+import { decisiveTeacherMark, includeQuestions, markedRight, questionIntakeVerdict, verifiedMaterialStem } from '../../src/materials/learning.js';
 import { createStudentApi } from '../../src/web/api.js';
 import { readIntakeCandidateDetail } from '../../src/web/intakeCandidateDetail.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
@@ -724,5 +724,131 @@ describe('#381 multi-page paper + answer-sheet pairing', () => {
     expect(paperQ16_1).toBeDefined();
     expect(mixedQ16_1).toBeDefined();
     expect(preferredQuestionStem(f.store, mixedQ16_1, [...paperQ16_1.stem, ...mixedQ16_1.stem]).some(s => s.assetId === mixed.assetId)).toBe(true);
+  });
+});
+
+describe('#389 paired answer-sheet full-marks fallback and subpart safety', () => {
+  const upload = async (f: Awaited<ReturnType<typeof fixture>>, name: string, color: string, hints: CaptureHints) =>
+    f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: name, bytes: await f.jpeg(color), hints });
+  const run = (f: Awaited<ReturnType<typeof fixture>>, set: Extraction[], leadJobId: string) =>
+    extractMaterial(f.store, { extract: async () => ({ ...set[0]!, set }) }, leadJobId, new AbortController().signal);
+
+  it('judges prime/bare earned scores against the answer-sheet header when the paper stem prints no score, without showing the header', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '22. 合成三角形题干，无印刷分值。', '22', null, 0),
+      fragment(f.uploads, paper.assetId, 'question', '24. 合成抛物线题干，无印刷分值。', '24', null, 1),
+      fragment(f.uploads, paper.assetId, 'question', '25. 合成矩形题干，无印刷分值。', '25', null, 2),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'question', '22.（10分）', '22', null, 0),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', '9', '22', null, 1),
+      fragment(f.uploads, sheet.assetId, 'question', '24.（14分）', '24', null, 2),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "8'", '24', null, 3),
+      fragment(f.uploads, sheet.assetId, 'question', '25.（14分）', '25', null, 4),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "1'", '25', null, 5),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    expect(capturePairing(f.store, f.captureId)).toBe('paired');
+    const qs = f.store.listQuestions();
+    expect(qs).toHaveLength(3);
+    expect(qs.filter(q => q.unresolved.includes('association'))).toHaveLength(0);
+    const q22 = qs.find(q => q.number === '22')!;
+    const q24 = qs.find(q => q.number === '24')!;
+    const q25 = qs.find(q => q.number === '25')!;
+    expect(questionIntakeVerdict(f.store, q22)).toEqual({ verdict: 'partial', preselected: true });
+    expect(questionIntakeVerdict(f.store, q24)).toEqual({ verdict: 'partial', preselected: true });
+    expect(questionIntakeVerdict(f.store, q25)).toEqual({ verdict: 'partial', preselected: true });
+    // Display stays paper-only: the answer-sheet score header never leaks into the assembled stem.
+    expect(assembledQuestionTexts(f.store, q22)).toEqual(['22. 合成三角形题干，无印刷分值。']);
+    expect(assembledQuestionTexts(f.store, q24)).toEqual(['24. 合成抛物线题干，无印刷分值。']);
+    expect(assembledQuestionTexts(f.store, q25)).toEqual(['25. 合成矩形题干，无印刷分值。']);
+    expect(assembledEffectiveStem(f.store, q24).filter(s => s.role === 'question').map(s => s.text)).toEqual(['24. 合成抛物线题干，无印刷分值。']);
+  });
+
+  it('never judges a subpart mark against the parent whole-question total; a subpart-own printed score still decides', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '16.（9分）合成大题共用题干。', '16', null, 0),
+      fragment(f.uploads, paper.assetId, 'question', '16.(1) 合成第一小问，无单独分值。', '16', '(1)', 1),
+      fragment(f.uploads, paper.assetId, 'question', '16.(2) 合成第二小问无单独分值。', '16', '(2)', 2),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'question', '16.(1)（4分）', '16', '(1)', 0),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "2'", '16', '(1)', 1),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "3'", '16', '(2)', 2),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    const qs = f.store.listQuestions();
+    expect(qs).toHaveLength(3);
+    expect(qs.filter(q => q.unresolved.includes('association'))).toHaveLength(0);
+    const bySubpart = (subpart: string | null) => qs.find(q => q.number === '16' && (q.stem.find(s => s.role === 'question')?.subpart ?? null) === subpart)!;
+    const q16_2 = bySubpart('(2)');
+    const q16_1 = bySubpart('(1)');
+    expect(q16_2.teacherMarks.map(m => m.text)).toEqual(["3'"]);
+    expect(q16_1.teacherMarks.map(m => m.text)).toEqual(["2'"]);
+    // 3' is full credit on a 3-point subpart; the parent's 9分 total must not make it partial.
+    expect(questionIntakeVerdict(f.store, q16_2)).toEqual({ verdict: 'confirm', preselected: false });
+    // The sibling's own answer-sheet header （4分） does decide: 2' < 4.
+    expect(questionIntakeVerdict(f.store, q16_1)).toEqual({ verdict: 'partial', preselected: true });
+    // The parent stem stays visible as context, but its 9分 is display-only for the subpart.
+    expect(assembledQuestionTexts(f.store, q16_1)).toEqual(['16.（9分）合成大题共用题干。', '16.(1) 合成第一小问，无单独分值。']);
+    expect(assembledQuestionTexts(f.store, q16_2)).toEqual(['16.（9分）合成大题共用题干。', '16.(2) 合成第二小问无单独分值。']);
+  });
+
+  it('review regressions (#389): worksheet subpart never borrows parent total inside same bundle, uncertain sheet header is ignored, and paper score wins', async () => {
+    // 1) Single-page worksheet bundle containing parent 16.（9分） + subpart 16.(2) + subpart mark 3'.
+    const f1 = await fixture();
+    const ws = await upload(f1, 'ws.jpg', '#ddd', { captureMode: 'single', pageIndex: 1, pageCount: 1 });
+    const W = extraction(ws.assetId, [
+      fragment(f1.uploads, ws.assetId, 'question', '16.（9分）合成单页大题总干。', '16', null, 0),
+      fragment(f1.uploads, ws.assetId, 'question', '16.(2) 合成单页第二小问。', '16', '(2)', 1),
+      fragment(f1.uploads, ws.assetId, 'teacher_mark', "3'", '16', '(2)', 2),
+    ], 1);
+    await run(f1, [W], ws.job.id);
+    const q16 = f1.store.listQuestions().find(q => q.number === '16')!;
+    expect(questionIntakeVerdict(f1.store, q16)).toEqual({ verdict: 'confirm', preselected: false });
+    expect(decisiveTeacherMark(q16)).toBeNull();
+
+    // 2) Uncertain / low-check answer-sheet score header must not drive preselection;
+    //    verified paper score wins over conflicting sheet score; verified prime marks work in decisiveTeacherMark / markedRight.
+    const f2 = await fixture();
+    const paper = await upload(f2, 'p2.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f2, 's2.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const lowHeader: Fragment = {
+      ...fragment(f2.uploads, sheet.assetId, 'question', '24.（14分）', '24', null, 0),
+      check: 'low',
+      uncertainties: ['blurry'],
+    };
+    const P2 = extraction(paper.assetId, [
+      fragment(f2.uploads, paper.assetId, 'question', '24. 合成无分值原卷题干。', '24', null, 0),
+      fragment(f2.uploads, paper.assetId, 'question', '19.（8分）合成以原卷分值为准的题干。', '19', null, 1),
+      fragment(f2.uploads, paper.assetId, 'question', '20.（10分）合成满分对勾题干。', '20', null, 2),
+    ], 1);
+    const S2 = extraction(sheet.assetId, [
+      lowHeader,
+      fragment(f2.uploads, sheet.assetId, 'teacher_mark', "8'", '24', null, 1),
+      fragment(f2.uploads, sheet.assetId, 'question', '19.（10分）', '19', null, 2),
+      fragment(f2.uploads, sheet.assetId, 'teacher_mark', "8'", '19', null, 3),
+      fragment(f2.uploads, sheet.assetId, 'teacher_mark', "√ 10'", '20', null, 4),
+    ], 2);
+    await run(f2, [P2, S2], paper.job.id);
+    const qs2 = f2.store.listQuestions();
+    const q24 = qs2.find(q => q.number === '24')!;
+    const q19 = qs2.find(q => q.number === '19')!;
+    const q20 = qs2.find(q => q.number === '20')!;
+    // Low-confidence sheet header (14分) must not turn 8' into partial.
+    expect(questionIntakeVerdict(f2.store, q24)).toEqual({ verdict: 'confirm', preselected: false });
+    expect(decisiveTeacherMark(q24)).toBeNull();
+    // Paper (8分) takes precedence over sheet reprint (10分), so 8' is NOT partial.
+    expect(questionIntakeVerdict(f2.store, q19)).toEqual({ verdict: 'confirm', preselected: false });
+    // Ticked prime full score passes both intake and markedRight/decisiveTeacherMark.
+    expect(questionIntakeVerdict(f2.store, q20)).toEqual({ verdict: 'right', preselected: false });
+    expect(decisiveTeacherMark(q20)).toBe('right');
+    expect(markedRight(q20)).toBe(true);
   });
 });
