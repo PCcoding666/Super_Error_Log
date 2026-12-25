@@ -1,3 +1,4 @@
+import { validateMotion, type MotionFigure } from './motion.js';
 import type { LearningContext } from '../learning/contracts.js';
 import { AiError } from './errors.js';
 import { ATTEMPT_STATES, CAUSES, SUBJECTS, type AttemptState, type Cause, type Subject } from '../domain/types.js';
@@ -121,7 +122,7 @@ export interface SolidFigure {
   faces: string[][];
   caption: string | null;
 }
-export type Figure = SolidFigure | { kind: 'html'; html: string };
+export type Figure = SolidFigure | MotionFigure | { kind: 'html'; html: string };
 
 /** 每个需要继续的小问的起点、可尝试的问题和选择下一步的理由。 */
 export interface NextStep { part: string; start: string; question: string; why: string }
@@ -132,7 +133,7 @@ export interface NextStep { part: string; start: string; question: string; why: 
 export type PartFigure =
   | { part: string; kind: 'none'; caption: string }
   | { part: string; kind: 'html'; html: string; caption: string | null }
-  | (SolidFigure & { part: string });
+  | ((SolidFigure | MotionFigure) & { part: string });
 
 /**
  * AI 参考，未经老师核验。answer 是各小问的最终答案；solution 是 Markdown 解题过程（公式用 $…$ LaTeX）；
@@ -154,6 +155,7 @@ const POINT_NAME = /^[A-Za-z][A-Za-z0-9₀-₉'′]{0,5}$/u;
 export function validateFigure(value: unknown): Figure | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const f = value as Record<string, unknown>;
+  if (f.kind === 'motion') return validateMotion(f);
   if (f.kind === 'html') {
     const html = typeof f.html === 'string' ? f.html.trim() : '';
     return html.length <= INSIGHT_FIGURE_MAX_CHARS && /<(svg|canvas|div|html|body)\b/i.test(html) ? { kind: 'html', html } : null;
@@ -200,7 +202,7 @@ export const INSIGHT_HTML_FIGURES_MAX = 3;
 /**
  * 按小问校验图数组（#331，复核改为宽容）：只有形状错误（非数组、条目非对象、未知 kind）才作废整次解答；
  * 其余一律「丢该张、保住解答」——超过 10 张截断、空 part 丢该张、重复 part 丢后者、none 没写理由丢该张、
- * html 超过 3 张丢后者；solid / html 载荷仍走 validateFigure，坏载荷丢该张（和旧单图同一个取舍）。
+ * html 超过 3 张丢后者；solid / motion / html 载荷仍走 validateFigure，坏载荷丢该张（和旧单图同一个取舍）。
  */
 export function validatePartFigures(value: unknown): PartFigure[] {
   if (!Array.isArray(value)) bad('figures');
@@ -218,12 +220,12 @@ export function validatePartFigures(value: unknown): PartFigure[] {
       figures.push({ part, kind: 'none', caption: caption.slice(0, FIGURE_CAPTION_MAX_CHARS) });
       continue;
     }
-    if (f.kind !== 'solid' && f.kind !== 'html') bad('figures[].kind');
+    if (f.kind !== 'solid' && f.kind !== 'html' && f.kind !== 'motion') bad('figures[].kind');
     const figure = validateFigure(f);
     if (!figure) continue;
     if (figure.kind === 'html' && htmlCount >= INSIGHT_HTML_FIGURES_MAX) continue;
     seen.add(part);
-    if (figure.kind === 'solid') { figures.push({ part, ...figure }); continue; }
+    if (figure.kind !== 'html') { figures.push({ part, ...figure }); continue; }
     htmlCount += 1;
     const caption = typeof f.caption === 'string' && f.caption.trim() ? f.caption.trim().slice(0, FIGURE_CAPTION_MAX_CHARS) : null;
     figures.push({ part, kind: 'html', html: figure.html, caption });
@@ -235,7 +237,7 @@ export function validatePartFigures(value: unknown): PartFigure[] {
 export function legacyFigureToParts(figure: unknown): PartFigure[] {
   const validated = validateFigure(figure);
   if (!validated) return [];
-  return [validated.kind === 'solid' ? { part: '整题', ...validated } : { part: '整题', kind: 'html', html: validated.html, caption: null }];
+  return [validated.kind !== 'html' ? { part: '整题', ...validated } : { part: '整题', kind: 'html', html: validated.html, caption: null }];
 }
 
 const NEWLINE_COMMANDS = /\n(?=(?:eq|eg|e|abla|otin|ot|u|i|leq|geq|mid|exists)(?![A-Za-z]))/g;

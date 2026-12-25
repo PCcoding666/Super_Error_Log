@@ -44,7 +44,7 @@ const userTextOf = (entry: Captured): string => {
 };
 
 describe('explainItem：学段进材料，提示词带学段硬规则（#330）', () => {
-  it('stage 初中：user 材料带「初中」，system 带学段硬规则关键词，版本号升到 item-explain-v8', async () => {
+  it('stage 初中：user 材料带「初中」，system 带学段硬规则关键词，版本号升到 item-explain-v9', async () => {
     const captured = stubCalls();
     const result = await provider().explainItem({ context: context(), images: [], providedAnswers: [], background: true, stage: '初中' });
     expect(captured).toHaveLength(1);
@@ -58,7 +58,9 @@ describe('explainItem：学段进材料，提示词带学段硬规则（#330）'
     expect(system).toContain('构造相似/全等');
     expect(system).toContain('点到直线距离公式');
     expect(system).toContain('必须同时给出一种完整的初中替代解法');
-    expect(result.run.promptVersion).toBe('item-explain-v8');
+    expect(systemOf(captured[0]!)).toContain('kind="motion"');
+    expect(systemOf(captured[0]!)).toContain('滑动读数不能代替证明');
+    expect(result.run.promptVersion).toBe('item-explain-v9');
   });
 
   it('stage 高中：user 材料带「高中」而不是「初中」（透传，不是常量）', async () => {

@@ -1,3 +1,4 @@
+import { MOTION_PROMPT, MOTION_SCHEMA } from './motion.js';
 import type { LearningContext } from '../learning/contracts.js';
 import fs from 'node:fs';
 import { config } from '../config.js';
@@ -33,7 +34,7 @@ function messages(prompt: string, text: string, input?: ExtractInput): Message[]
 
 const COACH_PROMPT = '基于完整题干、图示和诊断给出1到3条逐级提示，第一条只提示方法不泄露最终答案。独立核对正确解法的条件、定义域、单位和全部小问。图片中的作答可能错误，不能照抄为正确解法。输出 {"hints":["最少帮助","进一步提示"],"solution":"完整清晰步骤与必要条件检查","answer":"各小问答案","source":"ai_generated"}。这是AI参考，不能声明已由老师核验。引用原文片段或公式时用「」括起来，JSON 字符串内部不得出现英文双引号（否则字符串会被提前截断）。';
 
-export const EXPLAIN_PROMPT_VERSION = 'item-explain-v8';
+export const EXPLAIN_PROMPT_VERSION = 'item-explain-v9';
 export const ANSWER_READ_PROMPT_VERSION = 'answer-read-v1';
 /** 解答带交互图，输出较长；后台任务可以多等一会儿。 */
 const EXPLAIN_MAX_TOKENS = 16384;
@@ -73,10 +74,11 @@ export const EXPLAIN_JSON_SCHEMA = {
       items: {
         type: 'object',
         additionalProperties: false,
-        required: ['part', 'kind', 'html', 'points', 'edges', 'highlights', 'faces', 'caption'],
+        required: ['part', 'kind', 'html', 'points', 'edges', 'highlights', 'faces', 'caption', 'motion'],
         properties: {
           part: { type: 'string' },
-          kind: { type: 'string', enum: ['solid', 'html', 'none'] },
+          kind: { type: 'string', enum: ['solid', 'html', 'none', 'motion'] },
+          motion: MOTION_SCHEMA,
           html: { type: ['string', 'null'] },
           points: {
             type: ['array', 'null'],
@@ -116,13 +118,15 @@ const EXPLAIN_PROMPT = [
   `nextSteps：按题序给每个未完成、有误或没有可核实完整作答的小问各写一条，最多 ${INSIGHT_NEXT_STEPS_MAX} 条；需要引导的小问超过 ${INSIGHT_NEXT_STEPS_MAX} 个时，把思路相近的小问合并成一条（part 写明涵盖的小问名），仍不得超过 ${INSIGHT_NEXT_STEPS_MAX} 条，solution 必须覆盖全部小问。已核实做对的小问跳过，全部做对或题干缺失到无法引导时写 []。part 是小问名（如「第（2）问」，不分问写「本题」），start 用一句话承接最后成立的一步或必要已知，question 只提一个能动笔的小问题，why 从具体条件解释选这一步的理由。每项简短，公式用 $…$，不提前揭晓答案，不写姓名和评语。`,
   '先写 solution 再写 answer：先把题完整解出来，再按最后的结论填答案栏。',
   'solution：覆盖全部小问，已完成的步骤概括关键依据即可。每个未完成小问沿着 nextSteps 的起点和问题，解释为什么想到下一步，再展开推导。关键辅助线、换元、配方等先讲动机再使用。用 Markdown 分步骤写（有序列表或加粗的小标题，需要时用表格）；公式一律用 LaTeX，行内 $…$，单独成行 $$…$$；不要用 HTML、代码块、链接或图片；乘号写 \\times 或 \\cdot，不要用 *。最后单独一行写「**答案：……**」（选择题写选项字母）。',
+  '动点或变换题先问学生哪些量在变、哪些关系始终不变，引出为什么要追踪某个定点或作辅助线。引导学生动手操作、观察、提出猜想，接着给出本学段的严谨推导。若要求最值，证明上界或下界并说明何时能取到。最后用一句话总结下次怎样识别这类题。滑动读数不能代替证明。',
   'answer：各小问的最终答案，简短，不写过程；公式同样用 $…$ 包起来。必须和 solution 最后那一行「答案：」一致；推导中改了结论，answer 跟着改。',
   'uncertain：需要学生对照原题核实的地方（照片看不清、识别文字和照片不一致、和参考答案不一致），不超过 100 字；没有就是 JSON null。',
-  'figures：按小问的图数组，硬规则：每一小问各给对应图示，part 写小问标识（如 "(1)"、"(2)"，和题干小问一一对应，不重复）；整题共用一张图时 part 写 "整题"。看图无益的小问（纯代数计算等）不要硬画图：kind 写 "none"，并在 caption 写一句理由（如 "纯计算，看图无益"）。输出预算硬规则：全题最多 10 张图，其中 html 交互图全题最多 3 张，其余小问用 solid 或 none+理由。每项必须写全 part、kind、html、points、edges、highlights、faces、caption 八个字段，本类型用不到的字段写 null。kind 分三种：',
-  '③ none：{"part":"(2)","kind":"none","html":null,"points":null,"edges":null,"highlights":null,"faces":null,"caption":"一句理由"}。',
-  'solid / html 两种图的画法：',
-  '① 立体几何（正方体、长方体、棱柱、棱锥、四面体等）只给结构化数据，程序会画成能用手指旋转的 3D 图：{"part":"(1)","kind":"solid","html":null,"points":[{"name":"A","x":0,"y":0,"z":0},…],"edges":[["A","B"],…],"highlights":[{"from":"A1","to":"C","label":"A₁C"}],"faces":[["A","B","C","D"]],"caption":"一句话说明"}。坐标按题目真实尺寸（z 轴朝上）；edges 列出全部棱；highlights 是要强调的线段（要求的线、射影、辅助线、高，最多 8 条，label 可为 null）；faces 是要淡淡标出的面（可选，没有就 []）；点名只用字母和数字（A1 而不是 A₁）；caption 说明各颜色的线是什么，不用 LaTeX。',
-  '② 函数图像、坐标与数轴、动点、平面几何、物理受力 / 光路 / 电路等给 {"part":"(1)","kind":"html","html":"…","points":null,"edges":null,"highlights":null,"faces":null,"caption":null}：一段完整、自包含、能动手操作的 HTML（含 <svg> 或 <canvas>、<style>、<script>），例如能拖的滑块改参数、能拖动的点，旁边一句话说明怎么操作；文字里不要用 LaTeX（没有公式渲染），用 Unicode 符号。要求：只用原生 HTML / SVG / Canvas 和原生 JavaScript，不引用任何外部资源（脚本、样式、字体、图片、网络请求都不行）；用 pointer 事件同时支持触摸和鼠标，只在能拖的 svg / canvas 上设 touch-action: none；可以用滑块、按钮，但不要表单和文字输入框，不要索取任何信息；白色背景，深色线条和文字；宽度自适应（最大 100%），高度不超过 360px；图里的数据必须和题目一致；每张 html 总长度不超过 12000 字符。多小问的题每问的图各自突出该问要用的点、线、面积，不要只围绕某一问画图。',
+  'figures：按小问的图数组，硬规则：每一小问各给对应图示，part 写小问标识（如 "(1)"、"(2)"，和题干小问一一对应，不重复）；整题共用一张图时 part 写 "整题"。看图无益的小问（纯代数计算等）不要硬画图：kind 写 "none"，并在 caption 写一句理由（如 "纯计算，看图无益"）。输出预算硬规则：全题最多 10 张图，其中 html 交互图全题最多 3 张，其余小问用 motion、solid 或 none+理由。每项必须写全 part、kind、html、points、edges、highlights、faces、caption、motion 九个字段，非 motion 图的 motion 和其余用不到的字段都写 null。kind 分四种：',
+  '③ none：{"part":"(2)","kind":"none","html":null,"points":null,"edges":null,"highlights":null,"faces":null,"caption":"一句理由","motion":null}。',
+  'solid / html / motion 的画法：',
+  '① 立体几何（正方体、长方体、棱柱、棱锥、四面体等）只给结构化数据，程序会画成能用手指旋转的 3D 图：{"part":"(1)","kind":"solid","html":null,"points":[{"name":"A","x":0,"y":0,"z":0},…],"edges":[["A","B"],…],"highlights":[{"from":"A1","to":"C","label":"A₁C"}],"faces":[["A","B","C","D"]],"caption":"一句话说明","motion":null}。坐标按题目真实尺寸（z 轴朝上）；edges 列出全部棱；highlights 是要强调的线段（要求的线、射影、辅助线、高，最多 8 条，label 可为 null）；faces 是要淡淡标出的面（可选，没有就 []）；点名只用字母和数字（A1 而不是 A₁）；caption 说明各颜色的线是什么，不用 LaTeX。',
+  '② 函数图像、坐标与数轴、motion 未覆盖的动点和平面几何、物理受力 / 光路 / 电路等给 {"part":"(1)","kind":"html","html":"…","points":null,"edges":null,"highlights":null,"faces":null,"caption":null,"motion":null}：一段完整、自包含、能动手操作的 HTML（含 <svg> 或 <canvas>、<style>、<script>），例如能拖的滑块改参数、能拖动的点，旁边一句话说明怎么操作；文字里不要用 LaTeX（没有公式渲染），用 Unicode 符号。要求：只用原生 HTML / SVG / Canvas 和原生 JavaScript，不引用任何外部资源（脚本、样式、字体、图片、网络请求都不行）；用 pointer 事件同时支持触摸和鼠标，只在能拖的 svg / canvas 上设 touch-action: none；可以用滑块、按钮，但不要表单和文字输入框，不要索取任何信息；白色背景，深色线条和文字；宽度自适应（最大 100%），高度不超过 360px；图里的数据必须和题目一致；每张 html 总长度不超过 12000 字符。多小问的题每问的图各自突出该问要用的点、线、面积，不要只围绕某一问画图。其他动点题也应能直接拖动，约束点在题设轨迹上，联动相关的点、辅助线和测量值，提供回到题图和题设关键位置的按钮。',
+  MOTION_PROMPT,
   '这是 AI 参考，不能声称已由老师核验。JSON 字符串里的反斜杠要写成两个（例如 \\\\frac），英文双引号要转义。',
   '顶层必须是单个 JSON 对象，不能是数组，也不要回显输入材料。返回 {"nextSteps":[{"part":"……","start":"……","question":"……","why":"……"}],"solution":"……","answer":"……","uncertain":"…… 或 JSON null","figures":[{…}]}。',
 ].join('');
