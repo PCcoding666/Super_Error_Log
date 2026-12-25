@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUBJECTS, type Subject } from '../domain/types.js';
-import { canonicalQuestionNumber, contextQuestions, preferredQuestionStem, questionInPairedSet, type PairingLookup } from './answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, createPairingLookup, preferredQuestionStem, questionInPairedSet, type PairingLookup } from './answerSheet.js';
 import type { Extraction, Fragment, QuestionBundle } from './contracts.js';
 import type { MaterialStore } from './store.js';
 
@@ -169,17 +169,31 @@ export function invalidateLinkDependencies(store:MaterialStore,questionIds:strin
   const stem=fragment.role==='question'||fragment.role==='diagram';
   // A shared parent stem in a paired set feeds its dependent child subparts: propagate stem changes to them.
   if (stem && questions.size) {
-    const all = store.listQuestions();
-    const touched = all.filter(q => questions.has(q.id) && questionInPairedSet(store, q));
-    if (touched.length) {
-      const pairedKeys = new Set(touched.flatMap(q => {
-        const canonical = canonicalQuestionNumber(q.number);
-        return q.documentId && canonical !== null ? [`${q.documentId}\0${canonical}`] : [];
-      }));
-      for (const candidate of all) {
-        const canonical = canonicalQuestionNumber(candidate.number);
-        if (candidate.documentId && canonical !== null && pairedKeys.has(`${candidate.documentId}\0${canonical}`)) {
-          questions.add(candidate.id);
+    // #388: propagation only ever reaches siblings inside the touched questions' own paired
+    // documents, so load just those documents instead of the student's entire historical notebook.
+    // The touched/pairedKeys/candidate logic below is unchanged; it now runs over a document-scoped
+    // list that is guaranteed to contain every question the full list could have matched.
+    const pairing = createPairingLookup(store);
+    const touchedDocs = new Set<string>();
+    for (const id of questions) {
+      // Same non-aliased filter as listQuestions: an aliased identity is not a current question row.
+      if (store.db.prepare("SELECT 1 FROM material_legacy_map WHERE owner_id=? AND source_kind='question_alias' AND source_key=?").get(store.studentId, id)) continue;
+      const row = store.db.prepare('SELECT document_id FROM material_question WHERE owner_id=? AND id=?').get(store.studentId, id) as { document_id: string | null } | undefined;
+      if (row?.document_id && questionInPairedSet(store, { documentId: row.document_id }, pairing)) touchedDocs.add(row.document_id);
+    }
+    if (touchedDocs.size) {
+      const all = [...touchedDocs].flatMap(doc => store.listQuestionsByDocument(doc, pairing));
+      const touched = all.filter(q => questions.has(q.id) && questionInPairedSet(store, q, pairing));
+      if (touched.length) {
+        const pairedKeys = new Set(touched.flatMap(q => {
+          const canonical = canonicalQuestionNumber(q.number);
+          return q.documentId && canonical !== null ? [`${q.documentId}\0${canonical}`] : [];
+        }));
+        for (const candidate of all) {
+          const canonical = canonicalQuestionNumber(candidate.number);
+          if (candidate.documentId && canonical !== null && pairedKeys.has(`${candidate.documentId}\0${canonical}`)) {
+            questions.add(candidate.id);
+          }
         }
       }
     }

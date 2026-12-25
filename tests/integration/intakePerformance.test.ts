@@ -18,8 +18,10 @@ import { MaterialUploads } from '../../src/materials/uploads.js';
 import { extractMaterial } from '../../src/materials/extraction.js';
 import { intakeVerdict } from '../../src/materials/grading.js';
 import { capturePairing, createPairingLookup, effectivePageKindOf, questionInPairedSet } from '../../src/materials/answerSheet.js';
-import { saveIntakeProgress } from '../../src/materials/intakeProgress.js';
-import { sortQuestions, unplacedMaterial } from '../../src/materials/learning.js';
+import { dismissPreviewCandidates, saveIntakeProgress } from '../../src/materials/intakeProgress.js';
+import { inclusionIntent, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../../src/materials/learning.js';
+import { mergeQuestions, reconcileAsset } from '../../src/materials/matching.js';
+import { readQuestion } from '../../src/materials/queries.js';
 import { buildIntakeGroups } from '../../src/web/intakeGroups.js';
 import { createStudentApi } from '../../src/web/api.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
@@ -419,5 +421,226 @@ describe('#383 intake read amplification', () => {
     expect(third.effectivePageKindOf(assetC)).toBe('answer_sheet');
     expect(effectivePageKindOf(f.store, assetC)).toBe('answer_sheet');
     expect(third.capturePairing(captureId)).toBe('paired');
+  });
+});
+
+/** #388 write-path helpers. Unique synthetic text per (number, subpart) so every assertion is
+ *  per-question, never a generic identical string. */
+const wpParentStem = (n: number) => `合成卷大题${n}共用题干·唯一P${n}`;
+const wpSubStem = (n: number, s: number) => `合成卷小问${n}(${s})题干·唯一S${n}${s}`;
+const wpWork = (n: number, s: number) => `合成卷作答${n}(${s})·唯一W${n}${s}`;
+const wpMark = (n: number, s: number) => (s === 1 ? (n % 2 === 1 ? '×' : '√') : (n % 2 === 1 ? '√' : '-1'));
+
+/** A paired write-path set: 2 numbers per paper page (parent + (1) + (2)), mirrored marks/work on
+ *  answer-sheet pages, and an optional dismissed preview page. pageCount matches the saved pages so
+ *  releaseCapture marks the first page lead. Returns the ordered extraction set + text helpers. */
+async function buildWriteSet(f: Awaited<ReturnType<typeof fixture>>, numbers: number[], previewNumber: number | null) {
+  const paperCount = Math.ceil(numbers.length / 2);
+  const totalPages = paperCount * 2 + (previewNumber !== null ? 1 : 0);
+  const captureId = f.store.createCapture(randomUUID()).id;
+  const hints = (pageIndex: number, pageKind: CaptureHints['pageKind']): CaptureHints => ({ captureMode: 'multi', pageIndex, pageCount: totalPages, pageKind });
+  type SavedPage = { assetId: string; job: { id: string } };
+  const papers: SavedPage[] = []; const sheets: SavedPage[] = [];
+  for (let i = 0; i < paperCount; i += 1) papers.push(await f.uploads.save({ captureId, uploadId: randomUUID(), filename: `wp${i}.jpg`, bytes: await f.jpeg('#123'), hints: hints(i, 'paper') }));
+  for (let i = 0; i < paperCount; i += 1) sheets.push(await f.uploads.save({ captureId, uploadId: randomUUID(), filename: `ws${i}.jpg`, bytes: await f.jpeg('#456'), hints: hints(paperCount + i, 'answer_sheet') }));
+  let preview: SavedPage | null = null;
+  if (previewNumber !== null) preview = await f.uploads.save({ captureId, uploadId: randomUUID(), filename: 'wpreview.jpg', bytes: await f.jpeg('#789'), hints: hints(paperCount * 2, 'paper') });
+  const stem = (asset: string, n: number, subpart: number | null, order: number, page: number) =>
+    fragment(f.uploads, asset, 'question', subpart === null ? wpParentStem(n) : wpSubStem(n, subpart), String(n), subpart === null ? null : `(${subpart})`, order, page);
+  const paperExtractions = papers.map((paper, k) => {
+    const pair = numbers.slice(k * 2, k * 2 + 2);
+    const fragments = pair.flatMap((n, j) => [stem(paper.assetId, n, null, j * 3, k + 1), stem(paper.assetId, n, 1, j * 3 + 1, k + 1), stem(paper.assetId, n, 2, j * 3 + 2, k + 1)]);
+    return extraction(paper.assetId, fragments, k + 1);
+  });
+  const sheetExtractions = sheets.map((sheet, k) => {
+    const pair = numbers.slice(k * 2, k * 2 + 2);
+    const fragments = pair.flatMap((n, j) => [1, 2].flatMap(s => [
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', wpMark(n, s), String(n), `(${s})`, (j * 2 + (s - 1)) * 2, paperCount + k + 1),
+      fragment(f.uploads, sheet.assetId, 'student_work', wpWork(n, s), String(n), `(${s})`, (j * 2 + (s - 1)) * 2 + 1, paperCount + k + 1),
+    ]));
+    return extraction(sheet.assetId, fragments, paperCount + k + 1);
+  });
+  const set: Extraction[] = [...paperExtractions, ...sheetExtractions];
+  let previewFrag: Fragment | null = null;
+  if (preview && previewNumber !== null) {
+    previewFrag = fragment(f.uploads, preview.assetId, 'question', `合成卷预览题干${previewNumber}·唯一PV${previewNumber}`, String(previewNumber), null, 0, paperCount * 2 + 1);
+    const previewExtraction = extraction(preview.assetId, [previewFrag], paperCount * 2 + 1);
+    saveIntakeProgress(f.store, papers[0]!.job.id, { extraction: previewExtraction, phase: 'located' }, f.uploads.source(preview.assetId).sourceHash);
+    // Dismiss before the question row exists: sync must record the exclusion when it appears.
+    const dismissed = dismissPreviewCandidates(f.store, preview.assetId, [{ questionId: previewFrag.fragmentId, revision: 1 }]);
+    expect(dismissed.dismissed).toEqual([previewFrag.fragmentId]);
+    set.push(previewExtraction);
+  }
+  return { captureId, documentId: `set_${captureId}`, set, leadJobId: papers[0]!.job.id, previewFrag, previewAssetId: preview?.assetId ?? null };
+}
+
+function itemOf(f: Awaited<ReturnType<typeof fixture>>, questionId: string): { text_excerpt: string; subject: string | null; chapter: string | null; knowledge_tags: string } | undefined {
+  return f.db.prepare('SELECT e.text_excerpt,e.subject,e.chapter,e.knowledge_tags FROM error_item e JOIN material_item_link l ON l.item_id=e.id WHERE l.owner_id=? AND l.question_id=?').get(f.store.studentId, questionId) as { text_excerpt: string; subject: string | null; chapter: string | null; knowledge_tags: string } | undefined;
+}
+
+describe('#388 write-path amplification', () => {
+  it('multi-page extractMaterial keeps listQuestions constant (<=2) across 4-page and 8-page sets and preserves every unique projection', async () => {
+    const f = await fixture();
+    // 60 historical single-page questions, distinct numbers 101–160 (never collide with paired 1–8).
+    const historyIds = new Map<number, string>();
+    for (let i = 101; i <= 160; i += 1) historyIds.set(i, addSingle(f.store, i));
+    // Even → included (filed error_item); odd → explicitly excluded. Both survive the write path.
+    for (let i = 101; i <= 160; i += 1) {
+      const id = historyIds.get(i)!;
+      setQuestionIncluded(f.store, id, i % 2 === 0, readQuestion(f.store, id)!.revision);
+    }
+
+    // A 4-page paired set (also with a dismissed preview): the same constant bound must hold at
+    // this smaller size, proving the count does not scale with page/fragment count.
+    const small = await buildWriteSet(f, [1, 2, 3, 4], 40);
+    let listSpy = vi.spyOn(f.store, 'listQuestions');
+    await extractMaterial(f.store, { extract: async () => ({ ...small.set[0]!, set: small.set }) }, small.leadJobId, new AbortController().signal);
+    const smallCalls = listSpy.mock.calls.length;
+    listSpy.mockRestore();
+    expect(smallCalls, '4-page listQuestions calls').toBeLessThanOrEqual(2);
+
+    // The 8-page paired set + a dismissed preview page: same constant bound, not scaling with pages.
+    const big = await buildWriteSet(f, [1, 2, 3, 4, 5, 6, 7, 8], 30);
+    listSpy = vi.spyOn(f.store, 'listQuestions');
+    await extractMaterial(f.store, { extract: async () => ({ ...big.set[0]!, set: big.set }) }, big.leadJobId, new AbortController().signal);
+    const bigCalls = listSpy.mock.calls.length;
+    listSpy.mockRestore();
+    expect(bigCalls, '8-page listQuestions calls').toBeLessThanOrEqual(2);
+    expect(bigCalls, 'bound is page-count independent').toBe(smallCalls);
+
+    const rawAll = f.store.listQuestions();
+    const inDoc = (q: QuestionBundle) => q.documentId === big.documentId;
+    const paired = rawAll.filter(inDoc);
+    // 8 numbers × (parent + (1) + (2)) = 24, plus the dismissed preview question 30.
+    expect(paired).toHaveLength(25);
+
+    // Every paired question keeps its OWN unique stem, work, mark, unresolved and missing.
+    for (let n = 1; n <= 8; n += 1) {
+      const parent = bySubpart(paired, String(n), null);
+      expect(parent.stem.map(s => s.text), `parent ${n} stem`).toEqual([wpParentStem(n)]);
+      expect(parent.teacherMarks, `parent ${n} marks`).toHaveLength(0);
+      expect(parent.attempts.flatMap(a => a.fragments), `parent ${n} work`).toHaveLength(0);
+      expect(parent.missing, `parent ${n} missing`).toEqual(['work']);
+      expect(parent.unresolved, `parent ${n} unresolved`).toEqual([]);
+      expect(parent.itemId, `parent ${n} not filed`).toBeNull();
+      for (const s of [1, 2]) {
+        const q = bySubpart(paired, String(n), `(${s})`);
+        expect(q.stem.map(x => x.text), `${n}(${s}) stem`).toEqual([wpSubStem(n, s)]);
+        expect(q.teacherMarks.map(m => m.text), `${n}(${s}) mark`).toEqual([wpMark(n, s)]);
+        expect(q.attempts.flatMap(a => a.fragments).map(w => w.text), `${n}(${s}) work`).toEqual([wpWork(n, s)]);
+        expect(q.missing, `${n}(${s}) missing`).toEqual([]);
+        expect(q.unresolved, `${n}(${s}) unresolved`).toEqual([]);
+        expect(q.itemId, `${n}(${s}) not auto-filed`).toBeNull();
+        expect(inclusionIntent(f.store, q.id), `${n}(${s}) no intent`).toBeNull();
+      }
+    }
+
+    // The dismissed preview question is recorded excluded and never filed.
+    const previewQ = paired.find(q => q.number === '30')!;
+    expect(previewQ.stem.map(s => s.text)).toEqual([`合成卷预览题干30·唯一PV30`]);
+    expect(inclusionIntent(f.store, previewQ.id)).toBe(false);
+    expect(previewQ.itemId).toBeNull();
+    expect(itemOf(f, previewQ.id)).toBeUndefined();
+
+    // Historical included items were UPDATEd by the single final sync and keep their unique excerpt;
+    // historical excluded questions stay unfiled.
+    for (let i = 101; i <= 160; i += 1) {
+      const id = historyIds.get(i)!;
+      const q = readQuestion(f.store, id)!;
+      if (i % 2 === 0) {
+        const item = itemOf(f, id);
+        expect(item, `history ${i} item`).toBeDefined();
+        expect(item!.text_excerpt, `history ${i} excerpt`).toContain(`合成历史题干 ${i}`);
+        expect(item!.subject, `history ${i} subject`).toBe('数学');
+        expect(item!.knowledge_tags, `history ${i} tags`).toBe('[]');
+        expect(item!.chapter, `history ${i} chapter`).toBeNull();
+        expect(q.itemId).not.toBeNull();
+      } else {
+        expect(q.itemId, `history ${i} excluded`).toBeNull();
+        expect(inclusionIntent(f.store, id), `history ${i} intent`).toBe(false);
+        expect(itemOf(f, id)).toBeUndefined();
+      }
+    }
+
+    // Explicit inclusion of a paired subpart files an item whose excerpt prepends the unique parent
+    // context stem (assembledQuestionTexts with the threaded all/pairing), proving the write path's
+    // learning projection is semantically intact.
+    for (const n of [1, 2]) {
+      const q = bySubpart(paired, String(n), '(1)');
+      setQuestionIncluded(f.store, q.id, true, readQuestion(f.store, q.id)!.revision);
+      const item = itemOf(f, q.id);
+      expect(item, `paired ${n}(1) item`).toBeDefined();
+      expect(item!.text_excerpt, `paired ${n}(1) parent context`).toContain(wpParentStem(n));
+      expect(item!.text_excerpt, `paired ${n}(1) own stem`).toContain(wpSubStem(n, 1));
+      expect(item!.subject).toBe('数学');
+    }
+  });
+
+  it('standalone linkFragment, reconcileAsset and mergeQuestions still sync learning immediately by default', async () => {
+    const f = await fixture();
+    const includeAwaitingStem = (number: string, documentId: string | null = null): string => {
+      const id = f.store.createQuestion({ number, subject: '数学', documentId }).id;
+      // Included but stem-less: no item yet, so the next operation's default sync must file it.
+      setQuestionIncluded(f.store, id, true, readQuestion(f.store, id)!.revision);
+      expect(readQuestion(f.store, id)!.itemId).toBeNull();
+      return id;
+    };
+    const putStem = (assetId: string, questionNumber: string, text: string): Fragment => {
+      const fr: Fragment = {
+        assetId, fragmentId: newId('mfr'), revision: 1, sourceHash: f.uploads.source(assetId).sourceHash,
+        box: { x: 0, y: 0, width: 1, height: 1 }, role: 'question', text, number: questionNumber, subpart: null, page: null, order: 0,
+        requiresDiagram: false, check: 'passed', uncertainties: [],
+      };
+      f.store.putFragment(fr);
+      return fr;
+    };
+    const newAsset = async (): Promise<string> => {
+      const saved = await f.uploads.save({ captureId: f.store.createCapture(randomUUID()).id, uploadId: randomUUID(), filename: 'solo.jpg', bytes: await f.jpeg('#321'), hints: {} });
+      return saved.assetId;
+    };
+
+    // (a) linkFragment without deferLearningSync files the item immediately.
+    {
+      const id = includeAwaitingStem('11');
+      const assetId = await newAsset();
+      const fr = putStem(assetId, '11', '合成独立 linkFragment 题干·唯一L11');
+      f.store.linkFragment(fr.fragmentId, 1, { questionId: id, attemptId: null });
+      const q = readQuestion(f.store, id)!;
+      expect(q.itemId, 'linkFragment default sync').not.toBeNull();
+      expect(itemOf(f, id)!.text_excerpt).toContain('合成独立 linkFragment 题干·唯一L11');
+    }
+
+    // (b) reconcileAsset without deferLearningSync files the item immediately. The included
+    // question and the asset share a document so the same-document candidate match associates them.
+    {
+      const documentId = newId('mdoc');
+      f.db.prepare('INSERT INTO material_document(id,owner_id,clues_json) VALUES (?,?,?)').run(documentId, f.store.studentId, '{}');
+      const id = includeAwaitingStem('12', documentId);
+      const assetId = await newAsset();
+      const fr = putStem(assetId, '12', '合成独立 reconcileAsset 题干·唯一R12');
+      f.db.prepare('UPDATE material_asset SET document_id=?,extraction_json=? WHERE owner_id=? AND id=?').run(documentId, JSON.stringify(extraction(assetId, [fr], 1)), f.store.studentId, assetId);
+      reconcileAsset(f.store, assetId);
+      const q = readQuestion(f.store, id)!;
+      expect(q.itemId, 'reconcileAsset default sync').not.toBeNull();
+      expect(itemOf(f, id)!.text_excerpt).toContain('合成独立 reconcileAsset 题干·唯一R12');
+    }
+
+    // (c) mergeQuestions without deferLearningSync moves the loser's stem onto the included winner
+    // and files it immediately, leaving the loser aliased with no stale projection.
+    {
+      const winner = includeAwaitingStem('13');
+      const loser = f.store.createQuestion({ number: '13', subject: '数学', documentId: null }).id;
+      const assetId = await newAsset();
+      const fr = putStem(assetId, '13', '合成独立 mergeQuestions 题干·唯一M13');
+      f.store.linkFragment(fr.fragmentId, 1, { questionId: loser, attemptId: null }, 0, {}, { deferLearningSync: true });
+      expect(readQuestion(f.store, winner)!.itemId).toBeNull();
+      const merged = mergeQuestions(f.store, winner, loser, []);
+      expect(merged).toBe(winner);
+      const q = readQuestion(f.store, winner)!;
+      expect(q.itemId, 'mergeQuestions default sync').not.toBeNull();
+      expect(itemOf(f, winner)!.text_excerpt).toContain('合成独立 mergeQuestions 题干·唯一M13');
+      expect(readQuestion(f.store, loser)!.id, 'loser aliased to winner').toBe(winner);
+      expect(itemOf(f, loser), 'no stale loser projection').toBeUndefined();
+    }
   });
 });
