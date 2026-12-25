@@ -1,4 +1,4 @@
-import { assembledQuestionTexts, decisiveMarks, normalizeSubpart, pageKindOf, preferredQuestionStem, questionInPairedSet, questionSubpart, type PairingLookup } from './answerSheet.js';
+import { assembledQuestionTexts, createPairingLookup, decisiveMarks, normalizeSubpart, pageKindOf, preferredQuestionStem, questionInPairedSet, questionSubpart, type PairingLookup } from './answerSheet.js';
 import type { IntakeEvalContext } from './grading.js';
 import { expectedIntakeStem, readIntakeProgress } from './intakeProgressState.js';
 import { SUBJECTS, type Subject } from '../domain/types.js';
@@ -231,21 +231,25 @@ function fastChapterOf(subject:string|null,raw:string):string|null {
 /** Called at mutation boundaries, never by material GETs. No mastery or evidence writes. */
 export function syncMaterialLearning(store:MaterialStore):void {
  store.transaction(()=>{
+  // One transaction-scoped pairing lookup, one question load, one inclusion pass (#388).
+  // Sync never mutates hints/fragments/capture membership, so memoized pairing stays exact.
+  const pairing=createPairingLookup(store);
   const dismissed=dismissedPreviewFragments(store);
-  const all=store.listQuestions();
+  const all=store.listQuestions(pairing);
+  const intents=inclusionIntents(store);
   for(const q of all) {
    // Every migrated item retains its original learning authority, including pre-mobile records.
    if(q.itemId&&(store.db.prepare('SELECT 1 FROM mobile_item_link WHERE item_id=?').get(q.itemId)||store.db.prepare("SELECT 1 FROM material_legacy_map WHERE owner_id=? AND source_kind='error_item' AND source_key=?").get(store.studentId,q.itemId))) continue;
-   const intent=inclusionIntent(store,q.id);
+   const intent=intents.get(q.id)??null;
    // A preview deleted before its question row existed has no inclusion row yet. Record that
    // choice when the question appears so a later cross or grade cannot file it automatically.
    if(intent===null&&!q.itemId&&q.stem.some(f=>f.role==='question'&&dismissed.has(f.fragmentId))){
-    recordInclusion(store,q.id,false,q.revision); continue;
+    recordInclusion(store,q.id,false,q.revision); intents.set(q.id,false); continue;
    }
    // #216: no automatic filing. Without an explicit intent only an already-filed item (pre-#216
    // automatic filing or a migrated record) keeps its learning projection; new material waits for a pick.
    const included=intent??!!q.itemId;
-   const effectiveStem = assembledEffectiveStem(store, q, all).filter(f => f.role === 'question');
+   const effectiveStem = assembledEffectiveStem(store, q, all, pairing).filter(f => f.role === 'question');
    if(!effectiveStem.length) {
     // Retain the learning identity/history, but remove classification whose only
     // supporting stem was moved or undone. Legacy authority was excluded above.
@@ -264,10 +268,10 @@ export function syncMaterialLearning(store:MaterialStore):void {
     // Fast intake carries the chapter on the stem fragment (#209). INSERT only: an existing item's chapter is never rewritten here.
     const chapter=carrier?.chapter?fastChapterOf(q.subject,carrier.chapter):null;
     itemId=newId('itm');
-    store.db.prepare(`INSERT INTO error_item(id,student_id,batch_id,asset_id,item_index,subject,knowledge_tags,status,text_excerpt,created_at,updated_at,chapter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,store.studentId,anchor.batch_id,anchor.id,index,q.subject,JSON.stringify(tags),'ready_for_reflection',questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),now(),now(),chapter);
+    store.db.prepare(`INSERT INTO error_item(id,student_id,batch_id,asset_id,item_index,subject,knowledge_tags,status,text_excerpt,created_at,updated_at,chapter) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(itemId,store.studentId,anchor.batch_id,anchor.id,index,q.subject,JSON.stringify(tags),'ready_for_reflection',questionExcerpt(assembledQuestionTexts(store,q,all,pairing).join('\n\n')),now(),now(),chapter);
     store.db.prepare('INSERT INTO material_item_link(owner_id,question_id,item_id) VALUES (?,?,?)').run(store.studentId,q.id,itemId);
    }else{
-    store.db.prepare('UPDATE error_item SET text_excerpt=?,subject=?,knowledge_tags=?,updated_at=? WHERE id=?').run(questionExcerpt(assembledQuestionTexts(store,q).join('\n\n')),q.subject,JSON.stringify(tags),now(),itemId);
+    store.db.prepare('UPDATE error_item SET text_excerpt=?,subject=?,knowledge_tags=?,updated_at=? WHERE id=?').run(questionExcerpt(assembledQuestionTexts(store,q,all,pairing).join('\n\n')),q.subject,JSON.stringify(tags),now(),itemId);
    }
   }
  });

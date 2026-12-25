@@ -325,10 +325,10 @@ export function capturePairing(store: MaterialStore, captureId: string, lookup?:
   return recognizePairing(capturePages(store, captureId));
 }
 
-export function pairingForAsset(store: MaterialStore, assetId: string): SetPairing {
+export function pairingForAsset(store: MaterialStore, assetId: string, lookup?: PairingLookup): SetPairing {
   const row = assetRow(store, assetId);
   if (!row) return 'worksheet';
-  return capturePairing(store, row.capture_id);
+  return lookup ? lookup.capturePairing(row.capture_id) : capturePairing(store, row.capture_id);
 }
 
 function captureIdOfDocument(store: MaterialStore, documentId: string | null): string | null {
@@ -494,13 +494,13 @@ export function preferredQuestionStem(
   return stem.filter(fragment => !(fragment.role === 'question' && effectivePageKindOf(store, fragment.assetId, lookup) === 'answer_sheet'));
 }
 
-export function assembledQuestionTexts(store: MaterialStore, question: QuestionBundle): string[] {
-  const own = preferredQuestionStem(store, question, question.stem).filter(fragment => fragment.role === 'question' && fragment.text.trim()).map(fragment => fragment.text.trim());
-  if (!questionInPairedSet(store, question)) return own;
-  const parents = contextQuestions(question, store.listQuestions());
+export function assembledQuestionTexts(store: MaterialStore, question: QuestionBundle, allQuestions?: readonly QuestionBundle[], lookup?: PairingLookup): string[] {
+  const own = preferredQuestionStem(store, question, question.stem, question.stem, lookup).filter(fragment => fragment.role === 'question' && fragment.text.trim()).map(fragment => fragment.text.trim());
+  if (!questionInPairedSet(store, question, lookup)) return own;
+  const parents = contextQuestions(question, allQuestions ?? store.listQuestions(lookup));
   const seen = new Set<string>();
   const texts: string[] = [];
-  for (const text of [...parents.flatMap(parent => preferredQuestionStem(store, parent, parent.stem).filter(fragment => fragment.role === 'question' && fragment.text.trim()).map(fragment => fragment.text.trim())), ...own]) {
+  for (const text of [...parents.flatMap(parent => preferredQuestionStem(store, parent, parent.stem, parent.stem, lookup).filter(fragment => fragment.role === 'question' && fragment.text.trim()).map(fragment => fragment.text.trim())), ...own]) {
     if (seen.has(text)) continue;
     seen.add(text);
     texts.push(text);

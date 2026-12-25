@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUBJECTS, type Subject } from '../domain/types.js';
-import { canonicalQuestionNumber, contextQuestions, preferredQuestionStem, questionInPairedSet, type PairingLookup } from './answerSheet.js';
+import { canonicalQuestionNumber, contextQuestions, createPairingLookup, preferredQuestionStem, questionInPairedSet, type PairingLookup } from './answerSheet.js';
 import type { Extraction, Fragment, QuestionBundle } from './contracts.js';
 import type { MaterialStore } from './store.js';
 
@@ -57,9 +57,9 @@ export function effectiveSubject(store: MaterialStore, stored: string | null, st
   }
   return subjects.size === 1 ? [...subjects][0]! : null;
 }
-export function readQuestion(store: MaterialStore, questionId: string): QuestionBundle | null {
-  const q=store.getQuestion(resolveQuestionId(store,questionId)); if (!q) return null;
-  const stem=preferredQuestionStem(store,q,q.stem);
+export function readQuestion(store: MaterialStore, questionId: string, lookup?: PairingLookup): QuestionBundle | null {
+  const q=store.getQuestion(resolveQuestionId(store,questionId),lookup); if (!q) return null;
+  const stem=preferredQuestionStem(store,q,q.stem,q.stem,lookup);
   const requires=stem.filter(f=>f.role==='question'&&f.requiresDiagram);
   q.missing=q.missing.filter(value=>value!=='diagram');
   if (requires.some(question=>!stem.some(diagram=>diagramCovers(question,diagram)))) q.missing.push('diagram');
@@ -164,21 +164,30 @@ export function dependenciesCurrent(store:MaterialStore,basisKey:string,dependen
   catch { return false; }
 }
 /** Called in the same transaction as the link event. A stale running row cannot be promoted by the worker. */
-export function invalidateLinkDependencies(store:MaterialStore,questionIds:string[],fragment:Fragment,attemptIds:string[]):void {
+export function invalidateLinkDependencies(store:MaterialStore,questionIds:string[],fragment:Fragment,attemptIds:string[],lookup?:PairingLookup):void {
   const questions=new Set(questionIds);
   const stem=fragment.role==='question'||fragment.role==='diagram';
   // A shared parent stem in a paired set feeds its dependent child subparts: propagate stem changes to them.
   if (stem && questions.size) {
-    const all = store.listQuestions();
-    const touched = all.filter(q => questions.has(q.id) && questionInPairedSet(store, q));
-    if (touched.length) {
-      const pairedKeys = new Set(touched.flatMap(q => {
-        const canonical = canonicalQuestionNumber(q.number);
-        return q.documentId && canonical !== null ? [`${q.documentId}\0${canonical}`] : [];
-      }));
-      for (const candidate of all) {
+    // #388: propagation only ever needs (id, document_id, number) of non-aliased siblings inside the
+    // touched questions' own paired documents; avoid hydrating full QuestionBundles or scanning unrelated docs.
+    const pairing = lookup ?? createPairingLookup(store);
+    const touchedDocs = new Set<string>();
+    const pairedKeys = new Set<string>();
+    for (const id of questions) {
+      if (store.db.prepare("SELECT 1 FROM material_legacy_map WHERE owner_id=? AND source_kind='question_alias' AND source_key=?").get(store.studentId, id)) continue;
+      const row = store.db.prepare('SELECT document_id, number FROM material_question WHERE owner_id=? AND id=?').get(store.studentId, id) as { document_id: string | null; number: string | null } | undefined;
+      if (!row?.document_id || !questionInPairedSet(store, { documentId: row.document_id }, pairing)) continue;
+      const canonical = canonicalQuestionNumber(row.number);
+      if (canonical === null) continue;
+      touchedDocs.add(row.document_id);
+      pairedKeys.add(`${row.document_id}\0${canonical}`);
+    }
+    for (const doc of touchedDocs) {
+      const rows = store.db.prepare(`SELECT q.id, q.number FROM material_question q WHERE q.owner_id=? AND q.document_id=? AND NOT EXISTS (SELECT 1 FROM material_legacy_map m WHERE m.owner_id=q.owner_id AND m.source_kind='question_alias' AND m.source_key=q.id)`).all(store.studentId, doc) as { id: string; number: string | null }[];
+      for (const candidate of rows) {
         const canonical = canonicalQuestionNumber(candidate.number);
-        if (candidate.documentId && canonical !== null && pairedKeys.has(`${candidate.documentId}\0${canonical}`)) {
+        if (canonical !== null && pairedKeys.has(`${doc}\0${canonical}`)) {
           questions.add(candidate.id);
         }
       }
