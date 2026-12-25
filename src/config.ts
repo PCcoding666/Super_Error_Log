@@ -14,10 +14,20 @@ function nonNegativeInt(value: string | undefined, fallback: number): number {
   return value !== undefined && value.trim() !== '' && Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
 }
 const defaultModel = process.env.SEL_AI_MODEL ?? (aiMode === 'bailian' ? 'qwen3.8-27b' : '');
-/** 学生端详情页的解答（要看图、可能带交互图）、拍照答案转写：百炼默认用 qwen3.8-max（2026-10-24 用户指定），不跟通用模型走。
- * 讲解视频脚本（issue #206）：百炼默认用 qwen4-max（2026-12-07 用户指定），可用 SEL_AI_MODEL_EXPLAINER 改。
- * 单页快速录入（SEL_INTAKE_FAST_MODE=1，issue #209）：百炼默认用 qwen3.8-27b，不跟通用模型走。 */
-const stageDefaults: Record<string, string> = aiMode === 'bailian' ? { explain: 'qwen3.8-max', answer_read: 'qwen3.8-max', material_fast: 'qwen3.8-27b', explainer: 'qwen4-max' } : {};
+/** 百炼阶段缺省（issue #376，与生产对齐）：强制 strict json_schema 输出的 5 个阶段——material_extract / material_verify /
+ * material_fast（单页快速录入，issue #209）/ explain（学生端详情页解答，要看图、可能带交互图，#235）/ explainer（讲解视频脚本，issue #206）——
+ * 一律默认 qwen4-max，不跟 SEL_AI_MODEL 走。
+ * answer_read（拍照答案转写）默认 qwen3.8-max（2026-10-24 用户指定），同样不跟通用模型走。
+ * 其余 json_object 阶段（material_answer、material_grade、followup、correct、coach 等）没有阶段缺省，
+ * 回退到 SEL_AI_MODEL（defaultModel，百炼缺省 qwen3.8-27b）。显式 SEL_AI_MODEL_<STAGE> 始终优先于阶段缺省。 */
+const stageDefaults: Record<string, string> = aiMode === 'bailian' ? {
+  material_extract: 'qwen4-max',
+  material_verify: 'qwen4-max',
+  material_fast: 'qwen4-max',
+  explain: 'qwen4-max',
+  explainer: 'qwen4-max',
+  answer_read: 'qwen3.8-max',
+} : {};
 /** 配音语速（倍率）；非法值回退到 1.15。 */
 const ttsRateRaw = Number(process.env.SEL_TTS_RATE ?? 1.15);
 const ttsRate = Number.isFinite(ttsRateRaw) && ttsRateRaw > 0 ? ttsRateRaw : 1.15;

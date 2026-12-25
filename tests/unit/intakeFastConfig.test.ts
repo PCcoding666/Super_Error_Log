@@ -41,15 +41,54 @@ describe('material_fast model configuration', () => {
     return JSON.parse(result) as { aiModels: Record<string, string> };
   }
 
-  it('defaults material_fast to qwen3.8-27b in bailian mode, independent of SEL_AI_MODEL', () => {
+  it('defaults material_fast and material_extract to qwen4-max in bailian mode, independent of SEL_AI_MODEL', () => {
     const config = configInFreshProcess({ SEL_AI_MODE: 'bailian', SEL_AI_MODEL: 'some-other-model' });
-    expect(config.aiModels.material_fast).toBe('qwen3.8-27b');
-    expect(config.aiModels.material_extract).toBe('some-other-model');
+    expect(config.aiModels.material_fast).toBe('qwen4-max');
+    // material_extract is a strict json_schema stage with its own qwen4-max default (#376); material_answer is a
+    // json_object stage NOT in stageDefaults, so it still follows SEL_AI_MODEL.
+    expect(config.aiModels.material_extract).toBe('qwen4-max');
+    expect(config.aiModels.material_answer).toBe('some-other-model');
+  });
+
+  it('clean env: the 5 strict json_schema stages default to qwen4-max, answer_read to qwen3.8-max, json_object stages to qwen3.8-27b', () => {
+    // configInFreshProcess runs in a fresh temp dir with no .env and every SEL_AI_* / DASHSCOPE_API_KEY stripped,
+    // so only SEL_AI_MODE=bailian is set here.
+    const config = configInFreshProcess({ SEL_AI_MODE: 'bailian' });
+    for (const stage of ['material_extract', 'material_verify', 'material_fast', 'explain', 'explainer']) {
+      expect(config.aiModels[stage]).toBe('qwen4-max');
+    }
+    expect(config.aiModels.answer_read).toBe('qwen3.8-max');
+    for (const stage of ['material_answer', 'material_grade', 'followup', 'correct', 'coach']) {
+      expect(config.aiModels[stage]).toBe('qwen3.8-27b');
+    }
+  });
+
+  it('explicit per-stage env vars each override both stageDefaults (qwen4-max) and SEL_AI_MODEL', () => {
+    const config = configInFreshProcess({
+      SEL_AI_MODE: 'bailian',
+      SEL_AI_MODEL: 'general-model',
+      SEL_AI_MODEL_MATERIAL_EXTRACT: 'pick-extract',
+      SEL_AI_MODEL_MATERIAL_VERIFY: 'pick-verify',
+      SEL_AI_MODEL_MATERIAL_FAST: 'pick-fast',
+      SEL_AI_MODEL_EXPLAIN: 'pick-explain',
+      SEL_AI_MODEL_EXPLAINER: 'pick-explainer',
+    });
+    expect(config.aiModels.material_extract).toBe('pick-extract');
+    expect(config.aiModels.material_verify).toBe('pick-verify');
+    expect(config.aiModels.material_fast).toBe('pick-fast');
+    expect(config.aiModels.explain).toBe('pick-explain');
+    expect(config.aiModels.explainer).toBe('pick-explainer');
+    // Stages without an explicit override keep their own stageDefault or fall back to SEL_AI_MODEL.
+    expect(config.aiModels.answer_read).toBe('qwen3.8-max');
+    expect(config.aiModels.material_answer).toBe('general-model');
   });
 
   it('falls back to the general default outside bailian and honours an explicit override', () => {
     const openai = configInFreshProcess({ SEL_AI_MODE: 'openai', SEL_AI_MODEL: 'general-model' });
-    expect(openai.aiModels.material_fast).toBe('general-model');
+    // Outside bailian stageDefaults is empty, so every stage follows SEL_AI_MODEL.
+    for (const stage of ['material_extract', 'material_verify', 'material_fast', 'explain', 'explainer', 'answer_read', 'material_answer', 'material_grade', 'followup', 'correct', 'coach']) {
+      expect(openai.aiModels[stage]).toBe('general-model');
+    }
     const explicit = configInFreshProcess({ SEL_AI_MODE: 'bailian', SEL_AI_MODEL: 'some-other-model', SEL_AI_MODEL_MATERIAL_FAST: 'chosen-fast' });
     expect(explicit.aiModels.material_fast).toBe('chosen-fast');
   });

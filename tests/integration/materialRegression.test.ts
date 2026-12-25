@@ -5,8 +5,9 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Fragment } from '../../src/materials/contracts.js';
+import { MODEL_CATALOG } from '../../src/evaluation/catalog.js';
 import {
-  measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, storedExpectation, summarizeRegression, validateRegressionManifest,
+  measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, storedExpectation, summarizeRegression, totalCalls, validateRegressionManifest,
   type CaseResult, type RegressionCase,
 } from '../../src/evaluation/materialRegression.js';
 
@@ -76,6 +77,15 @@ describe('regression metrics', () => {
     const wanted = { questions: ['1', '2'], wrong: ['1'], right: ['2'] };
     expect(storedExpectation(measureFragments([fragment({ number: '1' })], wanted).expect)).toEqual(wanted);
     expect(storedExpectation(measureFragments([fragment({ number: '1' })]).expect)).toBeUndefined();
+  });
+
+  it('prices qwen4-max calls from the catalog instead of leaving them unpriced (#376)', () => {
+    expect(MODEL_CATALOG['qwen4-max']).toBeDefined();
+    // Verified DashScope Beijing pay-as-you-go rate noted in Issue #376.
+    expect(MODEL_CATALOG['qwen4-max'].rates.beijing).toEqual({ inputCnyPerMillion: 10, outputCnyPerMillion: 30 });
+    const totals = totalCalls([{ usageId: null, stage: 'material_extract', model: 'qwen4-max', durationMs: 100, inputTokens: 1_000_000, outputTokens: 500_000, error: null }]);
+    // 1M input × 10 + 0.5M output × 30 = 10 + 15 = 25 CNY.
+    expect(totals.estimatedCny).toBe(25);
   });
 
   it('prints before → after for changed cells when given a previous run', () => {

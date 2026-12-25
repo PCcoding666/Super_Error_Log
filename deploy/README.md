@@ -84,8 +84,9 @@ SEL_AI_MODEL=<模型名>
 # SEL_AI_MODEL_ASR=qwen-audio-3.1-asr-flash
 # 可选（issue #209）：单页快速录入开关，只有恰好等于 1 才开启；单页一次模型调用返回整页，代码结构校验通过即记为 passed，多页仍走原流程。
 # SEL_INTAKE_FAST_MODE=1
-# 快速录入阶段模型：百炼模式缺省 qwen3.8-27b，其他模式沿用 SEL_AI_MODEL；只在 SEL_INTAKE_FAST_MODE=1 时必填。
-# SEL_AI_MODEL_MATERIAL_FAST=qwen3.8-27b
+# 快速录入阶段模型（strict json_schema，issue #376）：百炼模式缺省 qwen4-max，不跟 SEL_AI_MODEL；其他模式沿用 SEL_AI_MODEL；只在 SEL_INTAKE_FAST_MODE=1 时必填。
+# SEL_AI_MODEL_MATERIAL_FAST=qwen4-max
+# 材料抽取 / 核对模型（SEL_AI_MODEL_MATERIAL_EXTRACT / SEL_AI_MODEL_MATERIAL_VERIFY，strict json_schema，issue #376）：百炼模式缺省同为 qwen4-max，不跟 SEL_AI_MODEL；其他模式沿用 SEL_AI_MODEL。
 # 可选（2026-10-03 起）：配对二维码里发给手机的入口。缺省发 IP 直连 https://8.163.96.197；
 # 只允许这两个值之一，其他值启动即失败。兑换时两个入口都接受。见 §9。
 # SEL_MOBILE_PAIRING_URL=https://study.pccoding666.com
@@ -106,7 +107,7 @@ v2.0 T2 起入口为 `dist/main.js`：同一端口（3101）同时服务 `/v1` �
 旧的 `dist/mobile/server.js` 仅保留给开发调试，不再作为线上入口。
 
 `/v2` 使用 Web 的 AI 配置（`SEL_AI_BASE_URL`、`SEL_AI_API_KEY`、`SEL_AI_MODEL*`），与上面的 `SEL_MOBILE_AI_*` 配置为同值；
-启动守卫见 `src/v2/aiConfigGuard.ts`。需要按阶段指定模型时可加 `SEL_AI_MODEL_FOLLOWUP`、`SEL_AI_MODEL_CORRECT`、`SEL_AI_MODEL_COACH`、`SEL_AI_MODEL_EXPLAIN` / `SEL_AI_MODEL_ANSWER_READ`（学生端详情页的解答、推测错因、交互图和拍照答案转写；百炼模式缺省 `qwen3.8-max`，不跟 `SEL_AI_MODEL`）、`SEL_AI_MODEL_EXPLAINER`（详情页讲解视频的讲解稿；百炼模式缺省 `qwen4-max`）。详情页解答在后台预生成，`SEL_INSIGHT_BACKFILL_DAYS`（缺省 30；0 = 只在学生打开时生成）控制自动处理多近录入的题。
+启动守卫见 `src/v2/aiConfigGuard.ts`。需要按阶段指定模型时可加 `SEL_AI_MODEL_FOLLOWUP`、`SEL_AI_MODEL_CORRECT`、`SEL_AI_MODEL_COACH`（json_object 阶段，留空沿用 `SEL_AI_MODEL`，百炼缺省 `qwen3.8-27b`）、`SEL_AI_MODEL_MATERIAL_EXTRACT` / `SEL_AI_MODEL_MATERIAL_VERIFY` / `SEL_AI_MODEL_MATERIAL_FAST`（材料抽取 / 核对 / 单页快速录入；strict json_schema，百炼模式缺省 `qwen4-max`，不跟 `SEL_AI_MODEL`，issue #376）、`SEL_AI_MODEL_EXPLAIN`（学生端详情页的解答、解题步骤与交互图；strict json_schema，百炼模式缺省 `qwen4-max`，不跟 `SEL_AI_MODEL`，issue #376）、`SEL_AI_MODEL_ANSWER_READ`（拍照答案转写；百炼模式缺省 `qwen3.8-max`，不跟 `SEL_AI_MODEL`）、`SEL_AI_MODEL_EXPLAINER`（详情页讲解视频的讲解稿；strict json_schema，百炼模式缺省 `qwen4-max`）。详情页解答在后台预生成，`SEL_INSIGHT_BACKFILL_DAYS`（缺省 30；0 = 只在学生打开时生成）控制自动处理多近录入的题。
 
 ## 3. 发布新版本
 
