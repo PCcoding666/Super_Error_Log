@@ -136,7 +136,7 @@ export function buildIntakeGroups(
       const subpart = questionSubpart(question);
       // Keep the filtered `paired` list here (NOT context.allQuestions): excerpts/crops must
       // match the existing day-filtered behavior byte-for-byte.
-      const assembled = assembledEffectiveStem(store, question, paired, context?.pairing);
+      const assembled = assembledEffectiveStem(store, question, paired, context?.pairing, context?.stemMemo);
       const preferred = preferredQuestionStem(store, question, question.stem, question.stem, context?.pairing);
       const ownStem = preferred.some(fragment => fragment.role === 'question' && fragment.text.trim());
       const hasStem = ownStem || assembled.some(fragment => fragment.role === 'question' && fragment.text.trim());

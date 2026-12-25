@@ -11,7 +11,7 @@ import { unsupportedSubject } from './subjects.js';
 import { fullMarksOf, markFragmentVerdict, teacherMarkMeansRight } from './markText.js';
 import { matchPepChapter } from '../classification/pepTextbook.js';
 export { canonicalMarkText, fullMarksOf, markDecidesOutcome, markOutcome, teacherMarkMeansRight, teacherMarkMeansWrong } from './markText.js';
-import { assembledEffectiveStem, diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId } from './queries.js';
+import { assembledEffectiveStem, diagramCovers, effectiveQuestionStem, readQuestion, resolveQuestionId, type StemMemo } from './queries.js';
 
 /** Intent is retained on original identities. Association combines choices with exclusion priority.
  * An explicit choice on the merged question updates its entire current alias family; undo then
@@ -46,7 +46,7 @@ export function materialPracticeEligible(store:MaterialStore, questionId:string)
 }
 /** What intake should do with this question. A blank with no stem in the upload stays confirm. */
 export function questionIntakeVerdict(store: MaterialStore, q: import('./contracts.js').QuestionBundle, context?: IntakeEvalContext): { verdict: 'wrong' | 'partial' | 'right' | 'confirm'; preselected: boolean } {
-  const stem = assembledEffectiveStem(store, q, context?.allQuestions, context?.pairing).filter(f => f.role === 'question' && f.text.trim());
+  const stem = assembledEffectiveStem(store, q, context?.allQuestions, context?.pairing, context?.stemMemo).filter(f => f.role === 'question' && f.text.trim());
   if (!stem.length) return { verdict: 'confirm', preselected: false };
   const full = fullMarksOf(stem.map(f => f.text).join('\n'));
   const outcomes = decisiveMarks(store, q, context?.pairing)
@@ -282,11 +282,11 @@ export function setQuestionIncluded(store:MaterialStore,questionId:string,includ
  * not yet in the notebook and never explicitly removed. #216: teacher-ticked (right) questions are
  * offered too — the student decides what is filed. Grouped by the photo of their first stem, in paper
  * and question-number order. */
-export function notYetIncluded(store:MaterialStore,questions=store.listQuestions(),intents=inclusionIntents(store),pairing?:PairingLookup):{assetId:string;questions:import('./contracts.js').QuestionBundle[]}[] {
+export function notYetIncluded(store:MaterialStore,questions=store.listQuestions(),intents=inclusionIntents(store),pairing?:PairingLookup,memo?:StemMemo):{assetId:string;questions:import('./contracts.js').QuestionBundle[]}[] {
  const groups=new Map<string,import('./contracts.js').QuestionBundle[]>();
  for(const q of sortQuestions(store,questions)){
   if(q.itemId||unsupportedSubject(q.subject)||intents.has(q.id))continue;
-  const stem=assembledEffectiveStem(store,q,questions,pairing).filter(f=>f.role==='question');
+  const stem=assembledEffectiveStem(store,q,questions,pairing,memo).filter(f=>f.role==='question');
   if(!stem.length)continue;
   const assetId=stem[0]!.assetId;
   groups.set(assetId,[...(groups.get(assetId)??[]),q]);

@@ -40,7 +40,7 @@ import { MobileRequestError, type MobileRecognitionService } from '../mobile/ser
 import { canRecover } from '../mobile/contracts.js';
 import { assembledQuestionTexts, createPairingLookup, preferredQuestionStem } from '../materials/answerSheet.js';
 import { intakeVerdict, pendingIntakeQuestionIds, type IntakeEvalContext } from '../materials/grading.js';
-import { assembledEffectiveStem } from '../materials/queries.js';
+import { assembledEffectiveStem, createStemMemo } from '../materials/queries.js';
 import { excludeQuestions, includeQuestions, inclusionIntents, markedRight, materialIntakeSummary, notYetIncluded, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../materials/learning.js';
 import { ASSET_PAGE_SIZE, createdAtRangeSql, DayFilterError, instantInRange, parseAssetDayFilter, type AssetDayFilter } from '../materials/dayFilter.js';
 import { unsupportedSubject, UNSUPPORTED_SUBJECT_MESSAGE } from '../materials/subjects.js';
@@ -605,16 +605,24 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const pairing = createPairingLookup(store);
     const rawAll = store.listQuestions(pairing);
     const all = sortQuestions(store, rawAll).filter(q => !unplacedMaterial(q));
-    const intakeContext: IntakeEvalContext = { allQuestions: rawAll, pairing };
+    // #393: one request-scoped stem memo shared by every projection below (never across requests).
+    const stemMemo = createStemMemo();
+    const intakeContext: IntakeEvalContext = { allQuestions: rawAll, pairing, stemMemo };
     const intents = inclusionIntents(store);
-    const pending = new Map(notYetIncluded(store, all, intents, pairing).map(group => [group.assetId, group.questions]));
-    const assetOf = (q: QuestionBundle): string | null =>
-      preferredQuestionStem(store, q, q.stem, q.stem, pairing).find(f => f.role === 'question')?.assetId
-      ?? assembledEffectiveStem(store, q, all, pairing).find(f => f.role === 'question')?.assetId
-      ?? q.stem[0]?.assetId
-      ?? q.teacherMarks[0]?.assetId
-      ?? q.attempts.flatMap(a => a.fragments)[0]?.assetId
-      ?? null;
+    const pending = new Map(notYetIncluded(store, all, intents, pairing, stemMemo).map(group => [group.assetId, group.questions]));
+    // #393: resolve each question's photo once with the unchanged fallback chain, not per asset × question.
+    const assetByQuestion = new Map<string, string | null>();
+    const assetOf = (q: QuestionBundle): string | null => {
+      if (assetByQuestion.has(q.id)) return assetByQuestion.get(q.id)!;
+      const asset = preferredQuestionStem(store, q, q.stem, q.stem, pairing).find(f => f.role === 'question')?.assetId
+        ?? assembledEffectiveStem(store, q, all, pairing, stemMemo).find(f => f.role === 'question')?.assetId
+        ?? q.stem[0]?.assetId
+        ?? q.teacherMarks[0]?.assetId
+        ?? q.attempts.flatMap(a => a.fragments)[0]?.assetId
+        ?? null;
+      assetByQuestion.set(q.id, asset);
+      return asset;
+    };
     const listedIds = filter
       ? new Set((store.db.prepare(`SELECT id FROM material_asset WHERE owner_id=?${range.sql}`).all(store.studentId, ...range.params) as { id: string }[]).map(row => row.id))
       : null;
@@ -631,12 +639,18 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     }
     const cropOf = (q: QuestionBundle, size: 'thumb' | 'list'): string | null => {
       const f = preferredQuestionStem(store, q, q.stem, q.stem, pairing).find(fragment => fragment.role === 'question')
-        ?? assembledEffectiveStem(store, q, all, pairing).find(fragment => fragment.role === 'question')
+        ?? assembledEffectiveStem(store, q, all, pairing, stemMemo).find(fragment => fragment.role === 'question')
         ?? q.stem[0];
       return f ? fragmentCropUrl(f, size) : null;
     };
     const span = filter ? total : assets.length;
     const offset = filter ? page * ASSET_PAGE_SIZE : 0;
+    // #393: single pass for the per-photo √ counts (previously an assets × all-questions scan).
+    const correctByAsset = new Map<string, number>();
+    for (const q of all) {
+      const asset = assetOf(q);
+      if (asset && markedRight(q)) correctByAsset.set(asset, (correctByAsset.get(asset) ?? 0) + 1);
+    }
     const photos: IntakePhoto[] = assets.map((asset, index) => {
       const job = jobByAsset.get(asset.id);
       const preview = previews.get(asset.id);
@@ -650,7 +664,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const candidates: IntakeCandidate[] = pendingQuestions.map(q => ({ id: `${q.id}:${q.revision}`, label: questionLabel(q.number), excerpt: stemFirstSentence(q, 60), crop: cropOf(q, 'list'), ...candidateDiagram(q.stem), sourceKey: questionSourceKey(q), ...intakeVerdict(q, store, intakeContext) }));
       if (preview) candidates.push(...previewCandidates(preview, all, intents, store, intakeContext));
       const state = processing ? (preview ? (preview.phase === 'located' ? 'located' : 'enriching') : 'finding') : failed ? 'failed' : other ? 'unsupported' : candidates.length ? 'needsPick' : 'done';
-      const correct = all.filter(q => assetOf(q) === asset.id && markedRight(q)).length;
+      const correct = correctByAsset.get(asset.id) ?? 0;
       const photoGrading = state === 'needsPick' && pendingQuestions.some(q => pendingIntake.grading.has(q.id));
       const photoAnswering = state === 'needsPick' && pendingQuestions.some(q => pendingIntake.answering.has(q.id));
       // #216: recognised-wrong rows wait for an explicit pick; the photo line must not pretend they are filed.

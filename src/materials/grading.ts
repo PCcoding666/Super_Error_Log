@@ -8,7 +8,7 @@ import type { MaterialStore } from './store.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { answerEligibility, answersConflict, generateAnswerForBasis, selectedAnswerIds } from './answers.js';
-import { answerBasis, assembledEffectiveStem, dependenciesCurrent, effectiveFragmentCheck, gradeBasis, readQuestion, type MaterialBasis } from './queries.js';
+import { answerBasis, assembledEffectiveStem, dependenciesCurrent, effectiveFragmentCheck, gradeBasis, readQuestion, type MaterialBasis, type StemMemo } from './queries.js';
 import { blocksProvisionalGrade, createMaterialActionProvider, validateMaterialGrade, type MaterialGradingProvider, type MaterialProviderOptions } from './provider.js';
 import { unsupportedSubject } from './subjects.js';
 import { runWithTrace } from '../observability/aiTrace.js';
@@ -103,6 +103,8 @@ export type IntakeVerdict = 'wrong' | 'partial' | 'right' | 'confirm';
 export interface IntakeEvalContext {
   allQuestions?: readonly QuestionBundle[];
   pairing?: PairingLookup;
+  /** #393: request-scoped stem memo; omitting it keeps the uncached behavior byte-for-byte. */
+  stemMemo?: StemMemo;
 }
 
 function toEvalContext(context?: readonly QuestionBundle[] | IntakeEvalContext): IntakeEvalContext {
@@ -118,7 +120,7 @@ function readableForIntake(fragment: Fragment, requireText: boolean): boolean {
 }
 
 function stemForIntake(question: QuestionBundle, store?: MaterialStore, context?: IntakeEvalContext): Fragment[] {
-  return store ? assembledEffectiveStem(store, question, context?.allQuestions, context?.pairing) : question.stem;
+  return store ? assembledEffectiveStem(store, question, context?.allQuestions, context?.pairing, context?.stemMemo) : question.stem;
 }
 
 export function questionHasStudentWork(question: QuestionBundle): boolean {
