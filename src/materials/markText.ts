@@ -19,6 +19,8 @@ export function canonicalMarkText(raw: string): string {
  if(new RegExp(`^${colour}(?:对勾|对号|对钩|勾号|打勾|打钩|钩|勾)${note}$`,'u').test(text))return '√';
  return text;
 }
+/** Optional score unit after a number: 分, or the prime/apostrophe teachers write（8'、8’、8′）(#389). */
+const SCORE_UNIT = "(?:分|['’′])?";
 /** Full marks printed with the stem, e.g. 「（6分）」「(本题 12 分)」「（满分10分）」. */
 export function fullMarksOf(stem:string):number|null {
  const m=/[（(]\s*(?:本小?题)?\s*(?:满分)?\s*(?:共)?\s*(\d+(?:\.\d+)?)\s*分\s*[)）]/u.exec(stem);
@@ -26,7 +28,8 @@ export function fullMarksOf(stem:string):number|null {
 }
 /** Visible teacher marks that mean "not full marks". Whole-mark patterns only, so「没有错误」「不错」never count.
  * Includes ×, half ticks, circles, 「-6」 without 分, 「扣2」, a fraction below full marks,
- * and a bare score below the stem's printed full marks. */
+ * and a bare score below the stem's printed full marks. Scores may carry 分 or a prime unit
+ * (「-4'」「扣2’」「8'/14'」「8'」); without full marks a bare positive score never decides (#389). */
 export function teacherMarkMeansWrong(raw:string,fullMarks:number|null=null):boolean {
  const text=canonicalMarkText(raw).replace(/[。.!！,，;；]+$/u,'').replace(/\s+/gu,' ');
  if(!text||text.length>60)return false;
@@ -41,11 +44,11 @@ export function teacherMarkMeansWrong(raw:string,fullMarks:number|null=null):boo
  if(/^(?:[√✓✔]\s*[\/／\\丿]|[\/／\\]\s*[√✓✔]|半\s*[√✓✔])$/u.test(text))return true;
  // A circle around/next to the answer is a common error mark.
  if(/^[○◯〇⭕◎]$/u.test(text))return true;
- if(/^(?:[-−－–]\s*\d+(?:\.\d+)?\s*分?|扣\s*\d+(?:\.\d+)?\s*分?)(?:\s+.*)?$/u.test(text))return true;
- if(/^(?:[×✗✘╳✕]\s*)?[-−－–]\s*\d+(?:\.\d+)?\s*分?$/u.test(text))return true;
- const fraction=/^(?:得\s*)?(\d+(?:\.\d+)?)\s*分?\s*[\/／]\s*(\d+(?:\.\d+)?)\s*分?$/u.exec(text);
+ if(new RegExp(String.raw`^(?:[-−－–]\s*\d+(?:\.\d+)?\s*${SCORE_UNIT}|扣\s*\d+(?:\.\d+)?\s*${SCORE_UNIT})(?:\s+.*)?$`,'u').test(text))return true;
+ if(new RegExp(String.raw`^(?:[×✗✘╳✕]\s*)?[-−－–]\s*\d+(?:\.\d+)?\s*${SCORE_UNIT}$`,'u').test(text))return true;
+ const fraction=new RegExp(String.raw`^(?:得\s*)?(\d+(?:\.\d+)?)\s*${SCORE_UNIT}\s*[\/／]\s*(\d+(?:\.\d+)?)\s*${SCORE_UNIT}$`,'u').exec(text);
  if(fraction){const earned=Number(fraction[1]),total=Number(fraction[2]);return total>0&&earned<total;}
- const bare=/^(?:得\s*)?[+＋]?\s*(\d+(?:\.\d+)?)\s*分?$/u.exec(text);
+ const bare=new RegExp(String.raw`^(?:得\s*)?[+＋]?\s*(\d+(?:\.\d+)?)\s*${SCORE_UNIT}$`,'u').exec(text);
  if(bare&&fullMarks!==null)return Number(bare[1])<fullMarks;
  return false;
 }
@@ -62,7 +65,7 @@ export function teacherMarkMeansRight(raw:string,fullMarks:number|null=null):boo
  const text=canonicalMarkText(raw).replace(/[。.!！,，;；]+$/u,'').replace(/\s+/gu,' ');
  if(!text||text.length>24||teacherMarkMeansWrong(text,fullMarks))return false;
  if(/^(?:对|正确|全对|满分|[√✓✔☑]+)$/u.test(text))return true;
- const scored=/^[√✓✔☑]\s*(?:得\s*)?[+＋]?\s*(\d+(?:\.\d+)?)\s*分?$/u.exec(text);
+ const scored=new RegExp(String.raw`^[√✓✔☑]\s*(?:得\s*)?[+＋]?\s*(\d+(?:\.\d+)?)\s*${SCORE_UNIT}$`,'u').exec(text);
  return !!scored&&fullMarks!==null&&Number(scored[1])>=fullMarks;
 }
 /** A mark that can settle a question either way: a cross, the word for wrong, a deduction, a half tick, or a plain tick. */
