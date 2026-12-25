@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Fragment } from '../../src/materials/contracts.js';
 import { MODEL_CATALOG } from '../../src/evaluation/catalog.js';
 import {
-  measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, storedExpectation, summarizeRegression, totalCalls, validateRegressionManifest,
+  fullMarksForMark, measureFragments, regressionMarkdown, resolveCaseFile, runRegressionCase, storedExpectation, summarizeRegression, totalCalls, validateRegressionManifest,
   type CaseResult, type RegressionCase,
 } from '../../src/evaluation/materialRegression.js';
 
@@ -71,6 +71,34 @@ describe('regression metrics', () => {
     ], { questions: ['1'], wrong: ['1'] });
     expect(measured.numbers).toEqual(['1.']);
     expect(measured.expect).toMatchObject({ questions: { missing: [] }, wrong: { decided: ['1'], seen: ['1'] } });
+  });
+
+  it('#389: decides a prime earned score from the paired sheet header, and never a subpart mark from the parent total', () => {
+    const fragments = [
+      fragment({ assetId: 'paper', number: '24', text: '24. 合成抛物线题干，无印刷分值。', page: 1 }),
+      fragment({ assetId: 'sheet', number: '24', text: '24.（14分）', page: 2 }),
+      fragment({ assetId: 'sheet', role: 'teacher_mark', number: '24', text: "8'", page: 2 }),
+      fragment({ assetId: 'paper', number: '16', text: '16.（9分）合成大题共用题干。', page: 1 }),
+      fragment({ assetId: 'sheet', role: 'teacher_mark', number: '16', subpart: '(2)', text: "3'", page: 2 }),
+      fragment({ assetId: 'sheet', number: '16', subpart: '(1)', text: '16.(1)（4分）', page: 2 }),
+      fragment({ assetId: 'sheet', role: 'teacher_mark', number: '16', subpart: '(1)', text: "2'", page: 2 }),
+    ];
+    const measured = measureFragments(fragments, { wrong: ['24'] });
+    expect(measured.expect).toMatchObject({ wrong: { expected: ['24'], decided: ['24'], seen: ['24'] } });
+    const outcomeOf = (number: string, subpart: string | null) =>
+      measured.regions.find(r => r.role === 'teacher_mark' && r.number === number && r.subpart === subpart)!.outcome;
+    expect(outcomeOf('24', null)).toBe('partial');
+    // Full credit on a 3-point subpart stays undecided: the parent's 9分 total is never borrowed.
+    expect(outcomeOf('16', '(2)')).toBeNull();
+    // The sibling subpart's own printed 4分 does decide 2' as partial.
+    expect(outcomeOf('16', '(1)')).toBe('partial');
+    // The helper itself: same-number/same-subpart question fragments only, role_mismatch excluded, no inferred numbers.
+    expect(fullMarksForMark(fragments, fragments[2]!)).toBe(14);
+    expect(fullMarksForMark(fragments, fragments[4]!)).toBeNull();
+    expect(fullMarksForMark(fragments, fragments[6]!)).toBe(4);
+    expect(fullMarksForMark(fragments, fragment({ role: 'teacher_mark', number: null, text: "8'" }))).toBeNull();
+    const rejected = fragments.map(f => f.fragmentId === fragments[1]!.fragmentId ? { ...f, uncertainties: ['role_mismatch'] } : f);
+    expect(fullMarksForMark(rejected, fragments[2]!)).toBeNull();
   });
 
   it('gives back the expectation lists a stored result was scored against', () => {

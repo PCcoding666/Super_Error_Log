@@ -4,8 +4,8 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { ChatOptions, ChatTrace } from '../ai/chatClient.js';
-import { canonicalQuestionNumber } from '../materials/answerSheet.js';
-import { markOutcome } from '../materials/learning.js';
+import { canonicalQuestionNumber, normalizeSubpart } from '../materials/answerSheet.js';
+import { fullMarksOf, markOutcome } from '../materials/learning.js';
 import { MAX_SET_PAGES } from '../materials/setLimits.js';
 import { createMaterialProvider, type ExtractedMaterial, type MaterialPageImage, type MaterialRequestExecutor } from '../materials/provider.js';
 import type { CapturePageKind, Extraction, Fragment } from '../materials/contracts.js';
@@ -115,10 +115,24 @@ export function allFragments(result: ExtractedMaterial | Extraction): Fragment[]
  */
 export function numberKey(value: string): string { return canonicalQuestionNumber(value) ?? ''; }
 
+/** Printed full marks for one mark, from the question fragments of the whole set (paper + answer sheet) (#389).
+ * Same subpart safety as intake: a subpart mark only reads that subpart's printed score, never a parent
+ * whole-question total; a whole-question mark reads whole-question stems. Rejected role_mismatch fragments
+ * never count, and an unnumbered mark gets null (no number is ever inferred). */
+export function fullMarksForMark(fragments: readonly Fragment[], mark: Fragment): number | null {
+  if (mark.number === null) return null;
+  const number = canonicalQuestionNumber(mark.number);
+  if (number === null) return null;
+  const subpart = normalizeSubpart(mark.subpart);
+  const stems = fragments.filter(f => f.role === 'question' && !f.uncertainties.includes('role_mismatch')
+    && canonicalQuestionNumber(f.number) === number && normalizeSubpart(f.subpart) === subpart && f.text.trim());
+  return fullMarksOf(stems.map(f => f.text).join('\n'));
+}
+
 /** Expectation for one verdict: a passed teacher mark with that number decides it; a mark of any check was at least seen. */
 function verdictHits(fragments: Fragment[], expected: string[], want: 'wrong' | 'right'): { expected: string[]; decided: string[]; seen: string[] } {
   const matches = (fragment: Fragment) => {
-    const outcome = markOutcome(fragment.text);
+    const outcome = markOutcome(fragment.text, fullMarksForMark(fragments, fragment));
     return want === 'right' ? outcome === 'right' : outcome === 'wrong' || outcome === 'partial';
   };
   const marks = fragments.filter(fragment => fragment.role === 'teacher_mark' && fragment.number !== null && matches(fragment));
@@ -131,7 +145,7 @@ function verdictHits(fragments: Fragment[], expected: string[], want: 'wrong' | 
 
 export function summarizeRegions(fragments: Fragment[]): RegionSummary[] {
   return fragments.map(f => ({ role: f.role, number: f.number, subpart: f.subpart, page: f.page, check: f.check, height: round(f.box.height),
-    ...(f.role === 'teacher_mark' ? { outcome: markOutcome(f.text) } : {}) }));
+    ...(f.role === 'teacher_mark' ? { outcome: markOutcome(f.text, fullMarksForMark(fragments, f)) } : {}) }));
 }
 
 /** Rebuilds the fragment metrics from stored regions (texts are not kept; a mark's outcome stands in for its text). */

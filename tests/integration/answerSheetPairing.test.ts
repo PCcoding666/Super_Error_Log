@@ -726,3 +726,77 @@ describe('#381 multi-page paper + answer-sheet pairing', () => {
     expect(preferredQuestionStem(f.store, mixedQ16_1, [...paperQ16_1.stem, ...mixedQ16_1.stem]).some(s => s.assetId === mixed.assetId)).toBe(true);
   });
 });
+
+describe('#389 paired answer-sheet full-marks fallback and subpart safety', () => {
+  const upload = async (f: Awaited<ReturnType<typeof fixture>>, name: string, color: string, hints: CaptureHints) =>
+    f.uploads.save({ captureId: f.captureId, uploadId: randomUUID(), filename: name, bytes: await f.jpeg(color), hints });
+  const run = (f: Awaited<ReturnType<typeof fixture>>, set: Extraction[], leadJobId: string) =>
+    extractMaterial(f.store, { extract: async () => ({ ...set[0]!, set }) }, leadJobId, new AbortController().signal);
+
+  it('judges prime/bare earned scores against the answer-sheet header when the paper stem prints no score, without showing the header', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '22. 合成三角形题干，无印刷分值。', '22', null, 0),
+      fragment(f.uploads, paper.assetId, 'question', '24. 合成抛物线题干，无印刷分值。', '24', null, 1),
+      fragment(f.uploads, paper.assetId, 'question', '25. 合成矩形题干，无印刷分值。', '25', null, 2),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'question', '22.（10分）', '22', null, 0),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', '9', '22', null, 1),
+      fragment(f.uploads, sheet.assetId, 'question', '24.（14分）', '24', null, 2),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "8'", '24', null, 3),
+      fragment(f.uploads, sheet.assetId, 'question', '25.（14分）', '25', null, 4),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "1'", '25', null, 5),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    expect(capturePairing(f.store, f.captureId)).toBe('paired');
+    const qs = f.store.listQuestions();
+    expect(qs).toHaveLength(3);
+    expect(qs.filter(q => q.unresolved.includes('association'))).toHaveLength(0);
+    const q22 = qs.find(q => q.number === '22')!;
+    const q24 = qs.find(q => q.number === '24')!;
+    const q25 = qs.find(q => q.number === '25')!;
+    expect(questionIntakeVerdict(f.store, q22)).toEqual({ verdict: 'partial', preselected: true });
+    expect(questionIntakeVerdict(f.store, q24)).toEqual({ verdict: 'partial', preselected: true });
+    expect(questionIntakeVerdict(f.store, q25)).toEqual({ verdict: 'partial', preselected: true });
+    // Display stays paper-only: the answer-sheet score header never leaks into the assembled stem.
+    expect(assembledQuestionTexts(f.store, q22)).toEqual(['22. 合成三角形题干，无印刷分值。']);
+    expect(assembledQuestionTexts(f.store, q24)).toEqual(['24. 合成抛物线题干，无印刷分值。']);
+    expect(assembledQuestionTexts(f.store, q25)).toEqual(['25. 合成矩形题干，无印刷分值。']);
+    expect(assembledEffectiveStem(f.store, q24).filter(s => s.role === 'question').map(s => s.text)).toEqual(['24. 合成抛物线题干，无印刷分值。']);
+  });
+
+  it('never judges a subpart mark against the parent whole-question total; a subpart-own printed score still decides', async () => {
+    const f = await fixture();
+    const paper = await upload(f, 'p.jpg', '#ddd', { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' });
+    const sheet = await upload(f, 's.jpg', '#eee', { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' });
+    const P = extraction(paper.assetId, [
+      fragment(f.uploads, paper.assetId, 'question', '16.（9分）合成大题共用题干。', '16', null, 0),
+      fragment(f.uploads, paper.assetId, 'question', '16.(1) 合成第一小问，无单独分值。', '16', '(1)', 1),
+      fragment(f.uploads, paper.assetId, 'question', '16.(2) 合成第二小问无单独分值。', '16', '(2)', 2),
+    ], 1);
+    const S = extraction(sheet.assetId, [
+      fragment(f.uploads, sheet.assetId, 'question', '16.(1)（4分）', '16', '(1)', 0),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "2'", '16', '(1)', 1),
+      fragment(f.uploads, sheet.assetId, 'teacher_mark', "3'", '16', '(2)', 2),
+    ], 2);
+    await run(f, [P, S], paper.job.id);
+    const qs = f.store.listQuestions();
+    expect(qs).toHaveLength(3);
+    expect(qs.filter(q => q.unresolved.includes('association'))).toHaveLength(0);
+    const bySubpart = (subpart: string | null) => qs.find(q => q.number === '16' && (q.stem.find(s => s.role === 'question')?.subpart ?? null) === subpart)!;
+    const q16_2 = bySubpart('(2)');
+    const q16_1 = bySubpart('(1)');
+    expect(q16_2.teacherMarks.map(m => m.text)).toEqual(["3'"]);
+    expect(q16_1.teacherMarks.map(m => m.text)).toEqual(["2'"]);
+    // 3' is full credit on a 3-point subpart; the parent's 9分 total must not make it partial.
+    expect(questionIntakeVerdict(f.store, q16_2)).toEqual({ verdict: 'confirm', preselected: false });
+    // The sibling's own answer-sheet header （4分） does decide: 2' < 4.
+    expect(questionIntakeVerdict(f.store, q16_1)).toEqual({ verdict: 'partial', preselected: true });
+    // The parent stem stays visible as context, but its 9分 is display-only for the subpart.
+    expect(assembledQuestionTexts(f.store, q16_1)).toEqual(['16.（9分）合成大题共用题干。', '16.(1) 合成第一小问，无单独分值。']);
+    expect(assembledQuestionTexts(f.store, q16_2)).toEqual(['16.（9分）合成大题共用题干。', '16.(2) 合成第二小问无单独分值。']);
+  });
+});
