@@ -116,23 +116,44 @@ export function allFragments(result: ExtractedMaterial | Extraction): Fragment[]
 export function numberKey(value: string): string { return canonicalQuestionNumber(value) ?? ''; }
 
 /** Printed full marks for one mark, from verified question fragments of the whole set (paper + answer sheet) (#389).
- * Same subpart and integrity guards as intake: only check==='passed' fragments with empty uncertainties
- * contribute; a subpart mark only reads that subpart's printed score, never a parent whole-question total;
- * an unnumbered mark gets null (no number is ever inferred). */
-export function fullMarksForMark(fragments: readonly Fragment[], mark: Fragment): number | null {
+ * Matches production precedence: paper stems win over answer-sheet headers regardless of page order, and
+ * answer-sheet headers act as fallback when the paper stem prints no score. When explicit pageKinds are not
+ * supplied, stems on a different asset than the mark (and longer stems first) are preferred before same-asset
+ * headers. Only check==='passed' fragments with empty uncertainties contribute; a subpart mark reads only its
+ * own normalized subpart, never a parent total; an unnumbered mark gets null. */
+export function fullMarksForMark(
+  fragments: readonly Fragment[],
+  mark: Fragment,
+  pageKinds?: ReadonlyMap<string, CapturePageKind | null>,
+): number | null {
   if (mark.number === null) return null;
   const number = canonicalQuestionNumber(mark.number);
   if (number === null) return null;
   const subpart = normalizeSubpart(mark.subpart);
   const stems = fragments.filter(f => f.role === 'question' && f.check === 'passed' && !f.uncertainties.length
     && canonicalQuestionNumber(f.number) === number && normalizeSubpart(f.subpart) === subpart && f.text.trim());
-  return fullMarksOf(stems.map(f => f.text).join('\n'));
+  if (!stems.length) return null;
+  const of = (items: readonly Fragment[]): number | null => fullMarksOf(items.map(f => f.text).join('\n'));
+  if (pageKinds && pageKinds.size > 0) {
+    const paper = stems.filter(f => pageKinds.get(f.assetId) === 'paper');
+    const other = stems.filter(f => {
+      const kind = pageKinds.get(f.assetId) ?? null;
+      return kind !== 'paper' && kind !== 'answer_sheet';
+    });
+    const sheet = stems.filter(f => pageKinds.get(f.assetId) === 'answer_sheet');
+    return of(paper) ?? of(other) ?? of(sheet);
+  }
+  const ordered = [...stems].sort((a, b) =>
+    Number(b.assetId !== mark.assetId) - Number(a.assetId !== mark.assetId)
+    || b.text.trim().length - a.text.trim().length,
+  );
+  return of(ordered);
 }
 
 /** Expectation for one verdict: a passed teacher mark with that number decides it; a mark of any check was at least seen. */
-function verdictHits(fragments: Fragment[], expected: string[], want: 'wrong' | 'right'): { expected: string[]; decided: string[]; seen: string[] } {
+function verdictHits(fragments: Fragment[], expected: string[], want: 'wrong' | 'right', pageKinds?: ReadonlyMap<string, CapturePageKind | null>): { expected: string[]; decided: string[]; seen: string[] } {
   const matches = (fragment: Fragment) => {
-    const outcome = markOutcome(fragment.text, fullMarksForMark(fragments, fragment));
+    const outcome = markOutcome(fragment.text, fullMarksForMark(fragments, fragment, pageKinds));
     return want === 'right' ? outcome === 'right' : outcome === 'wrong' || outcome === 'partial';
   };
   const marks = fragments.filter(fragment => fragment.role === 'teacher_mark' && fragment.number !== null && matches(fragment));
@@ -143,9 +164,9 @@ function verdictHits(fragments: Fragment[], expected: string[], want: 'wrong' | 
   };
 }
 
-export function summarizeRegions(fragments: Fragment[]): RegionSummary[] {
+export function summarizeRegions(fragments: Fragment[], pageKinds?: ReadonlyMap<string, CapturePageKind | null>): RegionSummary[] {
   return fragments.map(f => ({ role: f.role, number: f.number, subpart: f.subpart, page: f.page, check: f.check, height: round(f.box.height),
-    ...(f.role === 'teacher_mark' ? { outcome: markOutcome(f.text, fullMarksForMark(fragments, f)) } : {}) }));
+    ...(f.role === 'teacher_mark' ? { outcome: markOutcome(f.text, fullMarksForMark(fragments, f, pageKinds)) } : {}) }));
 }
 
 /** Rebuilds the fragment metrics from stored regions (texts are not kept; a mark's outcome stands in for its text). */
@@ -155,7 +176,7 @@ export function regionsAsFragments(regions: RegionSummary[]): Fragment[] {
     box: { x: 0, y: 0, width: 1, height: r.height }, number: r.number, subpart: r.subpart, page: r.page, order: index, requiresDiagram: false, check: r.check, uncertainties: [] }));
 }
 
-export function measureFragments(fragments: Fragment[], expect?: RegressionCase['expect']): Pick<CaseResult, 'fragments' | 'questionBoxHeight' | 'numbers' | 'expect' | 'regions'> {
+export function measureFragments(fragments: Fragment[], expect?: RegressionCase['expect'], pageKinds?: ReadonlyMap<string, CapturePageKind | null>): Pick<CaseResult, 'fragments' | 'questionBoxHeight' | 'numbers' | 'expect' | 'regions'> {
   const byRole: Record<string, number> = {};
   const questions = emptyChecks();
   let marks = 0, marksPassed = 0;
@@ -170,11 +191,11 @@ export function measureFragments(fragments: Fragment[], expect?: RegressionCase[
     fragments: { total: fragments.length, byRole, questions, teacherMarks: { total: marks, passed: marksPassed } },
     questionBoxHeight: heights.length ? { median: round(median(heights)), min: round(Math.min(...heights)), max: round(Math.max(...heights)) } : null,
     numbers,
-    regions: summarizeRegions(fragments),
+    regions: summarizeRegions(fragments, pageKinds),
     expect: expect ? {
       ...(expect.questions ? { questions: { expected: expect.questions, missing: expect.questions.filter(number => !numbers.some(found => numberKey(found) === numberKey(number))) } } : {}),
-      ...(expect.wrong ? { wrong: verdictHits(fragments, expect.wrong, 'wrong') } : {}),
-      ...(expect.right ? { right: verdictHits(fragments, expect.right, 'right') } : {}),
+      ...(expect.wrong ? { wrong: verdictHits(fragments, expect.wrong, 'wrong', pageKinds) } : {}),
+      ...(expect.right ? { right: verdictHits(fragments, expect.right, 'right', pageKinds) } : {}),
     } : null,
   };
 }
@@ -300,11 +321,12 @@ export async function runRegressionCase(c: RegressionCase, options: RunOptions):
     for (const page of dropped) warnings.push(`set_page_missing:${page.pageIndex}`);
     if (dropped.length && status === 'ok') status = 'partial';
   }
+  const pageKinds = new Map<string, CapturePageKind | null>(pages.map(page => [page.assetId, page.pageKind]));
   return {
     ...base, status, error, wallMs: Date.now() - started,
     calls: { total: calls.length, failed: totals.failed, parseRejected: parse.rejected, parseCodes: parse.codes, byStage: totals.byStage },
     tokens: totals.tokens, modelMs: totals.modelMs, estimatedCny: totals.estimatedCny,
-    ...measureFragments(fragments, c.expect),
+    ...measureFragments(fragments, c.expect, pageKinds),
     // Warning codes only: fragment_unavailable:<key>:<code> keeps the model's candidate key, never text.
     warnings: [...new Set(warnings.map(warning => warning.slice(0, 120)))],
   };

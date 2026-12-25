@@ -101,6 +101,17 @@ describe('regression metrics', () => {
     expect(fullMarksForMark(rejected, fragments[2]!)).toBeNull();
     const uncertain = fragments.map(f => f.fragmentId === fragments[1]!.fragmentId ? { ...f, check: 'low' as const, uncertainties: ['blurry'] } : f);
     expect(fullMarksForMark(uncertain, fragments[2]!)).toBeNull();
+    // Codex P2 regression: when sheet precedes paper and totals differ, paper score wins over sheet header (with or without explicit pageKinds).
+    const sheetFirst = [
+      fragment({ assetId: 'sheet', number: '19', text: '19.（10分）', page: 1 }),
+      fragment({ assetId: 'sheet', role: 'teacher_mark', number: '19', text: "8'", page: 1 }),
+      fragment({ assetId: 'paper', number: '19', text: '19.（8分）合成以原卷分值为准的题干。', page: 2 }),
+    ];
+    const kinds = new Map<string, 'paper' | 'answer_sheet' | null>([['sheet', 'answer_sheet'], ['paper', 'paper']]);
+    expect(fullMarksForMark(sheetFirst, sheetFirst[1]!, kinds)).toBe(8);
+    expect(fullMarksForMark(sheetFirst, sheetFirst[1]!)).toBe(8);
+    expect(measureFragments(sheetFirst, { wrong: ['19'] }, kinds).expect?.wrong?.decided).toEqual([]);
+    expect(measureFragments(sheetFirst, { wrong: ['19'] }).regions.find(r => r.role === 'teacher_mark')!.outcome).toBeNull();
   });
 
   it('gives back the expectation lists a stored result was scored against', () => {
