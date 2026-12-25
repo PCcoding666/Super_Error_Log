@@ -1,4 +1,4 @@
-import { canonicalQuestionNumber, effectivePageKindOf, normalizeSubpart, pairingForAsset, questionInPairedSet } from './answerSheet.js';
+import { canonicalQuestionNumber, createPairingLookup, effectivePageKindOf, normalizeSubpart, pairingForAsset, questionInPairedSet, type PairingLookup } from './answerSheet.js';
 import { syncMaterialLearning } from './learning.js';
 import { newId } from '../db/connection.js';
 import type { CaptureHints, DocumentClues, Extraction, Fragment, QuestionBundle } from './contracts.js';
@@ -52,7 +52,7 @@ function allFragments(store:MaterialStore,q:QuestionBundle):Fragment[] {
     WHERE l.owner_id=? AND l.question_id=? AND NOT EXISTS (SELECT 1 FROM material_link_event n WHERE n.owner_id=l.owner_id AND n.fragment_id=l.fragment_id AND n.revision>l.revision)`).all(store.studentId,q.id) as {content_json:string}[];
   return rows.map(r=>JSON.parse(r.content_json) as Fragment);
 }
-function compatible(store:MaterialStore,q:QuestionBundle,fragments:Fragment[],explicitAttempt?:string,paired=false):boolean {
+function compatible(store:MaterialStore,q:QuestionBundle,fragments:Fragment[],explicitAttempt?:string,paired=false,lookup?:PairingLookup):boolean {
   const existing=allFragments(store,q).filter(f=>!fragments.some(n=>n.fragmentId===f.fragmentId));
   // Stem scope is authoritative. Before a stem arrives, use the substantive
   // provisional material; an unrelated unscoped annotation cannot widen it.
@@ -61,7 +61,7 @@ function compatible(store:MaterialStore,q:QuestionBundle,fragments:Fragment[],ex
   const scopeEvidence=stems.length?stems:work.length?work:existing.filter(f=>f.role==='diagram'||f.role==='reference_answer'||f.role==='teacher_mark');
   const sameSide=(aAsset:string,bAsset:string):boolean=>{
     if (!paired) return true;
-    const aKind=effectivePageKindOf(store,aAsset), bKind=effectivePageKindOf(store,bAsset);
+    const aKind=effectivePageKindOf(store,aAsset,lookup), bKind=effectivePageKindOf(store,bAsset,lookup);
     return !((aKind==='answer_sheet'&&bKind==='paper')||(aKind==='paper'&&bKind==='answer_sheet'));
   };
   for (const f of fragments) {
@@ -116,7 +116,7 @@ function prepareFirstStemCompletion(store:MaterialStore,q:QuestionBundle):()=>vo
   }};
 }
 /** Merge only records whose evidence is compatible. Original rows/events/attempts remain available for undo/history. */
-export function mergeQuestions(store:MaterialStore,one:string,two:string,afterLinks:(()=>void)[]):string|null {
+export function mergeQuestions(store:MaterialStore,one:string,two:string,afterLinks:(()=>void)[],options?:{deferLearningSync?:boolean}):string|null {
   one=resolveQuestionId(store,one); two=resolveQuestionId(store,two); if (one===two) return one;
   const a=readQuestion(store,one)!; const b=readQuestion(store,two)!;
   if (a.itemId&&b.itemId&&a.itemId!==b.itemId) { setUnresolved(store,a.id,[...a.unresolved,'learning_conflict']); setUnresolved(store,b.id,[...b.unresolved,'learning_conflict']); return null; }
@@ -141,8 +141,10 @@ export function mergeQuestions(store:MaterialStore,one:string,two:string,afterLi
       if (!attempts.has(link.attempt_id)) attempts.set(link.attempt_id,store.createAttempt(winner).id);
       attemptId=attempts.get(link.attempt_id)!;
     }
-    store.linkFragment(fragment.fragmentId,fragment.revision,{questionId:winner,attemptId},link.revision,{reason:'merge',from:loser});
+    store.linkFragment(fragment.fragmentId,fragment.revision,{questionId:winner,attemptId},link.revision,{reason:'merge',from:loser},{deferLearningSync:true});
   }
+  // One sync after the whole move (#388), at the same boundary the last per-link sync used to run.
+  if (!options?.deferLearningSync) syncMaterialLearning(store);
   store.db.prepare("INSERT INTO material_legacy_map(owner_id,source_kind,source_key,question_id,details_json) VALUES (?,'question_alias',?,?,?)").run(store.studentId,loser,winner,JSON.stringify({reason:'compatible_document'}));
   store.db.prepare('UPDATE material_question SET document_id=?,revision=revision+1 WHERE owner_id=? AND id=?').run(winnerQ.documentId??loserQ.documentId,store.studentId,winner);
   setUnresolved(store,winner,[...winnerQ.unresolved,...loserQ.unresolved].filter(r=>r!=='document'&&r!=='association'&&r!=='result_history_conflict'));
@@ -151,16 +153,19 @@ export function mergeQuestions(store:MaterialStore,one:string,two:string,afterLi
 }
 
 /** Strong document evidence plus a unique compatible candidate; ambiguous fragments retain local provisional IDs. */
-export function reconcileAsset(store:MaterialStore,assetId:string):{linked:number;pending:string[]} {
+export function reconcileAsset(store:MaterialStore,assetId:string,options?:{deferLearningSync?:boolean}):{linked:number;pending:string[]} {
   return store.transaction(()=>{
     const asset=materialAsset(store,assetId); const hints=JSON.parse(asset.hints_json) as CaptureHints;
     const extraction=asset.extraction_json?JSON.parse(asset.extraction_json) as Extraction:null;
     const fragments=latestFragments(store,assetId); if (!extraction||!fragments.length) return {linked:0,pending:[]};
+    // Transaction-scoped pairing memoization (#388): reconcile never mutates hints_json or fragment rows,
+    // so every memoized pairing value equals a fresh uncached query for the whole transaction.
+    const pairing=createPairingLookup(store);
     const documentId=documentFor(store,asset,extraction.document,hints);
     if (documentId!==asset.document_id) store.db.prepare('UPDATE material_asset SET document_id=? WHERE owner_id=? AND id=?').run(documentId,store.studentId,assetId);
     let linked=0; const pending=new Set<string>();
     const completions:(()=>void)[]=[];
-    const paired = pairingForAsset(store, assetId) === 'paired';
+    const paired = pairingForAsset(store, assetId, pairing) === 'paired';
     const groups=new Map<string,Fragment[]>();
     for (const fragment of fragments) {
       const key=groupKey(fragment, paired);
@@ -172,7 +177,7 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
       if (group.every(f=>currentLink(store,f.fragmentId))) {
         for (const f of group) {
           const old=currentLink(store,f.fragmentId)!;
-          if (old.fragment_revision!==f.revision) { store.linkFragment(f.fragmentId,f.revision,old.question_id?{questionId:old.question_id,attemptId:old.attempt_id}:null,old.revision,{reason:'extraction_revision'}); linked++; }
+          if (old.fragment_revision!==f.revision) { store.linkFragment(f.fragmentId,f.revision,old.question_id?{questionId:old.question_id,attemptId:old.attempt_id}:null,old.revision,{reason:'extraction_revision'},{deferLearningSync:true}); linked++; }
           if (old.question_id && readQuestion(store,old.question_id)!.unresolved.length) pending.add(resolveQuestionId(store,old.question_id));
         }
         continue;
@@ -192,20 +197,20 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
       if (!questionId && !reason && documentId && first.number!==null) {
         const wantedNumber = canonicalQuestionNumber(first.number);
         const wanted = normalizeSubpart(first.subpart);
-        const candidates=wantedNumber===null ? [] : store.listQuestions().filter(q=>{
+        const candidates=wantedNumber===null ? [] : store.listQuestionsByDocument(documentId,pairing).filter(q=>{
           if (q.documentId!==documentId||canonicalQuestionNumber(q.number)!==wantedNumber) return false;
           if (!paired) return true;
           const stem = q.stem.find(fragment => fragment.role==='question') ?? q.stem[0] ?? q.teacherMarks[0] ?? q.attempts.flatMap(attempt => attempt.fragments)[0];
           return normalizeSubpart(stem?.subpart ?? null) === wanted;
         });
         // Content filtering must never turn two competing same-number candidates into a fake unique match.
-        if (candidates.length===1&&compatible(store,candidates[0]!,group,selectedAttempt,paired)) questionId=candidates[0]!.id;
+        if (candidates.length===1&&compatible(store,candidates[0]!,group,selectedAttempt,paired,pairing)) questionId=candidates[0]!.id;
         else if (candidates.length) reason='association';
       }
       if (questionId && selectedAttempt) {
         const attempt=readQuestion(store,questionId)!.attempts.find(a=>a.id===selectedAttempt); if (!attempt) throw new Error('attempt not found');
       }
-      if (questionId && !compatible(store,readQuestion(store,questionId)!,group,selectedAttempt,paired)) { questionId=undefined; selectedAttempt=undefined; reason='association'; }
+      if (questionId && !compatible(store,readQuestion(store,questionId)!,group,selectedAttempt,paired,pairing)) { questionId=undefined; selectedAttempt=undefined; reason='association'; }
       if (!questionId) questionId=store.createQuestion({documentId,number:first.number,subject:extraction.document.subject,unresolved:reason?[reason]:documentId?[]:['document']}).id;
       if (reason || !documentId && !hints.questionId) { pending.add(questionId); setUnresolved(store,questionId,[...(readQuestion(store,questionId)!.unresolved),reason??'document']); }
       if(group.some(f=>f.role==='question'))completions.push(prepareFirstStemCompletion(store,readQuestion(store,questionId)!));
@@ -220,10 +225,10 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
         const old=currentLink(store,f.fragmentId);
         // Extraction retries update evidence versions but never undo a manual decision.
         if (old) {
-          if (old.fragment_revision!==f.revision) { store.linkFragment(f.fragmentId,f.revision,old.question_id?{questionId:old.question_id,attemptId:old.attempt_id}:null,old.revision,{reason:'extraction_revision'}); linked++; }
+          if (old.fragment_revision!==f.revision) { store.linkFragment(f.fragmentId,f.revision,old.question_id?{questionId:old.question_id,attemptId:old.attempt_id}:null,old.revision,{reason:'extraction_revision'},{deferLearningSync:true}); linked++; }
           continue;
         }
-        store.linkFragment(f.fragmentId,f.revision,{questionId,attemptId:f.role==='student_work'||f.role==='correction'?attemptId:null},0,{reason:reason?'provisional':documentId?'document':'cooccurrence',documentId}); linked++;
+        store.linkFragment(f.fragmentId,f.revision,{questionId,attemptId:f.role==='student_work'||f.role==='correction'?attemptId:null},0,{reason:reason?'provisional':documentId?'document':'cooccurrence',documentId},{deferLearningSync:true}); linked++;
       }
     }
     // A locally anchored question needs no document choice. Unknown-document work on
@@ -240,7 +245,7 @@ export function reconcileAsset(store:MaterialStore,assetId:string):{linked:numbe
       if (unresolved.length) pending.add(id); else pending.delete(id);
     }
     for(const complete of completions)complete();
-    syncMaterialLearning(store);
+    if (!options?.deferLearningSync) syncMaterialLearning(store);
     return {linked,pending:[...pending]};
   });
 }

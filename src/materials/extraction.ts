@@ -8,6 +8,7 @@ import type { CaptureHints, Extraction } from './contracts.js';
 import type { MaterialPageImage } from './provider.js';
 import { MaterialStore } from './store.js';
 import { reconcileAsset } from './matching.js';
+import { syncMaterialLearning } from './learning.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { persistFragmentCrops } from './displayDerivatives.js';
@@ -185,12 +186,16 @@ export async function extractMaterial(store: MaterialStore, provider: MaterialPr
         const stored = { ...extraction }; delete (stored as ExtractedMaterial).set;
         return stored;
       });
+      // #388: the default reconciler defers learning sync per page; one sync covers the whole
+      // bundle before completeIntakeProgress. A custom reconciler keeps its own sync contract.
+      let deferredLearningSync = false;
       for (const extraction of storedBundle) {
         if (extraction.fragments.length) {
           if (reconcile) await reconcile(extraction.assetId, extraction);
-          else reconcileAsset(store, extraction.assetId);
+          else { reconcileAsset(store, extraction.assetId, { deferLearningSync: true }); deferredLearningSync = true; }
         }
       }
+      if (deferredLearningSync) syncMaterialLearning(store);
       // A later page may attach a same-question diagram or continuation. Evaluate
       // saved selections only after every page in this result has been reconciled.
       for (const extraction of storedBundle) completeIntakeProgress(store, jobId, extraction, !!partial);
