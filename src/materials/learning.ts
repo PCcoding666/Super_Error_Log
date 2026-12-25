@@ -1,4 +1,4 @@
-import { assembledQuestionTexts, decisiveMarks, pageKindOf, preferredQuestionStem, questionInPairedSet, questionSubpart, type PairingLookup } from './answerSheet.js';
+import { assembledQuestionTexts, decisiveMarks, normalizeSubpart, pageKindOf, preferredQuestionStem, questionInPairedSet, questionSubpart, type PairingLookup } from './answerSheet.js';
 import type { IntakeEvalContext } from './grading.js';
 import { expectedIntakeStem, readIntakeProgress } from './intakeProgressState.js';
 import { SUBJECTS, type Subject } from '../domain/types.js';
@@ -44,32 +44,34 @@ export function materialPracticeEligible(store:MaterialStore, questionId:string)
  // Preserve the v2 low-confidence path. Failed/unchecked or uncertain associations cannot enter.
  return effectiveQuestionStem(store,q.id).every(f=>(f.check==='passed'||f.check==='low')&&!f.uncertainties.includes('missing_diagram'));
 }
-/** Printed full marks for judging this question's teacher marks (#389). Pure: reads only the bundle and an
- * already-assembled effective stem, never the store. The effective stem hides answer-sheet reprints from
- * display, so when it carries no printed score the raw stem is the fallback — that is where a paired
- * answer-sheet header such as 「24.（14分）」 lives. A specific subpart reads only its OWN fragments: a parent
- * whole-question total (「16.（9分）」) must never judge a subpart mark, or a full-credit 3' on a 3-point
- * subpart would falsely read as partial. Rejected role_mismatch fragments never contribute a score. */
-export function questionFullMarks(q: QuestionBundle, effectiveStem?: readonly Fragment[]): number | null {
-  const of = (fragments: readonly Fragment[]): number | null => fullMarksOf(
-    fragments.filter(f => f.role === 'question' && !f.uncertainties.includes('role_mismatch') && f.text.trim())
-      .map(f => f.text).join('\n'));
-  const subpart = questionSubpart(q);
-  if (subpart !== null) {
-    // Only this question's own fragments — parent context stems in effectiveStem are not in q.stem.
+/** Printed full marks for judging a teacher mark on this question (#389). Pure: reads only the bundle and an
+ * already-assembled effective stem, never the store. Only verified (`check === 'passed'` with empty
+ * `uncertainties`) question fragments may supply full marks so uncertain/unpassed headers never drive
+ * confirmation or preselection. When the effective stem carries no printed score, raw `q.stem` is the
+ * fallback (where a paired answer-sheet header such as 「24.（14分）」 lives). A subpart mark or subpart
+ * question reads only fragments matching its own normalized subpart — never a parent whole-question total
+ * (even when parent and subpart share one bundle in worksheet/single-photo mode). */
+export function questionFullMarks(q: QuestionBundle, effectiveStem?: readonly Fragment[], markSubpart?: string | null): number | null {
+  const targetSubpart = normalizeSubpart(markSubpart) ?? questionSubpart(q);
+  const of = (fragments: readonly Fragment[], matchSubpart: string | null): number | null => fullMarksOf(
+    fragments
+      .filter(f => f.role === 'question' && f.check === 'passed' && !f.uncertainties.length && normalizeSubpart(f.subpart) === matchSubpart && f.text.trim())
+      .map(f => f.text)
+      .join('\n'));
+  if (targetSubpart !== null) {
+    // Only this question's own fragments matching the target subpart (never parent context stems or parent headers in q.stem).
     const ownEffective = effectiveStem ? effectiveStem.filter(f => q.stem.some(s => s.fragmentId === f.fragmentId)) : [];
-    return of(ownEffective) ?? of(q.stem);
+    return of(ownEffective, targetSubpart) ?? of(q.stem, targetSubpart);
   }
-  return (effectiveStem ? of(effectiveStem) : null) ?? of(q.stem);
+  return (effectiveStem ? of(effectiveStem, null) : null) ?? of(q.stem, null);
 }
 /** What intake should do with this question. A blank with no stem in the upload stays confirm. */
 export function questionIntakeVerdict(store: MaterialStore, q: import('./contracts.js').QuestionBundle, context?: IntakeEvalContext): { verdict: 'wrong' | 'partial' | 'right' | 'confirm'; preselected: boolean } {
   const stem = assembledEffectiveStem(store, q, context?.allQuestions, context?.pairing).filter(f => f.role === 'question' && f.text.trim());
   if (!stem.length) return { verdict: 'confirm', preselected: false };
-  const full = questionFullMarks(q, stem);
   const outcomes = decisiveMarks(store, q, context?.pairing)
     .filter(f => f.check === 'passed' && !f.uncertainties.length)
-    .map(f => markFragmentVerdict(f, full).outcome);
+    .map(f => markFragmentVerdict(f, questionFullMarks(q, stem, f.subpart)).outcome);
   if (outcomes.includes('wrong')) return { verdict: 'wrong', preselected: true };
   if (outcomes.includes('partial')) return { verdict: 'partial', preselected: true };
   if (outcomes.length > 0 && outcomes.every(outcome => outcome === 'right')) return { verdict: 'right', preselected: false };
@@ -77,10 +79,9 @@ export function questionIntakeVerdict(store: MaterialStore, q: import('./contrac
 }
 /** A high-confidence teacher mark on this question. Intake grades are ignored so a later model result cannot override the mark. */
 export function decisiveTeacherMark(q:import('./contracts.js').QuestionBundle):'wrong'|'right'|null {
- const full=questionFullMarks(q);
  const certain=(f:import('./contracts.js').Fragment)=>f.check==='passed'&&!f.uncertainties.length;
- if(q.teacherMarks.some(f=>certain(f)&&markFragmentVerdict(f,full).meansWrong))return 'wrong';
- if(q.teacherMarks.length&&q.teacherMarks.every(f=>certain(f)&&teacherMarkMeansRight(f.text,full)))return 'right';
+ if(q.teacherMarks.some(f=>certain(f)&&markFragmentVerdict(f,questionFullMarks(q,undefined,f.subpart)).meansWrong))return 'wrong';
+ if(q.teacherMarks.length&&q.teacherMarks.every(f=>certain(f)&&teacherMarkMeansRight(f.text,questionFullMarks(q,undefined,f.subpart))))return 'right';
  return null;
 }
 /** Every certain teacher mark is a tick, and no current workspace grade says otherwise.
@@ -88,14 +89,13 @@ export function decisiveTeacherMark(q:import('./contracts.js').QuestionBundle):'
  * Paired sets pass the answer-sheet marks; the default is the marks already on the question. */
 export function markedRight(q:import('./contracts.js').QuestionBundle, marks:import('./contracts.js').Fragment[]=q.teacherMarks):boolean {
  if(!marks.length||q.grades.some(g=>!g.stale&&g.source!=='intake'&&g.result!=='correct'))return false;
- const full=questionFullMarks(q);
- return marks.every(f=>f.check==='passed'&&!f.uncertainties.length&&teacherMarkMeansRight(f.text,full));
+ return marks.every(f=>f.check==='passed'&&!f.uncertainties.length&&teacherMarkMeansRight(f.text,questionFullMarks(q,undefined,f.subpart)));
 }
 /** A reliable answer-sheet tick, cross, or deduction. The student confirms it; it is not filed by itself. */
 function sheetVerdict(store:MaterialStore,q:import('./contracts.js').QuestionBundle):boolean {
  if(!questionInPairedSet(store,q))return false;
- const full=questionFullMarks(q);
- return q.teacherMarks.some(f=>pageKindOf(store,f.assetId)==='answer_sheet'&&f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,full).outcome!==null);
+ const preferred=preferredQuestionStem(store,q,q.stem);
+ return q.teacherMarks.some(f=>pageKindOf(store,f.assetId)==='answer_sheet'&&f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,questionFullMarks(q,preferred,f.subpart)).outcome!==null);
 }
 /** Photo material without a printed number or stem (work, marks, corrections): the model saw it on the page
  * but could not place it. It stays where it is (no inferred association) and is summarized per photo instead
@@ -140,9 +140,9 @@ function automaticMistake(store:MaterialStore,questionId:string):boolean {
  if(!verifiedMaterialStem(q,expectedIntakeStem(store,q),store)) return false;
  if(sheetVerdict(store,q)) return false;
  if(q.grades.some(g=>!g.stale&&g.source!=='intake'&&(g.result==='incorrect'||g.result==='partial'||(!!g.score&&typeof g.score.total==="number"&&g.score.total>0&&g.score.earned<g.score.total)))) return true;
- const full=questionFullMarks(q);
+ const preferred=preferredQuestionStem(store,q,q.stem);
  const marks=decisiveMarks(store,q);
- return marks.some(f=>f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,full).meansWrong);
+ return marks.some(f=>f.check==='passed'&&!f.uncertainties.length&&markFragmentVerdict(f,questionFullMarks(q,preferred,f.subpart)).meansWrong);
 }
 /** #216: a question enters the notebook only through an explicit student inclusion (the select endpoint /
  * inclusion intent); new material never falls back to the automatic evidence test. An item that was

@@ -115,16 +115,16 @@ export function allFragments(result: ExtractedMaterial | Extraction): Fragment[]
  */
 export function numberKey(value: string): string { return canonicalQuestionNumber(value) ?? ''; }
 
-/** Printed full marks for one mark, from the question fragments of the whole set (paper + answer sheet) (#389).
- * Same subpart safety as intake: a subpart mark only reads that subpart's printed score, never a parent
- * whole-question total; a whole-question mark reads whole-question stems. Rejected role_mismatch fragments
- * never count, and an unnumbered mark gets null (no number is ever inferred). */
+/** Printed full marks for one mark, from verified question fragments of the whole set (paper + answer sheet) (#389).
+ * Same subpart and integrity guards as intake: only check==='passed' fragments with empty uncertainties
+ * contribute; a subpart mark only reads that subpart's printed score, never a parent whole-question total;
+ * an unnumbered mark gets null (no number is ever inferred). */
 export function fullMarksForMark(fragments: readonly Fragment[], mark: Fragment): number | null {
   if (mark.number === null) return null;
   const number = canonicalQuestionNumber(mark.number);
   if (number === null) return null;
   const subpart = normalizeSubpart(mark.subpart);
-  const stems = fragments.filter(f => f.role === 'question' && !f.uncertainties.includes('role_mismatch')
+  const stems = fragments.filter(f => f.role === 'question' && f.check === 'passed' && !f.uncertainties.length
     && canonicalQuestionNumber(f.number) === number && normalizeSubpart(f.subpart) === subpart && f.text.trim());
   return fullMarksOf(stems.map(f => f.text).join('\n'));
 }

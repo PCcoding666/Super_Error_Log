@@ -99,6 +99,8 @@ describe('regression metrics', () => {
     expect(fullMarksForMark(fragments, fragment({ role: 'teacher_mark', number: null, text: "8'" }))).toBeNull();
     const rejected = fragments.map(f => f.fragmentId === fragments[1]!.fragmentId ? { ...f, uncertainties: ['role_mismatch'] } : f);
     expect(fullMarksForMark(rejected, fragments[2]!)).toBeNull();
+    const uncertain = fragments.map(f => f.fragmentId === fragments[1]!.fragmentId ? { ...f, check: 'low' as const, uncertainties: ['blurry'] } : f);
+    expect(fullMarksForMark(uncertain, fragments[2]!)).toBeNull();
   });
 
   it('gives back the expectation lists a stored result was scored against', () => {
