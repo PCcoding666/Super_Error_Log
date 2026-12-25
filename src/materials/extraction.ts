@@ -8,6 +8,8 @@ import type { CaptureHints, Extraction } from './contracts.js';
 import type { MaterialPageImage } from './provider.js';
 import { MaterialStore } from './store.js';
 import { reconcileAsset } from './matching.js';
+import { createPairingLookup } from './answerSheet.js';
+import { syncMaterialLearning } from './learning.js';
 import type { MaterialJobs } from './jobs.js';
 import type { MaterialUploads } from './uploads.js';
 import { persistFragmentCrops } from './displayDerivatives.js';
@@ -185,11 +187,25 @@ export async function extractMaterial(store: MaterialStore, provider: MaterialPr
         const stored = { ...extraction }; delete (stored as ExtractedMaterial).set;
         return stored;
       });
-      for (const extraction of storedBundle) {
-        if (extraction.fragments.length) {
-          if (reconcile) await reconcile(extraction.assetId, extraction);
-          else reconcileAsset(store, extraction.assetId);
+      // #388: run default multi-page reconciliation and its single learning sync in one transaction
+      // so a mid-bundle or sync failure never leaves earlier pages linked without learning projections.
+      // A custom reconciler keeps its own async contract.
+      if (reconcile) {
+        for (const extraction of storedBundle) {
+          if (extraction.fragments.length) await reconcile(extraction.assetId, extraction);
         }
+      } else {
+        store.transaction(() => {
+          const pairing = createPairingLookup(store);
+          let reconciledAny = false;
+          for (const extraction of storedBundle) {
+            if (extraction.fragments.length) {
+              reconcileAsset(store, extraction.assetId, { deferLearningSync: true, pairing });
+              reconciledAny = true;
+            }
+          }
+          if (reconciledAny) syncMaterialLearning(store);
+        });
       }
       // A later page may attach a same-question diagram or continuation. Evaluate
       // saved selections only after every page in this result has been reconciled.
