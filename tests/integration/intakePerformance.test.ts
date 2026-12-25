@@ -19,9 +19,9 @@ import { extractMaterial } from '../../src/materials/extraction.js';
 import { intakeVerdict } from '../../src/materials/grading.js';
 import { capturePairing, createPairingLookup, effectivePageKindOf, questionInPairedSet } from '../../src/materials/answerSheet.js';
 import { dismissPreviewCandidates, saveIntakeProgress } from '../../src/materials/intakeProgress.js';
-import { inclusionIntent, setQuestionIncluded, sortQuestions, unplacedMaterial } from '../../src/materials/learning.js';
+import { inclusionIntent, setQuestionIncluded, sortQuestions, syncMaterialLearning, unplacedMaterial } from '../../src/materials/learning.js';
 import { mergeQuestions, reconcileAsset } from '../../src/materials/matching.js';
-import { readQuestion } from '../../src/materials/queries.js';
+import { answerBasis, readQuestion } from '../../src/materials/queries.js';
 import { buildIntakeGroups } from '../../src/web/intakeGroups.js';
 import { createStudentApi } from '../../src/web/api.js';
 import { MobileRecognitionService } from '../../src/mobile/service.js';
@@ -641,6 +641,85 @@ describe('#388 write-path amplification', () => {
       expect(itemOf(f, winner)!.text_excerpt).toContain('合成独立 mergeQuestions 题干·唯一M13');
       expect(readQuestion(f.store, loser)!.id, 'loser aliased to winner').toBe(winner);
       expect(itemOf(f, loser), 'no stale loser projection').toBeUndefined();
+    }
+
+    // (d) mergeQuestions with deferLearningSync=true moves fragments without syncing until caller syncs.
+    {
+      const winner = includeAwaitingStem('14');
+      const loser = f.store.createQuestion({ number: '14', subject: '数学', documentId: null }).id;
+      const assetId = await newAsset();
+      const fr = putStem(assetId, '14', '合成延迟 mergeQuestions 题干·唯一M14');
+      f.store.linkFragment(fr.fragmentId, 1, { questionId: loser, attemptId: null }, 0, {}, { deferLearningSync: true });
+      const merged = mergeQuestions(f.store, winner, loser, [], { deferLearningSync: true });
+      expect(merged).toBe(winner);
+      expect(readQuestion(f.store, winner)!.itemId, 'deferred merge does not sync early').toBeNull();
+      syncMaterialLearning(f.store);
+      expect(readQuestion(f.store, winner)!.itemId, 'explicit sync files merged winner').not.toBeNull();
+      expect(itemOf(f, winner)!.text_excerpt).toContain('合成延迟 mergeQuestions 题干·唯一M14');
+    }
+  });
+
+  it('review regressions (#388): multi-page reconcile + sync rolls back atomically on page error, and document-scoped invalidation marks paired child answers stale without touching unrelated docs', async () => {
+    // 1) Atomic rollback: page 1 has a valid stem + dismissed preview, page 2 carries a nonexistent hints.questionId
+    //    that throws inside reconcileAsset. Neither page 1 links nor partial questions may remain committed.
+    {
+      const f = await fixture();
+      const captureId = f.store.createCapture(randomUUID()).id;
+      const p1 = await f.uploads.save({ captureId, uploadId: randomUUID(), filename: 'rb1.jpg', bytes: await f.jpeg('#123'), hints: { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' } });
+      const p2 = await f.uploads.save({ captureId, uploadId: randomUUID(), filename: 'rb2.jpg', bytes: await f.jpeg('#456'), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' } });
+      // Simulate a stale hints.questionId that became invalid between upload and reconcile.
+      f.db.prepare('UPDATE material_asset SET hints_json=? WHERE owner_id=? AND id=?')
+        .run(JSON.stringify({ captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet', questionId: 'mqu_missing_target' }), f.store.studentId, p2.assetId);
+      const e1 = extraction(p1.assetId, [fragment(f.uploads, p1.assetId, 'question', '1. 合成回滚测试第1页唯一题干', '1', null, 0)], 1);
+      const e2 = extraction(p2.assetId, [fragment(f.uploads, p2.assetId, 'student_work', '合成回滚测试第2页作答', '1', null, 0)], 2);
+      await expect(
+        extractMaterial(f.store, { extract: async () => ({ ...e1, set: [e1, e2] }) }, p1.job.id, new AbortController().signal),
+      ).rejects.toThrow('question not found');
+      expect(f.store.listQuestions(), 'page 1 questions must roll back with page 2 failure').toHaveLength(0);
+      const linkCount = (f.db.prepare('SELECT count(*) AS n FROM material_link_event WHERE owner_id=?').get(f.store.studentId) as { n: number }).n;
+      expect(linkCount, 'page 1 link events must roll back atomically').toBe(0);
+    }
+
+    // 2) Document-scoped invalidateLinkDependencies: paired parent stem revision marks paired child subpart's
+    //    answer stale while leaving an unrelated historical document's answer fresh (and works with aliased IDs).
+    {
+      const f = await fixture();
+      // Historical unrelated document with a saved manual answer.
+      const hist = await f.uploads.save({ captureId: f.store.createCapture(randomUUID()).id, uploadId: randomUUID(), filename: 'hist.jpg', bytes: await f.jpeg('#789'), hints: { captureMode: 'single', pageIndex: 1, pageCount: 1 } });
+      const histEx = extraction(hist.assetId, [fragment(f.uploads, hist.assetId, 'question', '16. 合成历史卷唯一题干H16', '16', null, 0)], 1);
+      await extractMaterial(f.store, { extract: async () => histEx }, hist.job.id, new AbortController().signal);
+      const histQ = f.store.listQuestions().find(q => q.stem.some(s => s.text.includes('唯一题干H16')))!;
+      const histBasis = answerBasis(f.store, histQ.id);
+      const histAnsId = newId('man');
+      f.db.prepare('INSERT INTO material_answer(id,revision,owner_id,question_id,source,basis_key,dependencies_json,content_json,stale) VALUES (?,?,?,?,?,?,?,?,0)')
+        .run(histAnsId, 1, f.store.studentId, histQ.id, 'manual', histBasis.basisKey, JSON.stringify(histBasis.dependencies), JSON.stringify({ id: histAnsId, revision: 1, source: 'manual', basisKey: histBasis.basisKey, stale: false, steps: ['历史解'] }));
+
+      // Paired multi-page document with parent 16 + child 16(1) + child answer.
+      const cap = f.store.createCapture(randomUUID()).id;
+      const paper = await f.uploads.save({ captureId: cap, uploadId: randomUUID(), filename: 'p.jpg', bytes: await f.jpeg('#abc'), hints: { captureMode: 'multi', pageIndex: 1, pageCount: 2, pageKind: 'paper' } });
+      const sheet = await f.uploads.save({ captureId: cap, uploadId: randomUUID(), filename: 's.jpg', bytes: await f.jpeg('#def'), hints: { captureMode: 'multi', pageIndex: 2, pageCount: 2, pageKind: 'answer_sheet' } });
+      const parentFrag = fragment(f.uploads, paper.assetId, 'question', '16. 合成配对父题干初版', '16', null, 0);
+      const childFrag = fragment(f.uploads, paper.assetId, 'question', '16.(1) 合成配对子问唯一题干', '16', '(1)', 1);
+      const workFrag = fragment(f.uploads, sheet.assetId, 'student_work', '子问作答', '16', '(1)', 0);
+      const eP = extraction(paper.assetId, [parentFrag, childFrag], 1);
+      const eS = extraction(sheet.assetId, [workFrag], 2);
+      await extractMaterial(f.store, { extract: async () => ({ ...eP, set: [eP, eS] }) }, paper.job.id, new AbortController().signal);
+      const pairedQs = f.store.listQuestions().filter(q => q.documentId === `set_${cap}`);
+      const parentQ = pairedQs.find(q => q.stem.some(s => s.fragmentId === parentFrag.fragmentId))!;
+      const childQ = pairedQs.find(q => q.stem.some(s => s.fragmentId === childFrag.fragmentId))!;
+      const childBasis = answerBasis(f.store, childQ.id);
+      const childAnsId = newId('man');
+      f.db.prepare('INSERT INTO material_answer(id,revision,owner_id,question_id,source,basis_key,dependencies_json,content_json,stale) VALUES (?,?,?,?,?,?,?,?,0)')
+        .run(childAnsId, 1, f.store.studentId, childQ.id, 'manual', childBasis.basisKey, JSON.stringify(childBasis.dependencies), JSON.stringify({ id: childAnsId, revision: 1, source: 'manual', basisKey: childBasis.basisKey, stale: false, steps: ['子问解'] }));
+
+      // Revise parent stem fragment (rev 2): must propagate staleness to paired child answer without touching histAnsId.
+      const parentRev2: Fragment = { ...parentFrag, revision: 2, text: '16. 合成配对父题干修订版' };
+      f.store.putFragment(parentRev2);
+      f.store.linkFragment(parentRev2.fragmentId, 2, { questionId: parentQ.id, attemptId: null }, 1, { reason: 'revision' });
+      const childStale = (f.db.prepare('SELECT stale FROM material_answer WHERE owner_id=? AND id=?').get(f.store.studentId, childAnsId) as { stale: number }).stale;
+      const histStale = (f.db.prepare('SELECT stale FROM material_answer WHERE owner_id=? AND id=?').get(f.store.studentId, histAnsId) as { stale: number }).stale;
+      expect(childStale, 'paired child answer must become stale after parent stem revision').toBe(1);
+      expect(histStale, 'unrelated historical document answer must stay fresh').toBe(0);
     }
   });
 });

@@ -70,7 +70,7 @@ export class MaterialStore {
     this.db.prepare('INSERT INTO material_fragment(id,revision,owner_id,asset_id,content_json) VALUES (?,?,?,?,?)').run(fragment.fragmentId,fragment.revision,this.studentId,fragment.assetId,content);
   }
 
-  linkFragment(fragmentId: string, fragmentRevision: number, target: LinkTarget | null, expectedLinkRevision?: number, basis: Record<string,unknown> = {}, options?: { deferLearningSync?: boolean }): LinkChange {
+  linkFragment(fragmentId: string, fragmentRevision: number, target: LinkTarget | null, expectedLinkRevision?: number, basis: Record<string,unknown> = {}, options?: { deferLearningSync?: boolean; pairing?: PairingLookup }): LinkChange {
     return this.transaction(()=>{
       const old=this.db.prepare('SELECT question_id,attempt_id,fragment_revision,revision FROM material_link_event WHERE owner_id=? AND fragment_id=? ORDER BY revision DESC LIMIT 1').get(this.studentId,fragmentId) as LinkRow|undefined;
       if (expectedLinkRevision!==undefined && expectedLinkRevision!==(old?.revision??0)) throw new Error('link revision conflict');
@@ -84,7 +84,7 @@ export class MaterialStore {
         this.db.prepare('UPDATE material_attempt SET revision=revision+1 WHERE owner_id=? AND id=?').run(this.studentId,attemptId);
       }
       const source=this.db.prepare('SELECT content_json FROM material_fragment WHERE owner_id=? AND id=? AND revision=?').get(this.studentId,fragmentId,fragmentRevision) as {content_json:string};
-      invalidateLinkDependencies(this,[...new Set([old?.question_id,target?.questionId].filter((v):v is string=>!!v))],JSON.parse(source.content_json),[...new Set([old?.attempt_id,target?.attemptId].filter((v):v is string=>!!v))]);
+      invalidateLinkDependencies(this,[...new Set([old?.question_id,target?.questionId].filter((v):v is string=>!!v))],JSON.parse(source.content_json),[...new Set([old?.attempt_id,target?.attemptId].filter((v):v is string=>!!v))],options?.pairing);
       projectImportedFragment(this,fragmentId);
       // Bulk reconcilers (#388) link many fragments in one transaction and sync once at the end.
       if (!options?.deferLearningSync) syncMaterialLearning(this);
