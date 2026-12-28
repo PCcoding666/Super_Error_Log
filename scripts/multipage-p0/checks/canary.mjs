@@ -237,6 +237,12 @@ fraction('满分相符但批注分子错误', 'mark_value_mismatch', ({ find }) 
 target('score-fullwidth')('全角批注中的满分不符', 'mark_value_mismatch', ({ find }) => {
   find('points').text = '３／６';
 });
+target('score-subpart')('拿整题满分替换小问满分', 'mark_value_mismatch', ({ find }) => {
+  find('part-points').text = '2/5';
+});
+target('score-subpart')('小问满分相符但实得分错误', 'mark_value_mismatch', ({ find }) => {
+  find('part-points').text = '1/3';
+});
 fraction('用批注分母替代缺失的题头满分', 'score_evidence_missing', ({ row }) => {
   row.header = null;
 });

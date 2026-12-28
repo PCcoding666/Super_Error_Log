@@ -95,6 +95,18 @@ export function goldFor(doc, scenarios) {
         wrongParts.every((p) => typeof p === 'string' && keys.some((k) => partOf(k, p))),
       tag + '.wrongParts',
     );
+    if (q.score != null) {
+      const { earned, total, basis } = q.score;
+      check(
+        Number.isFinite(earned) &&
+          Number.isFinite(total) &&
+          earned >= 0 &&
+          total > 0 &&
+          earned <= total &&
+          ['written', 'slip', 'deduction', 'tick', 'inferred'].includes(basis),
+        tag + '.score',
+      );
+    }
     const seen = new Set();
     const evidence = q.evidence.map((e, j) => {
       const id = 'q' + q.n + 'e' + (j + 1);
@@ -127,6 +139,17 @@ export function goldFor(doc, scenarios) {
           e.kind === 'mark' && typeof e.markValue === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(e.markValue),
           id + '.mark_value',
         );
+      if (e.markTotal !== undefined)
+        check(
+          e.part &&
+            e.markValue != null &&
+            !e.markValue.startsWith('-') &&
+            Number.isFinite(e.markTotal) &&
+            e.markTotal > 0 &&
+            Number(e.markValue) <= e.markTotal &&
+            (q.score == null || e.markTotal <= q.score.total),
+          id + '.invalid_part_total',
+        );
       if (e.tokens !== undefined)
         check(
           Array.isArray(e.tokens) && e.tokens.length > 0 && e.tokens.every((t) => typeof t === 'string' && t.trim()),
@@ -137,8 +160,23 @@ export function goldFor(doc, scenarios) {
       check(!seen.has(signature), id + '.repeated_evidence');
       seen.add(signature);
       // Explicit allowlist: an input cannot set internal ids, ignore, or ownership.
-      const { page, kind, part, box, optional, value, symbol, markValue, tokens, ink, inkAnchor } = e;
-      return { id, n: q.n, page, kind, part, box, optional, value, symbol, markValue, tokens, ink, inkAnchor };
+      const { page, kind, part, box, optional, value, symbol, markValue, markTotal, tokens, ink, inkAnchor } = e;
+      return {
+        id,
+        n: q.n,
+        page,
+        kind,
+        part,
+        box,
+        optional,
+        value,
+        symbol,
+        markValue,
+        markTotal,
+        tokens,
+        ink,
+        inkAnchor,
+      };
     });
     const required = evidence.filter((e) => !e.optional);
     check(
@@ -164,23 +202,11 @@ export function goldFor(doc, scenarios) {
         required.every((e) => e.kind !== 'work' || e.value),
         tag + '.missing_choice_value',
       );
-    if (q.score != null) {
-      const { earned, total, basis } = q.score;
+    if (q.score?.basis === 'written')
       check(
-        Number.isFinite(earned) &&
-          Number.isFinite(total) &&
-          earned >= 0 &&
-          total > 0 &&
-          earned <= total &&
-          ['written', 'slip', 'deduction', 'tick', 'inferred'].includes(basis),
-        tag + '.score',
+        required.some((e) => earnedRegion(e, q.score.earned)),
+        tag + '.written_score_without_area',
       );
-      if (basis === 'written')
-        check(
-          required.some((e) => earnedRegion(e, earned)),
-          tag + '.written_score_without_area',
-        );
-    }
     const score = q.score ? { earned: q.score.earned, total: q.score.total, basis: q.score.basis } : undefined;
     return {
       n: q.n,

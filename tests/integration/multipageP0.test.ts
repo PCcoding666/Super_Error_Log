@@ -74,8 +74,8 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     const r = report(demo);
     expect(r).toMatchObject({ schema: 1, synthetic: true, photoReady: true, checks: { pass: true } });
     // Losing a named probe must not turn a smaller test matrix green.
-    expect(r.checks.positives.length).toBeGreaterThanOrEqual(12);
-    expect(r.checks.negatives.length).toBeGreaterThanOrEqual(104);
+    expect(r.checks.positives.length).toBeGreaterThanOrEqual(13);
+    expect(r.checks.negatives.length).toBeGreaterThanOrEqual(106);
     for (const group of [r.checks.positives, r.checks.negatives]) {
       expect(group.length).toBeGreaterThan(0);
       expect(group.every((check) => check.pass)).toBe(true);
@@ -195,6 +195,48 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     expect(proc.status).toBe(2);
     expect(proc.stderr).toContain('written_score_without_area');
     expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('按人工登记的小问满分核对分数批注，拒绝小问得分超过满分的清单', () => {
+    const sample = JSON.parse(read(example, 'manifest.json'));
+    const q = sample.questions.find((v: { n: number }) => v.n === 2);
+    const mark = q.evidence.find((e: { symbol?: string }) => e.symbol === 'cross');
+    delete mark.symbol;
+    Object.assign(mark, { markValue: '2', markTotal: 3 });
+    const sheet = sample.pages.find((p: { id: string }) => p.id === mark.page);
+    const ink = sheet.fragments.find(
+      (f: { role: string; number: string; part: string }) =>
+        f.role === 'teacher_mark' && f.number === '2' && f.part === '(2)',
+    );
+    const input = path.join(example, 'part-maximum.json');
+    function eventsFor(text: string, folder: string) {
+      ink.text = text;
+      const out = path.join(root, folder);
+      fs.writeFileSync(input, JSON.stringify(sample));
+      exit(0, '--input', input, '--scenarios', 'tagged_all', '--out', out);
+      const { results } = report(out);
+      expect(results).toHaveLength(1);
+      const areas = results.flatMap((s) => s.questions.filter((q) => q.n === 2).flatMap((q) => q.area));
+      expect(areas).toContainEqual(
+        expect.objectContaining({ kind: 'mark', part: '2', extracted: true, refs: [expect.any(String)] }),
+      );
+      return results.flatMap((result) => result.events.map((e) => e.code));
+    }
+    expect(eventsFor('２／３', 'part-maximum')).not.toContain('mark_value_mismatch');
+    expect(eventsFor('2/6', 'whole-maximum')).toContain('mark_value_mismatch');
+
+    mark.markTotal = 1;
+    fs.writeFileSync(input, JSON.stringify(sample));
+    const invalid = run('--input', input, '--out', path.join(root, 'bad-maximum'));
+    expect(invalid.status).toBe(2);
+    expect(invalid.stderr).toContain('invalid_part_total');
+
+    mark.markTotal = 3;
+    delete q.score.total;
+    fs.writeFileSync(input, JSON.stringify(sample));
+    const missingTotal = run('--input', input, '--out', path.join(root, 'bad-question-score'));
+    expect(missingTotal.status).toBe(2);
+    expect(missingTotal.stderr).toContain('questions[1].score');
   });
 
   it('保留“不是题干”的校验结论，屏蔽身份区和附加遮挡区，错误图片不进入报告', async () => {

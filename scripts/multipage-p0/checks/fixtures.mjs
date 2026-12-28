@@ -74,6 +74,13 @@ function fraction(text) {
   return sheet;
 }
 
+function subpartScore() {
+  const sheet = fraction('3/5');
+  const local = sheet.questions[0].evidence.find((e) => e.id === 'deduction');
+  Object.assign(local, { id: 'part-points', text: '2/3', markValue: '2', markTotal: 3 });
+  return sheet;
+}
+
 function deductionOnly(basis) {
   const sheet = geometry();
   const q = sheet.questions[0];
@@ -181,6 +188,7 @@ const layouts = {
   'repeated-upload': unmarked,
   'score-fraction': () => fraction('3/5'),
   'score-fullwidth': () => fraction('３／５'),
+  'score-subpart': subpartScore,
   'deduction-only': () => deductionOnly('deduction'),
   'inferred-only': () => deductionOnly('inferred'),
 };

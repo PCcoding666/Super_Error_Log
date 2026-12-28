@@ -116,7 +116,7 @@ export function score(c, x, { coverage = 0.45 } = {}) {
   };
   const totals = new Map(c.questions.map((q) => [q.n, q.score?.total]));
   // Never use the maximum of a whole question to certify a subpart fraction.
-  const totalFor = (g) => (g.part ? null : (totals.get(g.n) ?? null));
+  const totalFor = (g) => (g.part ? (g.markTotal ?? null) : (totals.get(g.n) ?? null));
   const valueOk = (g, f) => {
     if (g.symbol && markSymbol(f.text) !== g.symbol) return false;
     if (g.value && choiceValue(f.text) !== g.value) return false;
