@@ -74,8 +74,8 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     const r = report(demo);
     expect(r).toMatchObject({ schema: 1, synthetic: true, photoReady: true, checks: { pass: true } });
     // Losing a named probe must not turn a smaller test matrix green.
-    expect(r.checks.positives.length).toBeGreaterThanOrEqual(8);
-    expect(r.checks.negatives.length).toBeGreaterThanOrEqual(96);
+    expect(r.checks.positives.length).toBeGreaterThanOrEqual(12);
+    expect(r.checks.negatives.length).toBeGreaterThanOrEqual(104);
     for (const group of [r.checks.positives, r.checks.negatives]) {
       expect(group.length).toBeGreaterThan(0);
       expect(group.every((check) => check.pass)).toBe(true);
@@ -180,6 +180,20 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     const proc = run('--input', broken, '--out', out);
     expect(proc.status).toBe(2);
     expect(proc.stderr).toContain('p2.questions.inventory_mismatch');
+    expect(fs.existsSync(out)).toBe(false);
+  });
+
+  it('实得分需要整题给分区域，不能用同分值的小问代替', () => {
+    const sample = JSON.parse(read(example, 'manifest.json'));
+    const q = sample.questions.find((v: { score?: { basis: string } }) => v.score?.basis === 'written');
+    const mark = q.evidence.find((e: { markValue?: string }) => Number(e.markValue) === q.score.earned);
+    mark.part = Object.keys(q.parts)[0];
+    const input = path.join(example, 'subpart-score.json');
+    const out = path.join(root, 'bad-score');
+    fs.writeFileSync(input, JSON.stringify(sample));
+    const proc = run('--input', input, '--out', out);
+    expect(proc.status).toBe(2);
+    expect(proc.stderr).toContain('written_score_without_area');
     expect(fs.existsSync(out)).toBe(false);
   });
 

@@ -3,6 +3,13 @@ import { check, uniq, validBox } from './common.mjs';
 
 const types = ['stem', 'figure', 'work', 'drawing', 'draft', 'mark', 'correction', 'template', 'blank'];
 export const formal = (k) => k === 'work' || k === 'drawing';
+export const earnedRegion = (e, earned) =>
+  e.kind === 'mark' &&
+  !e.optional &&
+  !e.part &&
+  e.markValue != null &&
+  !e.markValue.startsWith('-') &&
+  Number(e.markValue) === earned;
 export const partOf = (p, root) => !root || p === root || p.startsWith(root + '.');
 export const sameSet = (x, y) => isDeepStrictEqual([...new Set(x)].sort(), [...new Set(y)].sort());
 const positive = /^[1-9]\d*(?:\.[1-9]\d*)*$/;
@@ -170,7 +177,7 @@ export function goldFor(doc, scenarios) {
       );
       if (basis === 'written')
         check(
-          required.some((e) => e.kind === 'mark' && e.markValue != null && Number(e.markValue) === earned),
+          required.some((e) => earnedRegion(e, earned)),
           tag + '.written_score_without_area',
         );
     }

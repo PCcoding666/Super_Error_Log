@@ -146,10 +146,20 @@ export function choiceValue(t) {
   }
   return /^(?:第?\d+[题.、:]?)?[(\[]?([ABCD])[)\]]?$/.exec(s)?.[1] ?? null;
 }
-export function markValue(t) {
-  const m = /^(?:得|扣)?([+-]?\d+(?:\.\d+)?)(?:分|['’′])?$/.exec(normalizeText(t));
-  if (!m) return null;
-  return normalizeText(t).startsWith('扣') ? -Math.abs(Number(m[1])) : Number(m[1]);
+// An earned/total reading is meaningful only against the expected maximum.
+// The printed header remains a separate source of evidence in the scorer.
+export function markValue(t, expectedTotal) {
+  const s = normalizeText(t);
+  const fraction = /^得?[+]?(\d+(?:\.\d+)?)(?:分|['’′])?[/⁄](\d+(?:\.\d+)?)(?:分|['’′])?$/u.exec(s);
+  if (fraction) {
+    const earned = Number(fraction[1]);
+    const total = Number(fraction[2]);
+    if (!Number.isFinite(total) || total <= 0 || earned > total) return null;
+    return expectedTotal === undefined || total === expectedTotal ? earned : null;
+  }
+  const m = /^(?:得|扣)?([+-]?\d+(?:\.\d+)?)(?:分|['’′])?$/.exec(s);
+  if (!m || !Number.isFinite(Number(m[1]))) return null;
+  return s.startsWith('扣') ? -Math.abs(Number(m[1])) : Number(m[1]);
 }
 export function nearExcluded(f, box) {
   const o = overlap(box, f.box);

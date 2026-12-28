@@ -225,6 +225,32 @@ clean('凭空给出结构化得分', 'unsubstantiated_score', ({ detail }) => {
   detail.score = { earned: 1, total: 1 };
 });
 
+// Change only one source at a time. A correct structured result must not mask bad ink,
+// and the denominator transcribed from the mark cannot stand in for a printed header.
+const fraction = target('score-fraction');
+fraction('实得分相符但批注分母错误', 'mark_value_mismatch', ({ find }) => {
+  find('points').text = '3/6';
+});
+fraction('满分相符但批注分子错误', 'mark_value_mismatch', ({ find }) => {
+  find('points').text = '2/5';
+});
+target('score-fullwidth')('全角批注中的满分不符', 'mark_value_mismatch', ({ find }) => {
+  find('points').text = '３／６';
+});
+fraction('用批注分母替代缺失的题头满分', 'score_evidence_missing', ({ row }) => {
+  row.header = null;
+});
+fraction('批注正确但题头满分不符', 'score_evidence_missing', ({ row }) => {
+  row.header = 6;
+});
+fraction('实得分片段丢失后只剩小问扣分', 'score_evidence_missing', ({ cut }) => cut('points'));
+target('deduction-only')('用单处扣分给出整题实得分', 'unsubstantiated_score', ({ detail }) => {
+  detail.score = { earned: 4, total: 5 };
+});
+target('inferred-only')('把推算分数当作明确给分', 'unsubstantiated_score', ({ detail }) => {
+  detail.score = { earned: 4, total: 5 };
+});
+
 // Grading, subpart state and provenance must survive the whole journey.
 shape('列表和详情结论相反', 'list_detail_disagreement', ({ detail }) => {
   detail.verdict = 'correct';
@@ -358,7 +384,13 @@ export function runChecks(evaluate = score) {
     const { gold, projection } = createCheckCase(id);
     const report = evaluate(gold, projection);
     const pass =
-      report.pass === true && gold.questions.every((q) => report.questions.some((t) => t.n === q.n && t.pass === true));
+      report.pass === true &&
+      gold.questions.every((q) => {
+        const result = report.questions.find((t) => t.n === q.n);
+        if (result?.pass !== true) return false;
+        if (q.score?.basis === 'written') return result.score?.verified === true && result.score.correct === true;
+        return result.score?.verified !== true;
+      });
     return { id, pass };
   });
   const negatives = probes.map((probe) => {
@@ -366,7 +398,14 @@ export function runChecks(evaluate = score) {
     const { gold, projection } = createProbe(probe);
     const report = evaluate(gold, projection);
     const target = report.questions.find((q) => q.n === n);
-    const pass = report.pass === false && target?.pass === false && target.flags.includes(expected);
+    const invalidEvidence = ['unsubstantiated_score', 'score_evidence_missing', 'mark_value_mismatch'].includes(
+      expected,
+    );
+    const pass =
+      report.pass === false &&
+      target?.pass === false &&
+      target.flags.includes(expected) &&
+      (!invalidEvidence || target.score?.verified !== true);
     return { id, n, name, expected, pass };
   });
   return { positives, negatives, pass: [...positives, ...negatives].every((check) => check.pass) };

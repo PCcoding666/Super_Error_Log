@@ -66,6 +66,22 @@ function geometry() {
   };
 }
 
+// Keep the independent 5-point header and the local deduction in every variant.
+// Only the written score changes its notation, or disappears entirely.
+function fraction(text) {
+  const sheet = geometry();
+  sheet.questions[0].evidence.find((e) => e.id === 'points').text = text;
+  return sheet;
+}
+
+function deductionOnly(basis) {
+  const sheet = geometry();
+  const q = sheet.questions[0];
+  q.evidence = q.evidence.filter((e) => e.id !== 'points');
+  q.score = { earned: 4, total: 5, basis };
+  return sheet;
+}
+
 function choices() {
   return {
     pages: ['p1', 's1'],
@@ -163,6 +179,10 @@ const layouts = {
   'missing-paper': () => continued('p2'),
   'split-answer': unmarked,
   'repeated-upload': unmarked,
+  'score-fraction': () => fraction('3/5'),
+  'score-fullwidth': () => fraction('３／５'),
+  'deduction-only': () => deductionOnly('deduction'),
+  'inferred-only': () => deductionOnly('inferred'),
 };
 export const checkIds = Object.keys(layouts);
 
@@ -263,7 +283,7 @@ export function createCheckCase(id) {
         workCount: links.work.length,
         markCount: links.marks.length,
         state: missingPages.length ? 'missing_material' : (q.parts[''] ?? null),
-        score: q.score ? { earned: q.score.earned, total: q.score.total } : null,
+        score: q.score?.basis === 'written' ? { earned: q.score.earned, total: q.score.total } : null,
       },
     };
     x.cards.push({ n: q.n, kind: 'group', pages: sources, titleOk: true, rows: [row] });

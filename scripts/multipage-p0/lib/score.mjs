@@ -2,7 +2,7 @@
 // The evaluator first localizes observations in physical source space. Only then does it inspect ownership.
 import { contentHit } from './content.mjs';
 import { check, uniq, validBox } from './common.mjs';
-import { formal, partOf, sameSet } from './gold.mjs';
+import { earnedRegion, formal, partOf, sameSet } from './gold.mjs';
 import {
   assignRegion,
   choiceValue,
@@ -31,10 +31,6 @@ const group = (arr, key) => {
   for (const a of arr) add(out, key(a), a);
   return out;
 };
-const valueOk = (g, f) =>
-  (!g.symbol || markSymbol(f.text) === g.symbol) &&
-  (!g.value || choiceValue(f.text) === g.value) &&
-  (g.kind !== 'mark' || (g.markValue == null ? markValue(f.text) == null : markValue(f.text) === Number(g.markValue)));
 const details = (d, kind, f) =>
   !!d &&
   available(d, kind).includes(f.id) &&
@@ -117,6 +113,16 @@ export function score(c, x, { coverage = 0.45 } = {}) {
       fragments: uniq(ids),
       regions: uniq(targets),
     });
+  };
+  const totals = new Map(c.questions.map((q) => [q.n, q.score?.total]));
+  // Never use the maximum of a whole question to certify a subpart fraction.
+  const totalFor = (g) => (g.part ? null : (totals.get(g.n) ?? null));
+  const valueOk = (g, f) => {
+    if (g.symbol && markSymbol(f.text) !== g.symbol) return false;
+    if (g.value && choiceValue(f.text) !== g.value) return false;
+    if (g.kind !== 'mark') return true;
+    if (g.markValue == null) return markValue(f.text) == null;
+    return Object.is(markValue(f.text, totalFor(g)), Number(g.markValue));
   };
   const side = (f) => c.side[f.page];
   const removed = new Set(x.removed),
@@ -424,7 +430,7 @@ export function score(c, x, { coverage = 0.45 } = {}) {
       const a = (candidates.get(g.id) ?? []).filter(visible);
       if (a.length > 1) {
         const conflict =
-          uniq(a.map((f) => markValue(f.text) ?? markSymbol(f.text) ?? normalizeText(f.text))).length > 1;
+          uniq(a.map((f) => markValue(f.text, totalFor(g)) ?? markSymbol(f.text) ?? normalizeText(f.text))).length > 1;
         if (conflict) markConflicts.add(g.id);
         log(
           conflict ? 'conflicting_marks' : 'duplicate_mark',
@@ -620,14 +626,22 @@ export function score(c, x, { coverage = 0.45 } = {}) {
     const leaves = [];
     checkParts();
     const numeric = area.filter(
-      (a) => !a.optional && a.kind === 'mark' && present.some((e) => e.id === a.id && e.markValue != null),
+      (a) => !a.optional && a.kind === 'mark' && a.status !== 'missing_material' && lookup.get(a.id)?.markValue != null,
     );
-    const scoreEligible = !!q.score && numeric.length > 0 && complete;
+    // A deduction, inferred result or separate score slip can't certify an on-page score.
+    const earned = numeric.filter((a) => earnedRegion(lookup.get(a.id), q.score?.earned));
+    const scoreEligible = q.score?.basis === 'written' && complete && earned.length > 0;
     const scores = qr.map((r) => r.detail.score).filter((t) => t != null);
     const structured =
       !!scores.length && scores.every((t) => q.score && t.earned === q.score.earned && t.total === q.score.total);
-    const scoreVerified =
-      !!q.score && numeric.length > 0 && numeric.every((a) => a.safe) && qr.some((r) => r.header === q.score.total);
+    const earnedWithHeader = (a) =>
+      qr.some(
+        (r) =>
+          r.header === q.score.total &&
+          hasAnchor(r, n) &&
+          a.displayed.some((id) => details(r.detail, 'marks', byId.get(id))),
+      );
+    const scoreVerified = scoreEligible && numeric.every((a) => a.safe) && earned.some(earnedWithHeader);
     if (scoreEligible) {
       tally('scoreEvidence', scoreVerified);
       tally('structuredScore', structured && scoreVerified);

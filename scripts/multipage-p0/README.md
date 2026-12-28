@@ -64,7 +64,9 @@ npm run bench:multipage -- --input artifacts/multipage-p0/example/manifest.json 
 - `pages` 按输入顺序列出 2 至 15 页，至少含一张原卷和一张答题卡。每页有唯一的 `id`（`p1`、`s1` 等）、`side`（`paper` 或 `answer_sheet`）、独立登记的 `questions` 题号数组及 `fragments`。试卷按必需题干登记，答题卡按必需作答、作图或空白区域登记，跨页题在各页分别列出。页索引与人工标注不符时停止。`printedPage` 是可选的印刷页码。`failed: true` 的页应提供空片段列表。
 - `fragments` 是已有提取结果，按观察顺序放入 `role`、`number`、`part`、`text`、`box`、`check`，可附 `requiresDiagram` 和 `uncertainties` 字符串数组。无号填 `null`。角色取 `question`、`diagram`、`student_work`、`teacher_mark`、`correction`、`reference_answer` 或 `unknown`。检查状态取 `passed`、`low`、`failed` 或 `unchecked`。保留 `role_mismatch`、`missing_diagram` 等原始不确定性标记，以及页级 `warnings`。
 - 顶层 `questions` 每题一条，`n` 是唯一正整数，`type` 取 `choice`、`fill` 或 `long`。`parts` 键为最末级小问路径（如 `1.2`，整题用空字符串），值取 `answered`、`partial`、`unanswered` 或 `uncertain`。已答和部分作答须有正式作答或作图区域，未答须有人工核过的空白区域。`wrong`、`knownRight`、`red`、`wrongParts` 分别表示确认错、确认对、批改明确指错、错误小问。两种对错标记都缺省时保留未知。
-- `evidence` 列出每题的人工区域，含 `page`、`part`、`kind`、`box`。类型为 `stem`、`figure`、`work`、`drawing`、`draft`、`mark`、`correction`、`template` 或 `blank`。按需加 `optional`、可替代的短文本 `tokens`、选择值 `value`、批改符号 `symbol` 或分数字符串 `markValue`。订正指定 `ink`，可加 `inkAnchor`。题目得分记录用 `score.earned`、`score.total` 和 `score.basis`（`written`、`slip`、`deduction`、`tick`、`inferred`）。只有清晰的给分证据才参与实得分核验。
+- `evidence` 列出每题的人工区域，含 `page`、`part`、`kind`、`box`。类型为 `stem`、`figure`、`work`、`drawing`、`draft`、`mark`、`correction`、`template` 或 `blank`。按需加 `optional`、可替代的短文本 `tokens`、选择值 `value`、批改符号 `symbol` 或分数字符串 `markValue`。订正指定 `ink`，可加 `inkAnchor`。题目得分记录用 `score.earned`、`score.total` 和 `score.basis`（`written`、`slip`、`deduction`、`tick`、`inferred`）。
+
+**实得分核验**只统计 `written`，须在必需区域中标出整题实得分（`part` 为空、`markValue` 等于 `score.earned`）。同一候选还须有独立的题头满分。批注 `3/5`、`３／５` 或 `得 3 分 / 5 分` 会同时核对实得分与满分。只见局部扣分、对勾、成绩条或推算结果时，仍检查批注本身，系统若据此展示整题结构化得分，会标为“分数无依据”。
 - 所有框均在按 EXIF 方向摆正的整页上，左上为原点，顺序为 `[左, 上, 右, 下]`，横纵坐标分别归一到 0 至 1000。小块识别框先由几何重叠和角色分配到区域，随后才看题号、作答内容和归属。通常要求覆盖人工区域的并集比例至少为 45%，单选填涂和批改按紧框单独处理。文本锚点仅检查局部内容，无法证明数学等价或转录完全正确。
 
 ### 图片与隐私
