@@ -13,6 +13,7 @@ type Result = {
   pass: boolean;
   changedQuestions?: number[];
   removed: string[];
+  events: { code: string; fragments: string[] }[];
   counts: Record<string, [number, number]>;
   regions: Record<
     string,
@@ -86,6 +87,11 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     expect(full.changedQuestions).toBeUndefined();
     expect(r.results.find((s) => s.scenario === 'duplicate_sheet')?.changedQuestions).toBeInstanceOf(Array);
     expect(r.results.find((s) => s.scenario === 'drop_last_sheet')?.changedQuestions).toBeUndefined();
+    for (const result of r.results) {
+      for (const event of result.events) {
+        if (event.code === 'ambiguous_origin') expect(event.fragments).toEqual([...event.fragments].sort());
+      }
+    }
     const areas = full.questions.flatMap((q) => q.area);
     expect(areas.some((a) => a.refs?.length)).toBe(true);
     for (const a of areas) {
@@ -116,6 +122,7 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     for (const result of subset.results) {
       const original = rows.find((r) => r.scenario === result.scenario)!;
       expect(result.counts).toEqual(original.counts);
+      expect(result.events).toEqual(original.events);
       expect(result.pass).toBe(original.pass);
     }
     expect(proc.status, proc.stderr).toBe(subset.results.every((r) => r.pass) ? 0 : 1);

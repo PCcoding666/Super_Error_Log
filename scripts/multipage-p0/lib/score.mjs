@@ -286,7 +286,8 @@ export function score(c, x, { coverage = 0.45 } = {}) {
         log(
           'ambiguous_origin',
           [r.n],
-          r.detail.ambiguity.flatMap((t) => t.ids),
+          // An ambiguous set has no preferred source. Ignore database row order in report diffs.
+          r.detail.ambiguity.flatMap((t) => t.ids).sort(),
         );
       if (r.unresolved.includes('association')) log('association_conflict', [r.n], r.direct);
       if (r.detail?.stem?.some((id) => byId.get(id).role === 'question' && side(byId.get(id)) === 'answer_sheet'))
