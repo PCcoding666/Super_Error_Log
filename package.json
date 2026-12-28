@@ -23,6 +23,7 @@
     "demo": "tsx src/fixtures/generate.ts && tsx watch src/server.ts",
     "release:build": "npm run build && scripts/build-release.sh --output releases",
     "verify": "npm run typecheck && npm run lint && npm run build && npm run test && npm run test:e2e",
+    "bench:multipage": "node --import tsx scripts/multipage-p0/bench.mjs",
     "verify:sel": "tsx scripts/verify-sel/src/cli.ts",
     "ai:replay": "tsx src/cli/aiReplay.ts",
     "ai:regression": "tsx src/cli/aiRegression.ts",

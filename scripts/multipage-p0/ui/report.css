@@ -1,0 +1,105 @@
+:root {
+  color-scheme: light;
+  --ink: #183439;
+  --muted: #51656c;
+  --line: #d4e1df;
+  --green: #09665d;
+  --wash: #e4f4ef;
+  --rust: #a43e0f;
+  font: 15px/1.55 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--ink);
+  background: #f1f5f4;
+  font-variant-numeric: tabular-nums;
+}
+* { box-sizing: border-box }
+body, h1, h2, h3, p { margin: 0 }
+main { width: min(1160px, 94%); margin: auto; padding: 30px 0; overflow-wrap: anywhere }
+h1 { font-size: clamp(24px, 3vw, 32px); margin: 4px 0 }
+h2 { font-size: 21px }
+h3 { font-size: 17px }
+.eyebrow { color: var(--green); font-size: 13px; letter-spacing: .08em; font-weight: 700 }
+p, .hint, footer, #parts, #run-counts { color: var(--muted); font-size: 14px }
+.row, .line, nav, .layers, label, #page-list, .route { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
+.row { justify-content: space-between }
+.summary { font-weight: 600; font-size: 14px; min-width: 248px; max-width: 100% }
+.summary > div, summary { padding: 6px 0 }
+summary { cursor: pointer; border-top: 1px solid var(--line) }
+#check-list { margin: 0; padding: 8px; background: white; max-height: 32vh; overflow: auto; font-weight: 400; list-style: none }
+.pass { color: var(--green) }
+.fail { color: var(--rust) }
+section { margin: 18px 0; padding: 22px; border: 1px solid var(--line); background: white; border-radius: 16px }
+.controls { padding-block: 16px }
+.controls > .line { margin-top: 12px; font-size: 14px; gap: 16px }
+#page-list { gap: 6px }
+#page-list span { border-radius: 5px; padding: 1px 7px; color: var(--muted); background: #f0f4f4 }
+#page-list [data-status]:not([data-status=present]), .warning { color: var(--rust); background: #fff3e9 }
+.warning { padding: 7px 10px; border-radius: 6px; margin-top: 10px }
+button, select {
+  font: inherit; font-size: 14px; color: inherit; border: 1px solid var(--line);
+  background: white; border-radius: 9px; padding: 8px 13px; cursor: pointer;
+}
+button:hover:enabled, select:hover { border-color: var(--green); background: var(--wash) }
+:focus-visible { outline: 3px solid #3677ce; outline-offset: 3px }
+select { font-weight: 600; max-width: 100%; background-color: #f5f9f8 }
+nav { gap: 6px }
+nav button[aria-pressed=true], nav button[aria-pressed=true]:hover { color: white; background: var(--ink); border-color: var(--ink) }
+#verdict { border-radius: 6px; padding: 3px 9px; font-size: 13px; font-weight: 600 }
+#verdict.pass { background: var(--wash) }
+#verdict.fail { background: #fff3e9 }
+.layers { font-size: 14px; gap: 18px }
+.layers label { cursor: pointer; gap: 6px; min-height: 36px; color: var(--green) }
+.layers label:last-child { color: var(--rust) }
+.layers label::after { content: ""; width: 26px; border-top: 3px solid }
+.layers label:last-child::after { border-top-style: dashed }
+.layers input { margin: 0; width: 17px; height: 17px; accent-color: currentColor; color: inherit }
+#counts { margin-top: 6px }
+#photos { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0 24px }
+.photo-card { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; display: flex; flex-direction: column }
+.photo-card.focused { border-color: var(--green); box-shadow: 0 0 0 2px var(--wash) }
+.photo-card .row { background: #f4f8f7; padding: 9px 14px; font-size: 14px }
+.photo-card .row span { font-size: 13px; color: var(--muted) }
+.frame { display: flex; flex: 1; gap: 10px; flex-wrap: wrap; align-items: center; justify-content: center; min-height: 150px; padding: 10px; color: var(--muted) }
+[data-state=error] .frame { color: var(--rust) }
+.expand { cursor: zoom-in; padding: 0; border: 0; width: 100%; background: transparent }
+.expand canvas { display: block; width: 100%; max-height: 340px; object-fit: contain }
+#evidence { margin: 10px 0; border-top: 1px solid var(--line) }
+#evidence button {
+  display: grid; width: 100%; text-align: left; align-items: center; gap: 10px;
+  grid-template-columns: 1.15fr .8fr 2fr 1fr; border: 0; border-radius: 0; border-bottom: 1px solid var(--line);
+  min-height: 46px; padding: 9px 8px;
+}
+#evidence [aria-pressed=true] { background: var(--wash); box-shadow: inset 3px 0 var(--green) }
+#evidence button:disabled { cursor: default }
+#evidence strong:last-child { text-align: right }
+.route { gap: 12px; font-size: 13px }
+dialog { border: 0; border-radius: 14px; padding: 16px; color: inherit; max-width: 96vw; width: 1060px; max-height: 96vh }
+dialog::backdrop { background: #092627bf }
+.viewport { margin-top: 14px; max-height: 75vh; overflow: auto; background: #eaf0ee }
+.viewport canvas { display: block; max-width: 100%; max-height: 75vh; margin: auto }
+.natural canvas { max-width: none; max-height: none }
+@media screen and (max-width: 840px) {
+  main { padding: 16px 0 }
+  section { margin: 12px 0; padding: 14px }
+  .summary { width: 100% }
+  #photos { grid-template-columns: 1fr }
+  .frame { min-height: 90px }
+  #evidence button { grid-template-columns: 1fr auto }
+  #evidence strong:last-child { grid-row: 1; grid-column: 2 }
+  .route { grid-row: 3; grid-column: 1 / -1; gap: 6px 10px }
+  nav button { padding: 8px 10px; min-width: 44px }
+  nav button span { display: none }
+  .controls > .line { gap: 8px }
+  .layers label { min-height: 32px }
+  .scene { max-width: 100% }
+}
+@media print {
+  :root { background: white; font-size: 12px; print-color-adjust: exact }
+  main { width: 100%; padding: 0 }
+  section { padding: 8px; margin: 8px 0 }
+  nav, .hint, #check-list, .photo-card .row span, dialog { display: none }
+  #photos { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 10px 0 }
+  .photo-card, #evidence button { break-inside: avoid }
+  .frame { min-height: 0 }
+  select { appearance: none; padding: 2px; border: 0 }
+  .summary { width: auto }
+}
