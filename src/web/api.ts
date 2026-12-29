@@ -54,6 +54,7 @@ import { detailDisplay } from './detailDisplay.js';
 import { stemFirstSentence } from './views/materials.js';
 import { readIntakeCandidateDetail } from './intakeCandidateDetail.js';
 import { buildIntakeGroups } from './intakeGroups.js';
+import { readIntakePaper } from './intakePaper.js';
 import { questionSourceKey } from './intakeSourceKey.js';
 import { INTAKE_SELECT_LIMIT } from './intakeSelection.js';
 import { questionLabel } from './questionLabel.js';
@@ -596,7 +597,11 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const range = createdAtRangeSql(filter);
     const total = filter ? (store.db.prepare(`SELECT count(*) n FROM material_asset WHERE owner_id=?${range.sql}`).get(store.studentId, ...range.params) as { n: number }).n : 0;
     const rangeSql = range.sql.replaceAll('created_at', 'a.created_at');
-    const assets = store.db.prepare(`SELECT a.id, a.created_at, s.content_hash, json_extract(a.extraction_json, '$.document.subject') AS subject FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.owner_id=?${rangeSql} ORDER BY a.created_at DESC, a.rowid DESC${filter ? ` LIMIT ${ASSET_PAGE_SIZE} OFFSET ?` : ''}`).all(...(filter ? [store.studentId, ...range.params, page * ASSET_PAGE_SIZE] : [store.studentId])) as { id: string; created_at: string; content_hash: string; subject: string | null }[];
+    const assets = store.db.prepare(`SELECT a.id, a.created_at, s.content_hash,
+      CASE WHEN json_valid(a.extraction_json) THEN json_extract(a.extraction_json, '$.document.subject') END AS subject,
+      CASE WHEN json_valid(a.hints_json) THEN
+        CASE WHEN json_extract(a.hints_json, '$.captureMode')='multi' THEN a.capture_id END END AS paperSet
+      FROM material_asset a JOIN source_asset s ON s.id=a.source_asset_id WHERE a.owner_id=?${rangeSql} ORDER BY a.created_at DESC, a.rowid DESC${filter ? ` LIMIT ${ASSET_PAGE_SIZE} OFFSET ?` : ''}`).all(...(filter ? [store.studentId, ...range.params, page * ASSET_PAGE_SIZE] : [store.studentId])) as { id: string; created_at: string; content_hash: string; subject: string | null; paperSet: string | null }[];
     const jobs = store.db.prepare(`SELECT j.id, j.state, j.asset_id, j.error FROM material_job j WHERE j.owner_id=? AND j.kind='extract'
       AND NOT EXISTS (SELECT 1 FROM material_job n WHERE n.owner_id=j.owner_id AND n.kind='extract' AND n.asset_id=j.asset_id AND n.rowid>j.rowid)`).all(store.studentId) as { id: string; state: string; asset_id: string | null; error: string | null }[];
     const jobByAsset = new Map(jobs.map(job => [job.asset_id, job]));
@@ -682,6 +687,7 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
       const assetTrace = latestTraceForEntity(traceDir(), 'asset', asset.id, ['material_extract']);
       return {
         id: asset.id, number: span - offset - index, takenAt: asset.created_at.includes('T') ? asset.created_at : asset.created_at.replace(' ', 'T') + 'Z',
+        ...(asset.paperSet ? { paperSet: asset.paperSet } : {}),
         thumb: assetImageUrl(asset.id, asset.content_hash, 'thumb'), full: assetImageUrl(asset.id, null, null), state, statusText, ...(photoGrading || photoAnswering ? { grading: true } : {}), questions, candidates, ...(preview ? { progress: photoProgress(preview) } : {}),
         failure: failed ? { title: '没整理成功', detail: retryable ? '原图已保留，可以重新整理。' : '看不清或格式不对，请重拍这张。', retryable } : null,
         ...(assetTrace ? { trace: assetTrace } : {}),
@@ -718,6 +724,12 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const filter = readDayFilter(request.query);
     const page = pageIndex(request.query.page);
     return ctx.materials ? materialsIntake(filter, page) : legacyIntake(request, filter, page);
+  }));
+  // Use a visible photo as the anchor. A capture may span several intake list pages.
+  r.get('/intake/photos/:id/paper', handler(request => {
+    const paper = ctx.materials && readIntakePaper(ctx.materials, String(request.params.id));
+    if (!paper) fail(404, 'not_found', '找不到这组多页原卷，请刷新后再试。');
+    return paper;
   }));
   // 候选题详情：只读已经识别并保存的文字、裁图和已有答案/判断。不排队、不写库、不编造缺的内容。
   r.get('/intake/candidates/:questionId', handler((request) => {

@@ -37,7 +37,7 @@ export const FEATURE_SPECS: readonly FeatureSpec[] = [
       'candidate-detail-sheet', 'capture-set-done', 'day-filter-date', 'day-filter-empty',
       'day-filter-next', 'day-filter-prev', 'day-filter-toggle', 'detail-select',
       'intake-done', 'intake-hint', 'intake-question', 'intake-removal-undo', 'intake-removal-undo-button', 'pick-checkbox',
-      'pick-page', 'pick-submit', 'question-delete', 'question-swipe-delete', 'upload-retry',
+      'paper-directory', 'paper-contents', 'pick-page', 'pick-submit', 'question-delete', 'question-swipe-delete', 'upload-retry',
     ],
   },
   {

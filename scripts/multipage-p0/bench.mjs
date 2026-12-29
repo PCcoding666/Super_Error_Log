@@ -12,6 +12,7 @@ import { loadPhotos } from './lib/photos.mjs';
 import { isolated } from './lib/sandbox.mjs';
 import { variants } from './lib/variants.mjs';
 import { score } from './lib/score.mjs';
+import { scoreStructure } from './lib/structure.mjs';
 import { exportFiles, json, photoIndex, verifyExport } from './lib/export.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
@@ -20,13 +21,15 @@ const help = `多页评测 P0 · 仅在本机离线运行
 
   npm run bench:multipage
   npm run bench:multipage -- --out <新目录> [--scenarios tagged_all,duplicate_sheet] [--strict]
+  npm run bench:multipage -- --scenarios tagged_all --strict-structure
   npm run bench:multipage -- --init <新目录>
   npm run bench:multipage -- --input <manifest.json> [--out <新目录>]
   npm run bench:multipage -- --self-check
   npm run bench:multipage -- --verify-export <报告目录>
 
 默认使用合成样卷。--input 只读指定清单和已审核的同目录图片，绝不调用模型。
-默认按工具是否成功退出。--strict 在产品未通过或图片不齐时返回 1。工具错误返回 2。`;
+默认按工具是否成功退出。--strict 检查原有产品指标，--strict-structure 单独检查原卷结构。
+指定的检查未通过或图片不齐时返回 1。工具错误返回 2。`;
 
 function argumentsForRun() {
   const value = { type: 'string' },
@@ -42,6 +45,7 @@ function argumentsForRun() {
       scenarios: value,
       out: value,
       strict: flag,
+      'strict-structure': flag,
     },
   });
   const keys = Object.keys(args);
@@ -140,7 +144,7 @@ async function main() {
       console.log('回放', results.length + 1 + '/' + names.length, name);
       const projection = await project(scenes.get(name)());
       stage = '评分 ' + name;
-      results.push(score(gold, projection));
+      results.push({ ...score(gold, projection), structure: scoreStructure(gold, projection) });
     }
     return results;
   });
@@ -163,9 +167,13 @@ async function main() {
   writeFresh(output, exportFiles(report, photos), true);
   const s = results[0];
   console.log(s.scenario, s.targetCount, '道原题，', s.candidates, '个候选，', s.recordCount, '条实际记录。');
-  console.log('产品严格通过', results.filter((s) => s.pass).length + '/' + results.length, '个场景。');
+  console.log(s.scenario, 'P1 唯一题号命中', s.structure.matched + '/' + s.structure.expected,
+    '，原卷结构核实', s.structure.verified + '/' + s.structure.expected);
+  console.log('P0 产品严格通过', results.filter((s) => s.pass).length + '/' + results.length, '个场景。');
+  console.log('P1 原卷结构通过', results.filter((s) => s.structure.pass).length + '/' + results.length, '个场景。');
   console.log('仅供本机复核', path.resolve(output, 'index.html'));
   if (args.strict && (!productPass || !photoReady)) process.exitCode = 1;
+  if (args['strict-structure'] && (!results.every(s => s.structure.pass) || !photoReady)) process.exitCode = 1;
 }
 
 process.umask(0o077);

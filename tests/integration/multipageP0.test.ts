@@ -8,10 +8,24 @@ import sharp from 'sharp';
 import { chromium } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+const loadBench = (file: string) => import(/* @vite-ignore */ pathToFileURL(path.resolve('scripts/multipage-p0', file)).href);
+await loadBench('checks/structure.test.mjs');
+
+type PaperResult = {
+  detected: number;
+  expected: number;
+  matched: number;
+  verified: number;
+  pass: boolean;
+  parts: { detected: number; matched: number; verified: number; expected: number; unassessed: number };
+  questions: { n: number; matched: boolean; verified: boolean; flags: string[]; failedRegions: string[] }[];
+};
+
 type Result = {
   scenario: string;
   pass: boolean;
   changedQuestions?: number[];
+  structure?: PaperResult;
   removed: string[];
   events: { code: string; fragments: string[] }[];
   counts: Record<string, [number, number]>;
@@ -59,16 +73,73 @@ function exit(code: number, ...args: string[]) {
   expect(proc.status, proc.stderr || proc.stdout).toBe(code);
 }
 
-describe('多页 P0 离线回放（仅使用合成材料）', () => {
+describe('多页 P0 与 P1 离线回放（仅使用合成材料）', () => {
   beforeAll(() => {
     fs.mkdirSync(dataDir);
     exit(0, '--init', example);
     fs.writeFileSync(path.join(dataDir, 'keep'), 'unchanged');
     // Exercise representative page, numbering and duplicate cases through real handlers.
     // The full matrix remains the default of the standalone benchmark.
-    exit(0, '--scenarios', 'tagged_all,drop_last_sheet,wrong_work,duplicate_sheet', '--out', demo);
+    exit(0, '--scenarios', 'tagged_all,drop_last_sheet,wrong_work,duplicate_sheet,drop_first_paper', '--out', demo);
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it('独立统计原卷题号、区域和末级小问，缺少首页时跨页题仍在分母内', () => {
+    const rows = report(demo).results;
+    const full = rows.find((r) => r.scenario === 'tagged_all')!.structure!;
+    expect(full).toMatchObject({
+      detected: 5, expected: 5, matched: 5, verified: 5, pass: true,
+      stems: { verified: 9, expected: 9 }, diagrams: { verified: 2, expected: 2 },
+      parts: { detected: 4, matched: 4, verified: 4, expected: 4, unassessed: 0 },
+      continued: { verified: 1, expected: 1 },
+    });
+    for (const row of rows.filter((r) => r.scenario !== 'drop_first_paper')) expect(row.structure).toEqual(full);
+    const partial = rows.find((r) => r.scenario === 'drop_first_paper')!.structure!;
+    expect(partial).toMatchObject({ expected: 5, matched: 2, verified: 2, pass: false, continued: { verified: 0, expected: 1 } });
+    expect(partial.questions.find((q) => q.n === 3)?.flags).toContain('missing_paper');
+    expect(read(demo, 'summary.md')).toContain('题号命中 | 结构核实');
+    expect(read(demo, 'summary.md')).toContain('小问编号命中 | 原卷取证核实');
+    expect(read(demo, 'summary.md')).toContain('缺少原卷页');
+    expect(read(demo, 'scenarios.csv')).toContain('"p1_matched","p1_verified"');
+    expect(read(demo, 'questions.csv')).toContain('"p1_failed_parts","p1_unassessed_parts"');
+    expect(read(demo, 'questions.csv')).toContain('missing_paper');
+    for (const name of ['scenarios.csv', 'questions.csv'])
+      expect(read(demo, name)).toContain('"p1_parts_detected","p1_parts_matched"');
+    exit(0, '--strict-structure', '--scenarios', 'tagged_all', '--out', path.join(root, 'strict-structure'));
+    exit(1, '--strict-structure', '--scenarios', 'drop_first_paper', '--out', path.join(root, 'missing-paper'));
+  });
+
+  it('只含 P0 的报告仍能校验，重新生成全部摘要和校验码也不能掩盖 P1 明细矛盾', async () => {
+    const { exportFiles } = await loadBench('lib/export.mjs');
+    const html = read(demo, 'index.html');
+    const { photos } = JSON.parse(html.match(/<script id="payload" type="application\/json">([^<]+)<\/script>/)![1]!);
+    const rewrite = (name: string, edit: (r: Report) => void) => {
+      const dir = path.join(root, name);
+      fs.mkdirSync(dir);
+      const data = report(demo);
+      edit(data);
+      const contents: Record<string, string> = exportFiles(data, photos);
+      for (const [file, body] of Object.entries(contents)) fs.writeFileSync(path.join(dir, file), body);
+      return dir;
+    };
+    const legacy = rewrite('p0-only', (r) => { for (const s of r.results) delete s.structure; });
+    exit(0, '--verify-export', legacy);
+    expect(read(legacy, 'summary.md')).toMatch(/^# P0 多页评测/);
+    for (const name of ['scenarios.csv', 'questions.csv']) expect(read(legacy, name)).not.toContain('p1_');
+    for (const [name, change] of [
+      ['count', (s: PaperResult) => { s.verified--; }],
+      ['region', (s: PaperResult) => { s.questions[0]!.failedRegions.push('q1e1'); }],
+      ['verdict', (s: PaperResult) => { s.pass = !s.pass; }],
+      ['part', (s: PaperResult) => { s.parts.unassessed++; }],
+      ['part-matched', (s: PaperResult) => { s.parts.matched--; }],
+      ['part-detected', (s: PaperResult) => { s.parts.detected++; }],
+    ] as const) {
+      const dir = rewrite('bad-p1-' + name, (r) => change(r.results[0]!.structure!));
+      const proc = run('--verify-export', dir);
+      expect(proc.status).toBe(2);
+      expect(proc.stderr).toContain('inconsistent_structure_result');
+    }
+  });
 
   it('区分自检和产品结论，题目证据可以追溯到对应页，导出不带本机信息', () => {
     const r = report(demo);
@@ -291,6 +362,10 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     const manifest = JSON.parse(read(src, 'manifest.json'));
     const p1 = manifest.pages.find((p: { id: string }) => p.id === 'p1');
     p1.image.reviewed = false;
+    // The first leaf has an observed number but unverified evidence. The third
+    // one has no dedicated paper box and remains explicitly unassessed.
+    p1.fragments[2].check = 'low';
+    manifest.questions[1].parts['3'] = 'uncertain';
     const bytes = fs.readFileSync(path.join(src, p1.image.file)).toString('base64');
     const input = path.join(src, 'manifest.json');
     fs.writeFileSync(input, JSON.stringify(manifest));
@@ -299,6 +374,12 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
     const custom = report(dir);
     expect(custom).toMatchObject({ synthetic: false, photoReady: false, photos: { p1: { error: 'unmasked' } } });
     expect(custom.results.map((r) => r.scenario)).toEqual(['tagged_all']);
+    expect(custom.results[0]!.structure).toMatchObject({
+      matched: 5, verified: 4, pass: false,
+      parts: { detected: 4, matched: 4, verified: 3, expected: 5, unassessed: 1 },
+    });
+    expect(read(dir, 'summary.md')).toContain('| tagged_all | 4 | 4/5 | 3/5 | 1 |');
+    expect(read(dir, 'summary.md')).toContain('缺少原卷小问标注框');
     for (const file of files) expect(read(dir, file).includes(bytes), file).toBe(false);
 
     const browser = await chromium.launch();
@@ -324,6 +405,9 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
       expect(await page.locator('#sample').innerText()).toContain('合成');
       expect(await page.locator('#checks').innerText()).toContain('自检通过');
       expect(await page.locator('#product').innerText()).toContain(productPass ? '结果通过' : '结果未通过');
+      expect(await page.locator('#structure-outcome').innerText()).toContain('4 / 5');
+      expect(await page.locator('#structure-totals').innerText()).toContain('题号命中 5/5');
+      expect(await page.locator('#structure-verdict').innerText()).toContain('已核实');
       const first = rows
         .find((r) => r.scenario === 'tagged_all')!
         .questions.find((q) => q.area.some((a) => a.page === 'p1'))!;
@@ -356,8 +440,23 @@ describe('多页 P0 离线回放（仅使用合成材料）', () => {
       const removed = rows.find((r) => r.removed.length > 0)!;
       await page.selectOption('#scene', removed.scenario);
       await page.locator(`#page-list [data-page="${removed.removed[0]}"][data-status="removed"]`).waitFor();
+      await page.selectOption('#scene', 'drop_first_paper');
+      await page.setViewportSize({ width: 390, height: 844 });
+      expect(await page.locator('#structure-totals').innerText()).toContain('结构核实 2/5');
+      await page.locator('#questions button[data-number="5"]').click();
+      await page.locator('#structure-next').click();
+      expect(await page.locator('#question').innerText()).toContain('第 1 题');
+      expect(await page.locator('#structure-reasons').innerText()).toContain('缺少原卷页');
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
       await openCopy(dir);
+      expect(await page.locator('#structure-totals').innerText()).toMatch(/题号命中 5\/5.*结构核实 4\/5/);
+      expect(await page.locator('#structure-parts').innerText()).toContain('小问编号命中 4/5');
+      expect(await page.locator('#structure-parts').innerText()).toContain('原卷取证核实 3/5');
+      await page.locator('#questions button[data-number="2"]').click();
+      expect(await page.locator('#structure-question-parts').innerText()).toContain('小问编号命中 2/3');
+      expect(await page.locator('#structure-question-parts').innerText()).toContain('原卷取证核实 1/3');
+      expect(await page.locator('#structure-reasons').innerText()).toContain('无法核验小问 3');
       await question.click();
       const blocked = page.locator('#photos .photo-card[data-page="p1"][data-state="error"]');
       await blocked.locator('button[data-retry]').click();

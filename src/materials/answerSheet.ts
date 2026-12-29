@@ -71,7 +71,7 @@ export function pageLooksLikeSheet(roles: readonly string[]): boolean {
  * Linear non-backtracking check for bare printed answer-sheet headers (e.g. "16.（9分）", "17.（6分）（1）", "(2)").
  * Never uses nested quantifiers and never treats plain digit-only text as a header.
  */
-function isBareHeaderShell(text: string): boolean {
+export function isBareHeaderShell(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return true;
   if (/^[0-9０-９]+$/u.test(trimmed)) return false;
@@ -93,7 +93,7 @@ function isBareHeaderShell(text: string): boolean {
  * Uses only raw pageKind, roles, and extracted fragments (never effectivePageKindOf) so both
  * recognizePairing and effectivePageKindOf share it without recursion.
  */
-function inferCrossPageSides(pages: readonly PairingPage[]): Array<CapturePageKind | null> {
+export function inferCrossPageSides(pages: readonly PairingPage[]): Array<CapturePageKind | null> {
   const stats = pages.map(page => {
     const stemMaxChars = new Map<string, number>();
     const bareOnly = new Map<string, boolean>();

@@ -9,8 +9,9 @@ const node = (tag, text, cls) => {
 };
 const unique = (entries) => [...new Set(entries)];
 const tally = (rows) => rows.filter((r) => r.pass).length + ' / ' + rows.length;
-const { report, photos } = JSON.parse($('payload').textContent);
+const { report, photos, structureLabels } = JSON.parse($('payload').textContent);
 const { checks, results } = report;
+const p0 = structureLabels ? 'P0 ' : '';
 const scenarios = {
   missing_first_paper_tag: '首张试卷未标页别',
   shuffle_73_untagged: '随机顺序 · 73 · 未标页别',
@@ -189,10 +190,15 @@ $('sample').textContent = report.synthetic
   ? '合成样本，评测提取后的产品流程，未调用识图模型。'
   : '本地样本，评测提取后的产品流程，未调用识图模型。';
 if (report.photoReady === false) $('sample').append(' 部分来源照片无法核验。');
-const product = '产品结果' + (report.productPass ? '通过' : '未通过');
+const product = p0 + '产品结果' + (report.productPass ? '通过' : '未通过');
 status($('product'), report.productPass, product + '　场景通过 ' + tally(results));
+if (structureLabels) {
+  const papers = results.map((r) => r.structure);
+  $('structure-outcome').hidden = false;
+  status($('structure-outcome'), papers.every((s) => s.pass), 'P1 原卷结构　场景通过 ' + tally(papers));
+}
 const tests = [...checks.positives, ...checks.negatives];
-status($('checks'), checks.pass, '评分器自检' + (checks.pass ? '通过' : '未通过') + '　' + tally(tests));
+status($('checks'), checks.pass, p0 + '评分器自检' + (checks.pass ? '通过' : '未通过') + '　' + tally(tests));
 for (const t of tests) {
   const name = t.name ? '反例 · ' + t.name : '正例 · ' + t.id;
   $('check-list').append(
@@ -452,6 +458,76 @@ function showEvidence() {
   $('parts').textContent = statesText.join('　·　');
 }
 
+function paperMetrics(s) {
+  const values = [];
+  const metrics = [['题干', s.stems], ['配图', s.diagrams]];
+  if (typeof s.continued !== 'boolean') metrics.push(['跨页题', s.continued]);
+  for (const [label, group] of metrics) {
+    if (group.expected) values.push(node('span', label + ' ' + group.verified + '/' + group.expected));
+  }
+  return values;
+}
+
+function showPaperParts(el, { detected, expected, matched, verified, unassessed }) {
+  el.replaceChildren();
+  if (!expected && !detected) return;
+  const ratio = (count) => expected ? count + '/' + expected : '—';
+  el.append(
+    node('span', '识别末级小问 ' + detected),
+    node('span', '小问编号命中 ' + ratio(matched)),
+    node('span', '原卷取证核实 ' + ratio(verified)),
+  );
+  if (unassessed) el.append(node('span', unassessed + ' 问缺少原卷标注框', 'fail'));
+}
+
+function showStructure(s) {
+  $('structure-scene').hidden = !s;
+  if (!s) return;
+  status($('structure-status'), s.pass, 'P1 原卷结构' + (s.pass ? '通过' : '未通过'));
+  $('structure-totals').textContent = [
+    '识别 ' + s.detected + ' 题',
+    '题号命中 ' + s.matched + '/' + s.expected,
+    '结构核实 ' + s.verified + '/' + s.expected,
+  ].join('　·　');
+  $('structure-metrics').replaceChildren(...paperMetrics(s));
+  showPaperParts($('structure-parts'), s.parts);
+  const notes = s.issues.map((code) => {
+    if (code === 'extra_question') return '额外题号 ' + s.extra.map((n) => n ?? '不明').join('、');
+    if (code === 'pending_region') return s.pending + ' 个片段待核';
+    return show(structureLabels, code);
+  });
+  const failed = s.questions.filter((q) => !q.verified).map((q) => q.n);
+  if (failed.length) notes.push('未核实第 ' + failed.join('、') + ' 题');
+  $('structure-alerts').hidden = !notes.length;
+  $('structure-alerts').textContent = notes.join(' · ');
+  $('structure-next').onclick = () => {
+    const i = failed.indexOf(question.n);
+    const next = failed[(i + 1) % failed.length];
+    chooseQuestion(result.questions.find((q) => q.n === next));
+  };
+}
+
+function showPaperQuestion(q) {
+  const item = result.structure?.questions.find((p) => p.n === q.n);
+  $('structure-question').hidden = !item;
+  if (!item) return;
+  $('structure-next').hidden = result.structure.questions.every((p) => p.verified || p.n === q.n);
+  status($('structure-verdict'), item.verified, 'P1 原卷结构' + (item.verified ? '已核实' : '未核实'));
+  const number = item.matched ? '题号唯一命中' : item.flags.includes('duplicate_question') ? '题号重复' : '题号未命中';
+  $('structure-detail').replaceChildren(node('span', number), ...paperMetrics(item));
+  showPaperParts($('structure-question-parts'), item.parts);
+  if (item.continued) $('structure-detail').append(node('span', '跨页题'));
+  const notes = item.flags.map((code) => {
+    if (code === 'incomplete_part') return '未核实小问 ' + item.failedParts.join('、');
+    if (code === 'unassessed_part') return '缺少原卷标注框，无法核验小问 ' + item.unassessedParts.join('、');
+    return show(structureLabels, code);
+  });
+  const failed = q.area.filter((a) => item.failedRegions.includes(a.id));
+  if (failed.length) notes.push('待核区域 ' + failed.map((a) => a.page + ' ' + areaLabel(a)).join('、'));
+  $('structure-reasons').hidden = !notes.length;
+  $('structure-reasons').textContent = notes.join(' · ');
+}
+
 function chooseQuestion(q) {
   question = q;
   focusArea = null;
@@ -465,7 +541,7 @@ function chooseQuestion(q) {
     proof: '证明题',
   };
   $('question').textContent = '第 ' + q.n + ' 题　' + show(type, q.type);
-  status($('verdict'), q.pass, q.pass ? '通过' : q.flags.length + ' 项异常');
+  status($('verdict'), q.pass, p0 + (q.pass ? '通过' : q.flags.length + ' 项异常'));
   const sources = unique(q.trace.map((t) => t.source).filter(Boolean));
   const expected = q.expectedWrong == null ? '无对错标注' : q.expectedWrong ? '预期错题' : '预期正确';
   $('counts').textContent = [
@@ -479,6 +555,7 @@ function chooseQuestion(q) {
     '批改 ' + q.marks,
   ].join('　·　');
   flags($('flags'), q.flags);
+  showPaperQuestion(q);
   showPhotos();
   showEvidence();
 }
@@ -489,13 +566,13 @@ function chooseScene() {
   $('questions').replaceChildren();
   for (const q of questions) {
     const btn = node('button', null, q.pass ? 'pass' : 'fail');
-    btn.setAttribute('aria-label', '第 ' + q.n + ' 题' + (q.pass ? '通过' : '未通过'));
+    btn.setAttribute('aria-label', '第 ' + q.n + ' 题 ' + p0 + (q.pass ? '通过' : '未通过'));
     btn.append(node('span', '第 '), String(q.n), node('span', ' 题'), q.pass ? ' ✓' : ' ×');
     btn.dataset.number = q.n;
     btn.onclick = () => chooseQuestion(q);
     $('questions').append(btn);
   }
-  status($('scene-status'), result.pass, (result.pass ? '场景通过' : '场景未通过') + '　逐题通过 ' + tally(questions));
+  status($('scene-status'), result.pass, p0 + (result.pass ? '场景通过' : '场景未通过') + '　逐题通过 ' + tally(questions));
   const runCounts = ['候选 ' + result.candidates, '入库 ' + result.recordCount];
   if (result.changed) runCounts.push('改动 ' + result.changed + ' 处识别结果，照片保持原样');
   if (result.changedQuestions)
@@ -518,11 +595,15 @@ function chooseScene() {
     label.dataset.status = state;
     $('page-list').append(label);
   }
+  showStructure(result.structure);
   chooseQuestion(questions.find((q) => q.n === question?.n) || questions[0]);
 }
 
 for (const r of results) {
-  const option = node('option', show(scenarios, r.scenario) + (r.pass ? '　✓' : '　×'));
+  const verdicts = r.structure
+    ? '　P0 ' + (r.pass ? '✓' : '×') + ' · P1 ' + (r.structure.pass ? '✓' : '×')
+    : r.pass ? '　✓' : '　×';
+  const option = node('option', show(scenarios, r.scenario) + verdicts);
   option.value = r.scenario;
   $('scene').append(option);
 }
