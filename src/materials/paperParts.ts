@@ -68,22 +68,25 @@ export function paperParts(stems: readonly Fragment[]): { parts: PaperPart[]; un
     // same box. Remove only a leading heading, never a decimal in the text.
     const body = f.text.replace(/[（）０-９]/gu, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
       .replace(/^\s*(?:第\s*\d{1,4}\s*题\s*[.．、：:]?|\d{1,4}[.．、：:](?!\d))\s*/u, '');
-    const markers = /(?:^|[\n。；！？：;!?])[ \t]*(?:\(([1-9]\d?)\)|([①-⑳]))(?=[ \t]*[^\s=+\-×÷,，)①-⑳])/gu;
+    // A parent and its first child may share a prefix, e.g. （1）①求周长.
+    // Test the following content after both tokens so ①② stays a choice list.
+    const markers = /(?:^|[\n。；！？：;!?])[ \t]*(?:\(([1-9]\d?)\)(?:[ \t]*([①-⑳]))?|([①-⑳]))(?=[ \t]*[^\s=+\-×÷,，)①-⑳])/gu;
     let options = false;
     for (const m of body.matchAll(markers)) {
+      const circle = m[2] ?? m[3];
+      if (m[1]) options = false;
+      if (circle && /(?:说法|结论|选项|组合|判断|正确的|错误的|下列各项)[^。；\n]{0,24}$/u.test(body.slice(Math.max(0, m.index - 42), m.index))) options = true;
+      if (options) continue;
       if (m[1]) {
-        options = false;
         if (explicit && m.index === 0 && explicit.split('.')[0] !== m[1]) {
           uncertain = true;
           continue;
         }
         add(m[1], f.fragmentId);
-      } else if (m[2]) {
-        // Circled statements in a multiple-choice question are alternatives.
-        if (/(?:说法|结论|选项|组合|判断|正确的|错误的|下列各项)[^。；\n]{0,24}$/u.test(body.slice(Math.max(0, m.index - 42), m.index))) options = true;
-        if (options) continue;
+      }
+      if (circle) {
         if (!parent) { uncertain = true; continue; }
-        const child = parent + '.' + circled(m[2]);
+        const child = parent + '.' + circled(circle);
         if (explicit?.includes('.') && explicit !== child && m.index === 0) uncertain = true;
         else add(child, f.fragmentId);
       }

@@ -84,6 +84,35 @@ it('小问不连续时保留真实编号，不能补齐缺少的编号', () => {
   expect(result.questions[0]!.issues).toContain('uncertain_part');
 });
 
+it('括号和圈号紧邻时按层级拆分，坐标、选项和连续圈号不拆成小问', () => {
+  const parts = (text: string) => buildPaperStructure([sheet(1, [{ text }])]).questions[0]!.parts.map(p => p.key);
+  expect(parts('１．（１） ①求长度；②求宽度。\n(2)①求面积；②作图。'))
+    .toEqual(['1', '1.1', '1.2', '2', '2.1', '2.2']);
+  expect(parts('1. 如图，点（1，2）在第一象限。（1）①②③；（2）求值。')).toEqual(['2']);
+  expect(parts('1. 下列说法正确的是：（1）①甲；②乙。')).toEqual([]);
+  expect(parts('1. 计算（1）①与②之和。')).toEqual([]);
+});
+
+it('同图挑选可用且完整的副本去重，不打乱其他页的续题顺序', () => {
+  const first = sheet(1, [root, { text: '图 1', role: 'diagram' }, next]);
+  const copy = { ...sheet(3, [root]), printedPage: 1, sourceHash: first.sourceHash, partial: true };
+  copy.fragments[0]!.sourceHash = first.sourceHash;
+  const second = sheet(2, [{ ...continuation, number: '2' }]);
+  for (const order of [[copy, second, first], [first, second, copy]]) {
+    const result = buildPaperStructure(order.map((p, i) => ({ ...p, pageIndex: i + 1 })));
+    expect(result.issues).toEqual(['duplicate_page']);
+    expect(result.questions.map(q => q.number)).toEqual(['1', '2']);
+    expect(result.questions[0]!.diagrams[0]!.assetId).toBe(first.assetId);
+    expect(result.questions[1]!.stems.map(f => f.assetId)).toEqual([first.assetId, second.assetId]);
+  }
+  const partial = { ...first, pageIndex: 2, partial: true };
+  const empty = { ...copy, pageIndex: 1, partial: false, fragments: [] };
+  expect(buildPaperStructure([empty, partial]).questions).toHaveLength(2);
+  const diagram = { ...empty, fragments: [{ ...copy.fragments[0]!, role: 'diagram' as const }] };
+  expect(buildPaperStructure([diagram, partial]).questions).toHaveLength(2);
+  expect(buildPaperStructure([{ ...copy, pageIndex: 1 }, partial]).questions).toHaveLength(2);
+});
+
 it('同框印刷题号后的小问正常拆分，圈号没有明确父问时提示核对，不补造父问', () => {
   const numbered = buildPaperStructure([sheet(1, [{ text: '１．（１）求长；（２）求宽。' }])]);
   expect(numbered.questions[0]!.parts.map(p => p.key)).toEqual(['1', '2']);

@@ -115,6 +115,33 @@ function gaps(numbers: number[]): boolean {
   return sorted.some((n, i) => n > (sorted[i - 1] ?? 0) + 1);
 }
 
+// Choose a single snapshot per photo before processing printed page order.
+// Comparing only within each hash keeps an unrelated partial page in sequence.
+function preferredCopies(ordered: readonly PaperPage[]): Map<string, PaperPage> {
+  const best = new Map<string, PaperPage>();
+  const quality = (p: PaperPage) => {
+    const rows = p.fragments.filter(f => f.assetId === p.assetId && f.sourceHash === p.sourceHash
+      && (f.role === 'diagram' || (usableStem(f) && !isRejectedQuestion(f))));
+    return {
+      hasStem: Number(rows.some(f => f.role === 'question' && canonicalQuestionNumber(f.number))),
+      complete: Number(rows.length > 0 && !p.partial),
+      verified: rows.filter(f => !uncertain(f)).length,
+      total: rows.length,
+    };
+  };
+  for (const page of ordered) {
+    if (page.pageKind !== 'paper' || page.unavailable) continue;
+    const previous = best.get(page.sourceHash);
+    if (previous) {
+      const a = quality(page), b = quality(previous);
+      const improvement = a.hasStem - b.hasStem || a.complete - b.complete || a.verified - b.verified || a.total - b.total;
+      if (improvement <= 0) continue;
+    }
+    best.set(page.sourceHash, page);
+  }
+  return best;
+}
+
 /**
  * Read-only index of printed evidence for ONE capture. It deliberately has no
  * answer, grade, selection or persistence input. A matching number on a sheet
@@ -133,21 +160,22 @@ export function buildPaperStructure(pages: readonly PaperPage[]): PaperStructure
   const ordered = [...pages].sort((a, b) => Number(!!a.unavailable) - Number(!!b.unavailable)
     || (a.printedPage ?? a.pageIndex) - (b.printedPage ?? b.pageIndex)
     || a.pageIndex - b.pageIndex || a.assetId.localeCompare(b.assetId));
+  const preferred = preferredCopies(ordered);
   for (const page of ordered) {
     if (page.pageCount && pages.length < page.pageCount) issues.add('missing_page');
     if (page.pageKind === 'answer_sheet') continue;
     if (page.unavailable) { issues.add('unavailable_page'); continue; }
-    if (page.partial) issues.add('partial_page');
     const conflictingSide = sheets.has(page.sourceHash);
     if (page.pageKind === null || conflictingSide) issues.add('unknown_side');
     else {
-      if (paper.has(page.sourceHash)) { issues.add('duplicate_page'); continue; }
+      if (paper.has(page.sourceHash) || preferred.get(page.sourceHash) !== page) { issues.add('duplicate_page'); continue; }
       paper.set(page.sourceHash, page);
       if (page.printedPage !== null) {
         if (seenPages.has(page.printedPage)) { issues.add('page_conflict'); disputed.add(page.printedPage); }
         seenPages.add(page.printedPage);
       }
     }
+    if (page.partial) issues.add('partial_page');
     const fragments = [...page.fragments].sort((a, b) => a.order - b.order
       || a.box.y - b.box.y || a.box.x - b.box.x || a.fragmentId.localeCompare(b.fragmentId));
     for (const f of fragments) {

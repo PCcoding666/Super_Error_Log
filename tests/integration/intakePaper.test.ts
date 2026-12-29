@@ -41,23 +41,24 @@ function capture(count: number, studentId = 'owner', requestId: string = randomU
   db.prepare('INSERT INTO source_batch(id,student_id,created_at) VALUES (?,?,CURRENT_TIMESTAMP)').run(captureId, studentId);
   db.prepare('UPDATE material_capture SET source_batch_id=? WHERE id=?').run(captureId, captureId);
 
-  function photo(index: number, hints: CaptureHints = { captureMode: 'multi', pageCount: count, pageIndex: index, pageKind: 'paper' }) {
+  function photo(index: number, hints: CaptureHints = { captureMode: 'multi', pageCount: count, pageIndex: index, pageKind: 'paper' },
+    originalPage = index) {
     const id = `${captureId}_p${index}`;
-    const sourceHash = `hash-${index}`; // Distinct owners can upload the same bytes.
+    const sourceHash = `hash-${originalPage}`; // Two upload slots can contain the exact same photo.
     db.prepare(`INSERT INTO source_asset(id,batch_id,filename,mime,size,content_hash,storage_path,created_at)
       VALUES (?,?,'synthetic.jpg','image/jpeg',1,?,'/synthetic-only',CURRENT_TIMESTAMP)`).run(`src_${id}`, captureId, sourceHash);
     db.prepare('INSERT INTO material_asset(id,owner_id,capture_id,source_asset_id,hints_json) VALUES (?,?,?,?,?)')
       .run(id, studentId, captureId, `src_${id}`, JSON.stringify(hints));
 
-    function extract(rows: Row[] = [{ text: `${index}. 计算 ${index} + 3。` }], status = 'extracted') {
+    function extract(rows: Row[] = [{ text: `${originalPage}. 计算 ${originalPage} + 3。` }], status = 'extracted') {
       const fragments = rows.map((row, order): Fragment => ({
         assetId: id, revision: 1, sourceHash, fragmentId: `${id}_r${order}`, order, role: 'question',
         box: { x: 0, y: order / rows.length, width: 0.8, height: 0.8 / rows.length }, requiresDiagram: false,
-        number: String(index), subpart: null, page: index, check: 'passed', uncertainties: [], ...row,
+        number: String(originalPage), subpart: null, page: originalPage, check: 'passed', uncertainties: [], ...row,
       }));
       const extraction: Extraction = {
         assetId: id, revision: 1, fragments, warnings: ['internal-only-warning'], runs: [],
-        document: { title: '合成练习', subject: '数学', page: index, date: null, printedCode: null },
+        document: { title: '合成练习', subject: '数学', page: originalPage, date: null, printedCode: null },
       };
       for (const f of fragments) store.putFragment(f);
       db.prepare('UPDATE material_asset SET extraction_json=?,status=? WHERE id=?').run(JSON.stringify(extraction), status, id);
@@ -101,6 +102,38 @@ describe('#397 整卷目录的 SQLite 边界', () => {
       issues: [],
     });
     expect(readIntakePaper(store, last.id)).toEqual(result);
+  });
+
+  it('同一裁框内未标注小问字段时，依原文顺序保留父问、两个子问及各自出处', () => {
+    const { store, photo } = capture(1);
+    const p = photo(1);
+    const text = '1. 已知矩形的两边长为3和4。（1）①求周长；②求面积。';
+    const [source] = p.extract([{ text }]);
+    const result = readIntakePaper(store, p.id)!;
+    expect(result.pending).toEqual([]);
+    expect(result.questions).toMatchObject([{
+      number: '1',
+      stems: [{ assetId: p.id, fragmentId: source!.fragmentId, subpart: null, text }],
+      parts: ['1', '1.1', '1.2'].map(key => ({ key, fragmentIds: [source!.fragmentId] })),
+      issues: [],
+    }]);
+  });
+
+  it('相同原图先部分识别、再完整识别，两个入口都采用完整页且不重复生题', () => {
+    const { store, photo } = capture(2);
+    const partial = photo(1);
+    const complete = photo(2, undefined, 1);
+    const first = { number: '1', text: '1. 计算 2 + 5。', box: { x: 0, y: 0, width: 0.8, height: 0.4 } };
+    partial.extract([first], 'partial');
+    const sources = complete.extract([first, { number: '2', text: '2. 计算 5 × 7。' }]);
+    const result = readIntakePaper(store, partial.id)!;
+    expect(result.pages.map(p => [p.printedPage, p.status])).toEqual([[1, 'partial'], [1, 'ready']]);
+    expect(result.issues).toContain('duplicate_page');
+    expect(result.questions).toMatchObject(sources.map(f => ({
+      number: f.number, stems: [{ assetId: complete.id, fragmentId: f.fragmentId, text: f.text }],
+    })));
+    expect(result.pending).toEqual([]);
+    expect(readIntakePaper(store, complete.id)).toEqual(result);
   });
 
   it('相同请求键和照片哈希不串学生或批次，单页模式和旧照片没有整卷目录', () => {
