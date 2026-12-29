@@ -7,6 +7,8 @@ test-results/
 playwright-report/
 # Local verify-sel runs: synthetic server state, browser session, and evidence.
 artifacts/verify-sel/
+# Local multipage benchmark reports can contain embedded images.
+artifacts/multipage-p0/
 *.log
 
 .env
