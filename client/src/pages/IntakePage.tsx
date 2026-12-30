@@ -14,6 +14,7 @@ import { migratePhotoPicks, preselectBatchPicks, stablePickKey, uniqueSourceKeys
 import { intakePickMemory } from '../lib/intakePickMemory';
 import { listedCandidate, rowVisual } from '../lib/intakeRow';
 import { CandidateDetailModal } from '../components/CandidateDetailModal';
+import { PaperDirectories } from '../components/PaperDirectories';
 import { CaptureDock } from '../components/CaptureDock';
 import { captureSession, useCaptureSession } from '../lib/captureSession';
 import { Problem } from '../components/Problem';
@@ -950,13 +951,16 @@ export function IntakePage(): ReactNode {
         <b>这一天没有上传的材料</b>
         <p>换一天看看，或关掉筛选看全部。</p>
       </div> : null}
+      <PaperDirectories photos={current} />
       {currentGroups.map(renderGroup)}
       {current.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}
       {filter.enabled && listReady && ((data?.page ?? 0) > 0 || data?.hasMore) ? <div className="intake-pager">
         <IonButton fill="clear" disabled={!filter.page} data-testid="day-filter-prev" onClick={() => dispatchFilter({ type: 'page', page: filter.page - 1 })}>上一页</IonButton>
         <IonButton fill="clear" disabled={!data?.hasMore} data-testid="day-filter-next" onClick={() => dispatchFilter({ type: 'page', page: filter.page + 1 })}>下一页</IonButton>
       </div> : null}
-      {earlier.length ? <details className="intake-earlier" open={earlierOpen} onToggle={event => setEarlierOpen(event.currentTarget.open)}><summary><span>更早的 {earlier.length} 张</span><IonIcon icon={chevronForward} className="intake-earlier-chevron" aria-hidden="true" /></summary>{earlierGroups.map(renderGroup)}{earlier.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}</details> : null}
+      {earlier.length ? <details className="intake-earlier" open={earlierOpen} onToggle={event => setEarlierOpen(event.currentTarget.open)}><summary><span>更早的 {earlier.length} 张</span><IonIcon icon={chevronForward} className="intake-earlier-chevron" aria-hidden="true" /></summary>
+        <PaperDirectories photos={earlier} alreadyShown={current} />
+        {earlierGroups.map(renderGroup)}{earlier.filter(photo => !groupedPhotoIds.has(photo.id)).map(renderPhoto)}</details> : null}
       <div className="bottom-space intake-space" data-testid="intake-scroll-pad" style={dockPad > 0 ? { height: dockPad } : undefined} />
       <div className="intake-bottom" ref={bottomRef}>
         {deletePending > 0 ? <p className="intake-delete-progress" role="status" aria-live="polite" aria-busy="true" data-testid="intake-delete-progress"><IonSpinner name="lines-small" /> 正在删除…</p> : null}

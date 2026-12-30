@@ -9,7 +9,7 @@ import type { CloudAssemblyOverrides } from '../../src/mobile/cloudAssembly.js';
 import type { Extraction, Fragment } from '../../src/materials/contracts.js';
 import type { ExtractedMaterial } from '../../src/materials/provider.js';
 import { unsupportedSubject } from '../../src/materials/subjects.js';
-export type FixturePage = { parts: Array<Partial<Fragment>>; code?: string; date?: string; delayMs?: number; failOnce?: boolean; failAlways?: boolean; subject?: string };
+export type FixturePage = { parts: Array<Partial<Fragment>>; printedPage?: number; code?: string; date?: string; delayMs?: number; failOnce?: boolean; failAlways?: boolean; subject?: string };
 export type FixtureControl = { progressStage?: 'located'|'read'|'done'; pages?: FixturePage[]; delayMs?: number; failOnce?: ('answer'|'grade')[]; autoGrade?: boolean };
 export const configureMaterials: NonNullable<CloudAssemblyOverrides['configureMaterials']> = (jobs, uploads) => {
   const control = (): FixtureControl => JSON.parse(fs.readFileSync(process.env.SEL_E2E_MATERIAL_CONTROL!, 'utf8'));
@@ -60,7 +60,7 @@ export const configureMaterials: NonNullable<CloudAssemblyOverrides['configureMa
       const one=(assetId:string,revision:number,sourceHash:string):Extraction=>{
         const spec=specFor(assetId);
         const parts=unsupportedSubject(spec.subject)?[]:spec.parts;
-        return {assetId,revision,document:{title:'Synthetic acceptance paper',subject:spec.subject??'数学',date:spec.date??null,printedCode:spec.code??null,page:1},fragments:parts.map((part,order)=>({assetId,sourceHash,fragmentId:newId('mfr'),revision,role:'question',text:'1 + 1 = ?',number:'1',subpart:null,page:1,order,box:{x:0,y:parts.length?order/parts.length:0,width:1,height:parts.length?1/parts.length:1},requiresDiagram:false,check:'passed',uncertainties:[],...part})),warnings:['synthetic_acceptance_only'],runs:[]};
+        return {assetId,revision,document:{title:'Synthetic acceptance paper',subject:spec.subject??'数学',date:spec.date??null,printedCode:spec.code??null,page:spec.printedPage??1},fragments:parts.map((part,order)=>({assetId,sourceHash,fragmentId:newId('mfr'),revision,role:'question',text:'1 + 1 = ?',number:'1',subpart:null,page:spec.printedPage??1,order,box:{x:0,y:parts.length?order/parts.length:0,width:1,height:parts.length?1/parts.length:1},requiresDiagram:false,check:'passed',uncertainties:[],...part})),warnings:['synthetic_acceptance_only'],runs:[]};
       };
       const lead=one(input.assetId,input.revision,uploads.source(input.assetId).sourceHash);
       const pages=input.pages??[];

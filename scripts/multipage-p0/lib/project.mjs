@@ -256,6 +256,21 @@ function verifyExcerpt(s, pool) {
   if (!excerpt || excerpt === '题干不在上传的页面里') return false;
   return pool.some((f) => f.role === 'question' && normalizeExcerpt(f.text).includes(excerpt));
 }
+// Validate every page, including a sheet with no printed text. Compare the
+// returned side to the known input side, not the application's own inference.
+export function validPaperPage(page, input, source, { unsupported = false, unknownSide = false } = {}) {
+  const extraction = eligiblePreview(input) && !unsupported ? input.extraction : null;
+  const status = !extraction ? 'unavailable'
+    : extraction.warnings.some(w => w.startsWith('fragment_unavailable:')) ? 'partial' : 'ready';
+  // An explicitly unresolved side is still a paper_warning in scoreStructure.
+  // Never treat an invented side or a discarded explicit tag as unresolved.
+  const unresolved = unknownSide && !input.tag && page.pageKind === null;
+  return page.assetId === input.assetId && page.pageIndex === input.pageIndex && page.source === source
+    && page.printedPage === (extraction?.document.page ?? null) && page.status === status
+    && (unresolved || page.pageKind === (extraction ? input.pageKind : input.tag ?? null))
+    && page.inferred === (!!extraction && !input.tag && !unresolved);
+}
+
 export async function observe(x, api, store, call) {
   const cid = populate(x, api, store),
     lookup = api.createPairingLookup(store),
@@ -318,6 +333,37 @@ export async function observe(x, api, store, call) {
     }),
   );
   const fmap = new Map(fragments.map((f) => [f.id, f]));
+  // Read the same endpoint as the student, before selection or filing. Never
+  // fill in a missing ID, page kind or question from the expected inventory.
+  const anchor = intake.photos.find(p => p.paperSet);
+  check(anchor, 'missing_paper_entry');
+  const paper = await call('/intake/photos/' + encodeURIComponent(anchor.id) + '/paper');
+  function reference(region) {
+    const id = idMap.get(region.fragmentId);
+    const input = rawById.get(id);
+    return input && input.assetId === region.assetId && input.role === region.role && input.text === region.text
+      && input.check === region.check && input.subpart === region.subpart && input.number === region.number
+      && input.revision === region.revision && region.crop === api.fragmentCropUrl(input, 'big')
+      && region.uncertain === (input.check !== 'passed' || !!input.uncertainties.length) ? id : null;
+  }
+  const structure = {
+    pagesValid: paper.pages.length === x.pages.length && x.pages.every(p => {
+      const page = paper.pages.find(a => a.assetId === p.assetId);
+      return page && validPaperPage(page, p, api.assetImageUrl(p.assetId, p.sourceHash, 'big'), {
+        unsupported: !!api.unsupportedSubject(p.extraction?.document.subject),
+        unknownSide: paper.issues.includes('unknown_side'),
+      });
+    }),
+    questions: paper.questions.map(q => ({
+      number: q.number,
+      stems: q.stems.map(reference),
+      diagrams: q.diagrams.map(reference),
+      parts: q.parts.map(p => ({ key: p.key, fragmentIds: p.fragmentIds.map(id => idMap.get(id) ?? null) })),
+      issues: q.issues,
+    })),
+    pending: paper.pending.map(p => ({ fragmentId: reference(p), reason: p.reason })),
+    issues: paper.issues,
+  };
   const mapId = (f) => idMap.get(f.fragmentId);
   for (const q of raw)
     for (const f of refs(q)) {
@@ -452,6 +498,7 @@ export async function observe(x, api, store, call) {
     removed: x.removed,
     duplicate: x.dup,
     paired: api.capturePairing(store, cid),
+    structure,
     pages,
     fragments,
     internal: raw.length,

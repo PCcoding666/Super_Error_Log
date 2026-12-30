@@ -4,6 +4,7 @@
  */
 import type { ExplainerScript } from '../explainer/script.js';
 import type { NextStep } from '../ai/evidence.js';
+import type { PaperStructure } from '../materials/paperStructure.js';
 
 /** requestId：这次请求的编号（响应头 x-sel-request-id 同一个值）；页面上显示成「错误编号」，排查时在服务器日志里按它找。 */
 export interface ApiError { error: { code: string; message: string; requestId?: string } }
@@ -281,8 +282,35 @@ export interface IntakeCandidateDetail {
   }[];
 }
 
+export interface PaperRegion {
+  fragmentId: string;
+  assetId: string;
+  number: string | null;
+  revision: number;
+  role: 'question' | 'diagram';
+  subpart: string | null;
+  check: 'passed' | 'low' | 'failed' | 'unchecked';
+  uncertain: boolean;
+  text: string;
+  crop: string;
+}
+
+export type IntakePaper = PaperStructure<PaperRegion> & {
+  pages: {
+    assetId: string;
+    pageIndex: number;
+    printedPage: number | null;
+    pageKind: 'paper' | 'answer_sheet' | null;
+    inferred: boolean;
+    source: string;
+    status: 'ready' | 'unavailable' | 'partial';
+  }[];
+};
+
 export interface IntakePhoto {
   id: string;
+  /** Same opaque ID on all photos of a multi-page submission. Absent for single pages. */
+  paperSet?: string;
   number: number;
   takenAt: string;
   thumb: string;

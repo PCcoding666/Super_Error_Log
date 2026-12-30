@@ -231,6 +231,7 @@ export function goldFor(doc, scenarios) {
     exam: 'local',
     canonical: true,
     order,
+    printedPage: Object.fromEntries(doc.pages.map((p) => [p.id, p.printedPage ?? null])),
     side,
     scenarios,
     questions,
