@@ -121,6 +121,13 @@ export function scoreResponses(c, x, photos) {
         && hit.gold.kind === 'stem' && hit.gold.n === n && f.number === n;
     })) anchors.add(n);
   }
+  // A question whose paper evidence is entirely missing/unavailable can never
+  // host a verified region. Stem doubt alone (paper present) is what #399 decouples.
+  const noPaper = new Set();
+  for (const { n, evidence } of c.questions) {
+    if (anchors.has(n)) continue;
+    if (evidence.filter(a => a.kind === 'stem' && !a.optional).every(a => missing.has(a.page))) noPaper.add(n);
+  }
   const pending = x.responses.pending.map(({ id, reason }) => ({
     id, reason: safeCode(reason), targets: mapped.get(id)?.targets ?? [],
   }));
@@ -140,7 +147,10 @@ export function scoreResponses(c, x, photos) {
     const reject = code => r.flags.push(code);
     if (!snapshotValid) reject('stale_snapshot');
     if (byNumber.get(r.n).length !== 1) reject('duplicate_question');
-    if (!anchors.has(r.n)) reject('unanchored');
+    // A checked answer that independently carries the right number and part is
+    // not vetoed just because the printed stem is low-confidence (#399). Missing
+    // paper still blocks verification; unsound claims still fail their own checks.
+    if (!anchors.has(r.n) && !(trusted(f) && hit?.status === 'assigned' && g && g.n === r.n && g.part === r.part && !noPaper.has(r.n))) reject('unanchored');
     if (!f) { reject('invalid_reference'); continue; }
     if (missing.has(f.page)) reject(missing.get(f.page));
     if (!trusted(f)) reject('uncertain');

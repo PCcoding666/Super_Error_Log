@@ -183,17 +183,66 @@ function responsePart(f: ResponseFragment, question: PaperQuestion): string | nu
 }
 
 // A verified printed subquestion anchors its own answer even if another
-// region (for example the parent diagram) failed verification. A low-confidence
-// parent can never anchor a whole-question answer or a different child.
-function anchorIssue(q: PaperQuestion, part: string | null, conflicts: Set<string>): ResponseIssue | undefined {
+// region (for example the parent diagram) failed verification. Since #399 a
+// checked answer with a matching heading also anchors under a low-confidence
+// stem (stem doubt stays a question warning); a whole-question formal/drawing
+// answer still requires a trusted root, and marks/corrections carry their number.
+function anchorIssue(q: PaperQuestion, part: string | null, conflicts: Set<string>, kind: ResponseKind): ResponseIssue | undefined {
   const root = q.stems[0]!;
-  const trustedRoot = checked(root) && !conflicts.has(root.fragmentId);
-  if (!part) return trustedRoot ? undefined : conflicts.has(root.fragmentId) ? 'part_conflict' : 'uncertain_region';
+  const rootConflicted = conflicts.has(root.fragmentId);
+  if (!part) {
+    // Marks and corrections carry their own printed number; a doubtful stem
+    // warns about the question but does not hold them (#399). Whole-question
+    // formal/drawing answers still require a trusted root (conservative).
+    if (kind === 'mark' || kind === 'correction') return rootConflicted ? 'part_conflict' : undefined;
+    const trustedRoot = checked(root) && !rootConflicted;
+    return trustedRoot ? undefined : rootConflicted ? 'part_conflict' : 'uncertain_region';
+  }
   const ids = q.parts.find(p => p.key === part)!.fragmentIds;
-  if (q.stems.some(s => ids.includes(s.fragmentId) && !conflicts.has(s.fragmentId) && (checked(s) ||
-    (trustedRoot && s.check === 'low' && s.uncertainties.length > 0
-      && s.uncertainties.every(reason => reason === 'missing_diagram') && partPath(s.subpart) === part)))) return;
-  return ids.some(id => conflicts.has(id)) ? 'part_conflict' : 'uncertain_region';
+  if (ids.some(id => conflicts.has(id))) return 'part_conflict';
+  // A checked answer whose heading matches a printed part anchors independently
+  // of a low-confidence or missing-diagram stem (#399). The stem doubt is kept
+  // as a question-level warning by the caller, never silently dropped.
+  return undefined;
+}
+
+// Whether the printed stem backing this assignment is itself verified. Used to
+// surface a question-level warning when a checked answer is associated despite
+// stem doubt; it never vetoes the assignment on its own.
+function stemTrusted(q: PaperQuestion, part: string | null, conflicts: Set<string>): boolean {
+  const root = q.stems[0]!;
+  if (!part) return checked(root) && !conflicts.has(root.fragmentId);
+  const ids = q.parts.find(p => p.key === part)!.fragmentIds;
+  return !ids.some(id => conflicts.has(id))
+    && ids.some(id => { const f = q.stems.find(s => s.fragmentId === id); return !!f && checked(f); });
+}
+
+// Intersection over the smaller box area: near-1 means the two crops describe the
+// same physical region, not merely neighbouring answers.
+function boxOverlapRatio(a: Fragment['box'], b: Fragment['box']): number {
+  const w = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const h = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (w <= 0 || h <= 0) return 0;
+  const smaller = Math.min(a.width * a.height, b.width * b.height);
+  return smaller > 0 ? (w * h) / smaller : 0;
+}
+
+// A part-less correction that geometrically duplicates a checked, part-scoped
+// mark/correction of the same number inherits that part. Only the part is
+// inherited (never a number), only from trusted same-number evidence, and only
+// when the crops essentially coincide — distinct-part corrections are untouched.
+function inheritedCorrectionPart(f: ResponseFragment, question: PaperQuestion, pool: ResponseFragment[]): string | null {
+  const num = canonicalQuestionNumber(f.number);
+  let best: string | null = null;
+  for (const m of pool) {
+    if (m === f || (m.role !== 'correction' && m.role !== 'teacher_mark')) continue;
+    if (!checked(m) || canonicalQuestionNumber(m.number) !== num) continue;
+    const part = partPath(m.subpart);
+    if (!part || !question.parts.some(p => p.key === part)) continue;
+    if (boxOverlapRatio(f.box, m.box) < 0.9) continue;
+    if (best === null || part.length > best.length) best = part;
+  }
+  return best;
 }
 
 type PageIndex = Map<string, PaperPage>;
@@ -346,10 +395,15 @@ export function buildResponseStructure(pages: readonly PaperPage[], paper = buil
       if (page.pageKind === 'paper' && !hasSheet && f.role === 'student_work') { hold(f, 'missing_sheet'); continue; }
       const kind = evidenceKind(f, page);
       if (!kind) { hold(f, f.role === 'unknown' ? 'unknown_role' : f.role === 'diagram' ? 'unconfirmed_drawing' : 'uncertain_region'); continue; }
-      const part = responsePart(f, question);
+      let part = responsePart(f, question);
       if (part === false) { hold(f, 'part_conflict'); continue; }
-      const issue = anchorIssue(question, part, printedConflicts);
+      // #399 fix ④: a correction crop that duplicates a trusted, part-scoped
+      // mark/correction of the same number inherits that part instead of standing
+      // alone as an unscoped claim (which would spuriously flag wrong_part).
+      if (part === null && kind === 'correction') part = inheritedCorrectionPart(f, question, unique);
+      const issue = anchorIssue(question, part, printedConflicts, kind);
       if (issue) { hold(f, issue); continue; }
+      if (!stemTrusted(question, part, printedConflicts)) alerts.get(number)!.add('uncertain_region');
       rows.get(number)!.push({ ...f, part, kind });
     }
   }

@@ -186,7 +186,9 @@ test('低置信、待核引用损坏、原卷错题、快照不一致和答题�
   const stale = run((q, f, x) => { x.responses.snapshotValid = false; });
   assert.deepEqual(stale.counts.precision, [0, 6]);
   assert.equal(stale.pass, false);
-  assert.deepEqual(run((q, f, x) => { x.structure.questions[0].stems = ['p1r2']; }).counts.recall, [5, 6]);
+  // #399: removing the printed stem no longer vetoes a checked answer that carries
+  // the right number and part (paper still present); stem doubt is a question hint.
+  assert.deepEqual(run((q, f, x) => { x.structure.questions[0].stems = ['p1r2']; }).counts.recall, [6, 6]);
   assert.equal(run((q, f, x) => x.responses.pending.push({ id: null })).pass, false);
   for (const check of ['low', 'unchecked', 'failed'])
     assert.deepEqual(run((q, f) => { f('p3r1').check = check; }).counts.recall, [5, 6]);

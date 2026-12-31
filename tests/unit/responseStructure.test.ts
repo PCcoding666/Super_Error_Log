@@ -279,7 +279,7 @@ describe('P2 answer conflicts never supply an assignment', () => {
     expect(result.pending).toMatchObject([{ reason: 'part_conflict' }]);
   });
 
-  it('anchors a checked child independently of a doubtful parent, never an unrelated sibling or whole', () => {
+  it('anchors a checked child independently of a doubtful parent or stem, never an unrelated whole', () => {
     const printed = page('paper', [
       { text: '1. 已知一个长方形。', check: 'low', uncertainties: ['missing_diagram'] },
       { text: '（1）求面积。', subpart: '(1)' },
@@ -288,8 +288,11 @@ describe('P2 answer conflicts never supply an assignment', () => {
     const result = buildResponseStructure([printed, page('answer_sheet', [
       { text: '（1）长乘宽' }, { text: '（2）长宽相加再乘二' }, { text: '总数为 48' },
     ])]);
-    expect(all(result).map(f => f.part)).toEqual(['1']);
-    expect(result.pending).toHaveLength(2);
+    // #399: a checked answer with a matching heading anchors even when its own
+    // stem is low-confidence; the whole-question answer still needs a trusted root.
+    expect(all(result).map(f => f.part)).toEqual(['1', '2']);
+    expect(result.pending).toMatchObject([{ text: '总数为 48', reason: 'uncertain_region' }]);
+    expect(result.questions[0]?.issues).toContain('uncertain_region');
   });
 
   it('treats a note about missing ink as pending even when tagged as work', () => {
@@ -454,5 +457,89 @@ describe('P2 answer conflicts never supply an assignment', () => {
     const result = buildResponseStructure([a, b, print]);
     expect(all(result).map(r => r.assetId)).toEqual([a.assetId]);
     expect(result.pending).toMatchObject([{ reason: 'number_conflict' }]);
+  });
+});
+
+// #399 fix ①: answer association is decoupled from stem verification. A checked
+// answer that carries the right number and part is associated even when the
+// printed stem is low-confidence or missing its figure; stem doubt survives as a
+// question-level warning. Self-low, conflicting and mis-scoped answers stay held.
+describe('P2 checked answers anchor despite doubtful stems (#399)', () => {
+  const paper21 = page('paper', [
+    { number: '21', text: '21. 如图，按要求求解。', check: 'low', uncertainties: ['missing_diagram'] },
+    { number: '21', text: '（1）求比值。', subpart: '(1)', check: 'low', uncertainties: ['missing_diagram'] },
+    { number: '21', text: '（2）求长度。', subpart: '(2)', check: 'low', uncertainties: ['missing_diagram'] },
+  ]);
+  const sheet = (items: Input[]) => buildResponseStructure([paper21, page('answer_sheet', items)]);
+
+  it('associates checked part answers and a mark, keeping a question-level stem warning', () => {
+    const result = sheet([
+      { number: '21', text: '（1）1/2', subpart: '(1)' },
+      { number: '21', text: '（2）OB=30cm', subpart: '(2)' },
+      { number: '21', text: '√', role: 'teacher_mark' },
+    ]);
+    expect(all(result).map(f => [f.kind, f.part])).toEqual([['formal', '1'], ['formal', '2'], ['mark', null]]);
+    expect(result.pending).toEqual([]);
+    expect(result.questions[0]?.issues).toContain('uncertain_region');
+  });
+
+  it('still holds an answer that is itself low-confidence', () => {
+    const result = sheet([
+      { number: '21', text: '（1）1/2', subpart: '(1)', check: 'low', uncertainties: ['unclear'] },
+    ]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'uncertain_region' }]);
+  });
+
+  it('still holds an answer whose heading has no matching printed part', () => {
+    const result = sheet([{ number: '21', text: '（3）9', subpart: '(3)' }]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'part_conflict' }]);
+  });
+
+  it('still requires a trusted root for a whole-question formal answer', () => {
+    const result = sheet([{ number: '21', text: '答案是 30cm' }]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'uncertain_region' }]);
+  });
+});
+
+// #399 fix ④: correction dedup with part inheritance. Distinct-part corrections
+// are never merged; only a part-less duplicate of a trusted part-scoped crop inherits.
+describe('P2 correction dedup (#399)', () => {
+  const paper22 = page('paper', [
+    { number: '22', text: '22. 应用题。' },
+    { number: '22', text: '（1）求增长率。', subpart: '(1)' },
+    { number: '22', text: '（2）求降价。', subpart: '(2)' },
+  ]);
+  const box = (x: number, y: number, width = 0.2, height = 0.1) => ({ x, y, width, height });
+  const build = (items: Input[]) => buildResponseStructure([paper22, page('answer_sheet', items)]);
+
+  it('fix④: a part-less correction duplicating a trusted part-scoped mark inherits the part', () => {
+    const result = build([
+      { number: '22', text: '红圈圈住1元，旁写3元', role: 'teacher_mark', subpart: '(2)', box: box(0.4, 0.5, 0.1, 0.05) },
+      { number: '22', text: '圈出1元，旁写3元', role: 'correction', box: box(0.4, 0.5, 0.11, 0.055) },
+    ]);
+    expect(all(result).find(f => f.kind === 'correction')?.part).toBe('2');
+    expect(result.pending).toEqual([]);
+  });
+
+  it('fix④: corrections that already carry distinct parts are not merged', () => {
+    const result = build([
+      { number: '22', text: '改为3', role: 'correction', subpart: '(1)', box: box(0.4, 0.5) },
+      { number: '22', text: '改为5', role: 'correction', subpart: '(2)', box: box(0.4, 0.7) },
+    ]);
+    expect(all(result).filter(f => f.kind === 'correction').map(f => f.part)).toEqual(['1', '2']);
+  });
+
+  it('fix③ conservative: a low-confidence answer stays held even beside a trusted mark', () => {
+    // The evidence contract forbids uncertain regions from serving as proof; the
+    // red-pen-overlap case (#399 q22) is therefore retained pending, not promoted.
+    const result = build([
+      { number: '22', text: '（2）设降价a元，解得a=1，∴应降价1元', subpart: '(2)', check: 'low', uncertainties: ['红笔圈出'], box: box(0.3, 0.5, 0.3, 0.15) },
+      { number: '22', text: '○', role: 'teacher_mark', subpart: '(2)', box: box(0.45, 0.6, 0.03, 0.03) },
+    ]);
+    expect(all(result).filter(f => f.kind === 'formal')).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'uncertain_region' }]);
   });
 });
