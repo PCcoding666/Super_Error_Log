@@ -1,6 +1,6 @@
 import { canonicalQuestionNumber, isBareHeaderShell, normalizeSubpart } from './answerSheet.js';
 import type { Fragment } from './contracts.js';
-import { isResponseGuide, partPath } from './paperParts.js';
+import { isResponseGuide, paperParts, partPath } from './paperParts.js';
 import { buildPaperStructure, printedNumber, type PaperPage, type PaperQuestion } from './paperStructure.js';
 import { responseConflicts } from './responseConflicts.js';
 
@@ -33,21 +33,37 @@ const bodyOf = (text: string) => foldWidth(text.trimStart())
   .replace(/^(?:解答|解|答|证明)\s*[:：]\s*/u, '');
 const partPrefix = /^\(([1-9]\d?)\)\s*([①-⑳])?\s*/u;
 const continuation = /^[(【]?(?:续上页|接上页|续前页|上页续|续题|续(?=[)】])|continued\b)[)】]?[\s,，、:：。]*/iu;
-const continued = (text: string) => continuation.test(bodyOf(text).replace(partPrefix, ''));
 // A continuation can appear before the question number, between it and the
 // subpart, or immediately after both. Check the labels before comparing values.
 const withoutContinuation = (text: string) => foldWidth(text.trimStart()).replace(continuation, '');
-const labelledBody = (text: string) => bodyOf(withoutContinuation(text)).replace(continuation, '');
-const answerBody = (text: string) => labelledBody(text).replace(partPrefix, '').replace(continuation, '');
+function labelledBody(f: ResponseFragment): string {
+  const raw = bodyOf(withoutContinuation(f.text)).replace(continuation, '')
+    .replace(/\([ \t\u3000]*([1-9]\d?)[ \t\u3000]*\)/gu, '($1)');
+  // A printed caption may precede the first labelled answer. Validate that
+  // heading against the metadata; never skip an earlier marker to find one.
+  const first = f.subpart ? raw.search(/\([1-9]\d?\)|[①-⑳]/u) : -1;
+  return first > 0 && /[:：]\s*$/u.test(raw.slice(0, first)) ? raw.slice(first) : raw;
+}
+const continued = (f: ResponseFragment) => continuation.test(bodyOf(f.text))
+  || continuation.test(labelledBody(f).replace(partPrefix, ''));
+const answerBody = (f: ResponseFragment) => labelledBody(f).replace(partPrefix, '').replace(continuation, '');
+
+function blankOrInstruction(text: string): boolean {
+  return isResponseGuide(text)
+    || /^(?:图中|本题|此处)?[(【\[]?(?:学生|考生)?(?:未见(?:学生)?(?:手绘|作图|笔迹|作答)|未作图|未作答|未填涂|没有作答|空白|备用图|无作答|无明显笔迹)/u.test(text)
+    || /^请.{0,12}(?:手绘|绘制|作图|画出|作答)/u.test(text);
+}
 
 function evidenceKind(f: ResponseFragment, page: PaperPage): ResponseKind | null {
   if (f.role === 'teacher_mark') return 'mark';
   if (f.role === 'correction') return 'correction';
   if (f.role === 'unknown') return null;
-  const body = answerBody(f.text);
-  if (!body.trim()) return null;
-  if (isBareHeaderShell(f.text) || isResponseGuide(body) || /^(?:图中|本题|此处)?[(【\[]?(?:学生|考生)?(?:未见(?:学生)?(?:手绘|作图|笔迹|作答)|未作图|未作答|未填涂|没有作答|空白|备用图|无作答|无明显笔迹)/u.test(body)
-    || /^请.{0,12}(?:手绘|绘制|作图|画出|作答)/u.test(body)) return null;
+  const body = answerBody(f);
+  // A caption can itself be a blank indicator or an instruction. Check it
+  // before trimming the caption as well as the text after each label.
+  if (!body.trim() || isBareHeaderShell(f.text) || blankOrInstruction(body) || blankOrInstruction(f.text.trim())
+    || f.text.split(/[:：\n]/u).some(line => blankOrInstruction(bodyOf(withoutContinuation(line))
+      .replace(continuation, '').replace(partPrefix, '')))) return null;
   if (page.pageKind === 'paper') return 'draft';
   // A printed grid, figure or spare diagram on a sheet is not proof of a drawing.
   const drawn = /学生(?:所)?(?:手绘|画|作图|绘制|作的图)|手绘|手画|画出(?:了|的)|作图痕迹/u.test(f.text)
@@ -55,34 +71,47 @@ function evidenceKind(f: ResponseFragment, page: PaperPage): ResponseKind | null
   return drawn ? 'drawing' : f.role === 'student_work' ? 'formal' : null;
 }
 
+// OCR can concatenate answers, even two conflicting copies of the same
+// heading. The next heading may be blank. Exclude operands and references,
+// including a chain such as 联立(1)(2), but never extend it across a line.
+function anotherHeading(body: string): boolean {
+  let cursor = 0, reference = false;
+  for (const m of body.matchAll(/\([1-9]\d?\)/gu)) {
+    const before = body.slice(cursor, m.index);
+    cursor = m.index + m[0].length;
+    reference = /(?:由|根据|结合|代入|将|把|见|利用|参照|依据|参看|联立|式)[ \t]*$/u.test(before)
+      || (reference && /^[ \t]*[、，,和与及]?[ \t]*$/u.test(before));
+    if (reference) continue;
+    const after = body.slice(cursor);
+    if (/[有为是共][ \t]*$/u.test(before) && /^[ \t]*[个只位件张次种本组人条名台道]/u.test(after)) continue;
+    // Check both sides: g(2)=3 is a function, but g(2)h or A×(2)B can
+    // be adjacent answers with a grading cross. Do not infer multiplication.
+    const operand = /(?:[=<>÷*/^+−-]|[\d)][ \t]*×)[ \t]*$/u.test(before);
+    const fn = /(?:[fgh]|sin|cos|tan|log|ln)[ \t]*$/u.test(before);
+    if ((operand || fn) && /^[ \t]*(?:$|[\r\n=<>≤≥≠()÷×*/^+−²³，,。；;-]|的|是|为)/u.test(after)) continue;
+    if (operand && /^[ \t]*[xyz]/u.test(after)) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Do not infer a child from its neighbours, the order of photos or the shape of a formula. */
 function responsePart(f: ResponseFragment, question: PaperQuestion): string | null | false {
   const label = normalizeSubpart(f.subpart);
   const explicit = partPath(label);
   if (label && !explicit) return false;
-  const body = labelledBody(f.text);
+  const body = labelledBody(f);
   const prefix = partPrefix.exec(body);
   const marker = prefix ? partPath(prefix[1]! + (prefix[2] ?? '')) : null;
   if (marker && explicit && marker !== explicit && !explicit.startsWith(marker + '.')) return false;
-  // Mixed boxes must stay intact for review. An adjacent marker can appear
-  // without whitespace after OCR, even when only the first leaf is labelled.
-  if (prefix && (explicit || question.parts.length)) {
-    const rest = body.slice(prefix[0].length);
-    if (/\([1-9]\d?\)/u.test(rest) || (prefix[2] && /[①-⑳]/u.test(rest))) return false;
-  }
-  if (!prefix && !explicit && question.parts.length && /\n[ \t]*\([1-9]\d?\)[ \t]*[\p{Letter}\d]/u.test(body)) return false;
-  if (!prefix && explicit) {
-    // The first answer can start without a marker. A following sibling
-    // heading is a veto, unlike a reference such as “由（2）可知”.
-    for (const m of body.matchAll(/[\s，,。；;:：\d]\(([1-9]\d?)\)(?=\s*[\p{Letter}\d])/gu)) {
-      if (m[1] !== explicit.split('.')[0] && question.parts.some(p => p.key === m[1])) return false;
-    }
-  }
   const key = explicit ?? (question.parts.length ? marker : null);
+  const rest = body.slice(prefix?.[0].length ?? 0);
+  if ((prefix || explicit || question.parts.length) && anotherHeading(rest)) return false;
+  if (prefix?.[2] && /[①-⑳]/u.test(rest)) return false;
   if (!key) return null;
+  const parent = key.split('.')[0]!;
   // A leading circled index may repeat a checked child label without its
   // parent. It cannot contradict that label or span two printed children.
-  const parent = key.split('.')[0]!;
   if (question.parts.some(p => p.key.startsWith(parent + '.'))) {
     const bodyWithoutParent = body.replace(/^\([1-9]\d?\)\s*/u, '');
     const children = new Set<string>();
@@ -102,12 +131,15 @@ function responsePart(f: ResponseFragment, question: PaperQuestion): string | nu
 // A verified printed subquestion anchors its own answer even if another
 // region (for example the parent diagram) failed verification. A low-confidence
 // parent can never anchor a whole-question answer or a different child.
-function hasAnchor(q: PaperQuestion, part: string | null): boolean {
-  if (!part) return checked(q.stems[0]!);
+function anchorIssue(q: PaperQuestion, part: string | null, conflicts: Set<string>): ResponseIssue | undefined {
+  const root = q.stems[0]!;
+  const trustedRoot = checked(root) && !conflicts.has(root.fragmentId);
+  if (!part) return trustedRoot ? undefined : conflicts.has(root.fragmentId) ? 'part_conflict' : 'uncertain_region';
   const ids = q.parts.find(p => p.key === part)!.fragmentIds;
-  return q.stems.some(s => ids.includes(s.fragmentId) && (checked(s) ||
-    (checked(q.stems[0]!) && s.check === 'low' && s.uncertainties.length > 0
-      && s.uncertainties.every(reason => reason === 'missing_diagram') && partPath(s.subpart) === part)));
+  if (q.stems.some(s => ids.includes(s.fragmentId) && !conflicts.has(s.fragmentId) && (checked(s) ||
+    (trustedRoot && s.check === 'low' && s.uncertainties.length > 0
+      && s.uncertainties.every(reason => reason === 'missing_diagram') && partPath(s.subpart) === part)))) return;
+  return ids.some(id => conflicts.has(id)) ? 'part_conflict' : 'uncertain_region';
 }
 
 type PageIndex = Map<string, PaperPage>;
@@ -129,8 +161,8 @@ function copies(pages: readonly PaperPage[], originalAssets: Set<string>): Paper
 
 // Two standalone answers may disagree even on the same page. Several steps
 // of a derivation or a drawing accompanying a calculation are not rival answers.
-function finalValue(text: string): { variable: string; value: string } | null {
-  const s = answerBody(text)
+function finalValue(f: ResponseFragment): { variable: string; value: string } | null {
+  const s = answerBody(f)
     .normalize('NFKC').replace(/\s+/gu, '')
     .replace(/^(?:答(?:案)?|结果)(?:为|是|:)?/u, '').replace(/[。.]$/u, '').replace(/−/gu, '-');
   const m = /^(?:([a-z]\d?)=)?([A-H]|[+-]?√?\d+(?:[./]\d+)?[%π°]?(?:[\p{Letter}]{1,6}[23]?(?:\/[a-z]+)?)?)$/iu.exec(s);
@@ -142,7 +174,7 @@ function competingParts(rows: Assigned<ResponseFragment>[], pages: PageIndex): M
   const values = new Map<string, string>();
   const competing = new Map<string | null, ResponseIssue>();
   for (const row of rows.filter(isWork)) {
-    const literal = row.kind === 'formal' && finalValue(row.text);
+    const literal = row.kind === 'formal' && finalValue(row);
     if (literal) {
       const key = JSON.stringify([row.part, literal.variable]);
       if (values.has(key) && values.get(key) !== literal.value) competing.set(row.part, 'competing_work');
@@ -156,8 +188,8 @@ function competingParts(rows: Assigned<ResponseFragment>[], pages: PageIndex): M
     let previous: PaperPage | undefined;
     for (const row of groups.values()) {
       const page = pages.get(row.assetId)!;
-      if (!previous && continued(row.text)) competing.set(part, 'missing_page');
-      if (previous && (!continued(row.text) || !previous.printedPage || page.printedPage !== previous.printedPage + 1))
+      if (!previous && continued(row)) competing.set(part, 'missing_page');
+      if (previous && (!continued(row) || !previous.printedPage || page.printedPage !== previous.printedPage + 1))
         competing.set(part, 'competing_work');
       previous = page;
     }
@@ -184,6 +216,8 @@ export function buildResponseStructure(pages: readonly PaperPage[], paper = buil
   const pending: ResponseStructure['pending'] = [];
   const pageById = new Map(pages.map(p => [p.assetId, p]));
   const originals = new Map(paper.questions.map(q => [q.number, q]));
+  const printedConflicts = new Set(paper.questions.filter(q => q.issues.includes('uncertain_part'))
+    .flatMap(q => [...paperParts(q.stems).conflicts]));
   const rows = new Map(paper.questions.map(q => [q.number, [] as Assigned<ResponseFragment>[]]));
   const alerts = new Map(paper.questions.map(q => [q.number, new Set<ResponseIssue>()]));
   const disputed = new Set(paper.pending.filter(f => f.reason === 'number_conflict')
@@ -257,7 +291,8 @@ export function buildResponseStructure(pages: readonly PaperPage[], paper = buil
       if (!kind) { hold(f, f.role === 'unknown' ? 'unknown_role' : f.role === 'diagram' ? 'unconfirmed_drawing' : 'uncertain_region'); continue; }
       const part = responsePart(f, question);
       if (part === false) { hold(f, 'part_conflict'); continue; }
-      if (!hasAnchor(question, part)) { hold(f, 'uncertain_region'); continue; }
+      const issue = anchorIssue(question, part, printedConflicts);
+      if (issue) { hold(f, issue); continue; }
       rows.get(number)!.push({ ...f, part, kind });
     }
   }

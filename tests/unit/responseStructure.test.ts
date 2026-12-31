@@ -136,10 +136,28 @@ describe('P2 answer conflicts never supply an assignment', () => {
     expect(result.pending.map(p => p.reason)).toEqual(['part_conflict', 'part_conflict']);
   });
 
-  it.each(['第１题（２）周长 8', '（1）A （2）B', '（1）6（2）7', '面积 6（2）周长 7'])('rejects a scope mismatch even inside a single crop %s', text => {
+  it.each([
+    '第１题（２）周长 8', '（1）A （2）B', '（1）A（2）B', '（1）6（2）7', '面积 6（2）周长 7',
+    '（1）是（2）否', '（1）A.（2）B', '（1）AB（2）CD', '（1）10（1）12',
+    '（1）12米（2）-3米', '（1）5\n（2）\n7', '（1）3（2）：5', '（1）√（2）×',
+    '（1）×（2）√', '（1）a（2）b', '（1）A（2）（0，1）', '（1）1（2）\\frac{1}{2}',
+    '（1）A（2）', '（1）12\n（2）\n', '（1）12（2）。', '（1）由（1）得 x=3\n（2）',
+    '（1）A×（2）B', '（1）甲×（2）乙', '（1）g（2）h', '（1）f（2）g', '（1）A（ 2 ）B', '（1）A（2　）B',
+  ])('rejects a scope mismatch even inside a single crop %s', text => {
     const result = read([{ text, subpart: '(1)' }]);
     expect(result.pending[0]?.reason).toBe('part_conflict');
     expect(result.questions[0]!.missingParts).toEqual(['1', '2']);
+  });
+
+  it('does not treat adjacent choice cells as functions or products', () => {
+    for (const a of 'ABCDEFGHabcdefgh') for (const b of 'ABCDEFGHabcdefgh') {
+      const text = '(1)' + a + '(2)' + b;
+      expect(read([{ text }]).pending[0]?.reason, text).toBe('part_conflict');
+    }
+    for (const a of 'ABCDEFGH') for (const suffix of ['(2)', '×(2)B']) {
+      const text = '(1)' + a + suffix;
+      expect(read([{ text }]).pending[0]?.reason, text).toBe('part_conflict');
+    }
   });
 
   it.each([['12厘米', '15厘米'], ['12.5 cm', '15 cm'], ['x=3', 'x=5'], ['答案：2.5米', '答：3.5米']])(
@@ -174,7 +192,11 @@ describe('P2 answer conflicts never supply an assignment', () => {
     expect(result.pending).toHaveLength(1);
   });
 
-  it.each(['第1题：（1）未作答', '（1）空白', '图中未见学生手绘痕迹', '请学生手绘一个三角形', '请在答题区内作答'])(
+  it.each([
+    '第1题：（1）未作答', '（1）空白', '图中未见学生手绘痕迹', '请学生手绘一个三角形', '请在答题区内作答',
+    '请作图：（1）三角形', '未作答：（1）略', '填写结果：未作答', '第1题：未作答：（1）略',
+    '答：请画出：（1）图形', '填写结果：请作图：（1）三角形',
+  ])(
     'keeps a numbered blank or drawing instruction out of confirmed work: %s', text => {
       const result = read([{ text, subpart: '(1)' }]);
       expect(all(result)).toEqual([]);
@@ -191,6 +213,89 @@ describe('P2 answer conflicts never supply an assignment', () => {
     ])]);
     expect(all(result).map(f => f.text)).toEqual(['① 六米']);
     expect(result.pending.map(r => r.reason)).toEqual(Array(3).fill('part_conflict'));
+  });
+
+  it.each([['2', '（1）A（2）B'], ['1', '面积 6（2）周长 7']])('keeps a mixed crop pending without part metadata: %s %s', (number, text) => {
+    const result = read([{ number, text }]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'part_conflict' }]);
+  });
+
+  it('checks the first heading after a caption against the existing scope and still rejects mixed labels', () => {
+    const printed = page('paper', [{ text: '1. 计算。（1）求长度。（2）①求面积。②求体积。' }]);
+    const result = buildResponseStructure([printed, page('answer_sheet', [
+      { text: '填写结果：\n（1）8', subpart: '(1)' },
+      { text: '计算题（满分 6 分）作答区：解：（2）①12', subpart: '(2)①' },
+      { text: '填写结果：（2）②15', subpart: '(2)①' },
+      { text: '填写结果：（1）8\n（2）15', subpart: '(1)' },
+      { text: '（1）8，另解：（1）10', subpart: '(1)' },
+    ])]);
+    expect(all(result).map(f => f.part)).toEqual(['1', '2.1']);
+    expect(result.pending.map(f => f.reason)).toEqual(Array(3).fill('part_conflict'));
+  });
+
+  it('does not let a caption conceal blanks or contradictory final values', () => {
+    const result = read([
+      { text: '填写结果：（1）未作答', subpart: '(1)' },
+      { text: '填写结果：（2）10', subpart: '(2)' },
+      { text: '（2）12', subpart: '(2)' },
+    ]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending.map(f => f.reason)).toEqual(['uncertain_region', 'competing_work', 'competing_work']);
+  });
+
+  it.each(['共有 (2) 个', '有(2)个', '答案为(2)个', '有(2)人'])('keeps an inline count without a corresponding printed heading: %s', text => {
+    const paper = page('paper', [{ text: '1. 计算。（1）求个数。' }]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [{ text, subpart: '(1)' }])]);
+    expect(result.pending).toEqual([]);
+    expect(all(result).map(r => r.part)).toEqual(['1']);
+  });
+
+  it.each([
+    '（1）f(2)=3', '（1）由（2）可知 x=3', '(1) 由 (2) 可得 x=3', '(1) 2×(3)+f(2)', '(1) x=(2)²',
+    '(1) f(2)-3=0', '(1) y=(2)x+1', '（1）根据（1）可得 y=5', '(1) 3×(2)x',
+    '由（1）（2）可得 x=3', '（1）联立(1)(2)解得 x=3', '（1）结合（1）和（2）可得',
+    '2f(2)的值是6', '（1）3g(2)', '（1）f(2)', '（1）将（2）代入（1）',
+  ])(
+    'does not read a function argument or part reference as another heading: %s', text => {
+      const result = read([{ text, subpart: '(1)' }]);
+      expect(result.pending).toEqual([]);
+      expect(all(result).map(r => r.part)).toEqual(['1']);
+    });
+
+  it('requires independent evidence for a later part in the same contradictory crop', () => {
+    const printed = page('paper', [
+      { text: '1. 按要求计算。' }, { text: '（2）求面积。（3）求体积。', subpart: '(1)' },
+    ]);
+    const result = buildResponseStructure([printed, page('answer_sheet', [{ text: '体积是 8', subpart: '(3)' }])]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'part_conflict' }]);
+  });
+
+  it.each([
+    ['（2）求面积。', '(1)'],
+    ['第 1 题：（２）求面积。', '（1）'],
+    ['（1）②求面积。', '(1)①'],
+  ])('rejects a conflicting printed anchor %s without blocking an independent sibling', (text, subpart) => {
+    const paper = page('paper', [
+      ...(text.startsWith('第') ? [] : [{ text: '1. 按要求计算。' }]),
+      { text, subpart }, { text: '（2）求长度。', subpart: '(2)' },
+    ]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [
+      { text: '面积是 20', subpart }, { text: '长度是 15', subpart: '(2)' },
+    ])]);
+    expect(all(result).map(r => r.part)).toEqual(['2']);
+    expect(result.pending).toMatchObject([{ reason: 'part_conflict', text: '面积是 20' }]);
+  });
+
+  it('does not infer any answers when the paper has two conflicting roots', () => {
+    const paper = page('paper', [
+      { text: '1. 按要求计算。' }, { text: '第 1 题：（２）求面积。', subpart: '(1)' },
+      { text: '（2）求长度。', subpart: '(2)' },
+    ]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [{ text: '长度是 15', subpart: '(2)' }])]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toMatchObject([{ reason: 'number_conflict' }]);
   });
 
   it('keeps a labelled computation that refers to another result or lists options', () => {

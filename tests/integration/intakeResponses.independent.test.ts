@@ -193,6 +193,30 @@ describe('#399 作答归属的独立 SQLite 回归', () => {
     expect(detail.detail.work.every(t => t.pending)).toBe(true);
   });
 
+  it('印刷小问号冲突只隔离相关笔迹，函数参数和引用仍保留在正确小问', () => {
+    const { page, store } = capture();
+    const paper = page(1, 'paper');
+    paper.extract([
+      question('1', '1. 根据函数图像回答问题。'),
+      { ...question('1', '（2）求函数的零点。'), subpart: '(1)' },
+      { ...question('1', '（2）计算函数值。'), subpart: '(2)' },
+    ]);
+    const sheet = page(2, 'answer_sheet', 1);
+    const [held, valid] = sheet.extract([
+      work('（1）x=3', '1', '(1)'),
+      work('（2）由（1）可知 f(1)=4', '1', '(2)'),
+    ]);
+    const view = sheet.read();
+    expect(view.questions[0]?.regions).toMatchObject([{ fragmentId: valid!.fragmentId, kind: 'formal', part: '2' }]);
+    expect(view.questions[0]?.missingParts).toEqual(['1']);
+    expect(view.pending).toMatchObject([{ fragmentId: held!.fragmentId, reason: 'part_conflict', crop: expect.any(String) }]);
+    const q = readQuestion(store, currentLink(store, held!.fragmentId)!.question_id!)!;
+    const detail = readIntakeCandidateDetail(store, q.id, q.revision);
+    if (!detail.ok) throw new Error(detail.code);
+    expect(detail.detail.work.find(row => row.fragmentId === held!.fragmentId)).toMatchObject({ pending: true });
+    expect(paper.read()).toEqual(view);
+  });
+
   it('匹配题号仍需可信原卷和作答，互相冲突、无号、未校验和低置信均不可猜配', () => {
     const { page } = capture(3);
     page(1, 'paper').extract([

@@ -38,8 +38,11 @@ export const startsWithPart = (f: Fragment): boolean =>
  * to clause starts: coordinates, references to (1) in a sentence, and a row
  * of circled choice numbers are not structural evidence. Never read handwriting.
  */
-export function paperParts(stems: readonly Fragment[]): { parts: PaperPart[]; uncertain: boolean } {
+export function paperParts(stems: readonly Fragment[]): { parts: PaperPart[]; uncertain: boolean; conflicts: Set<string> } {
   const entries = new Map<string, Set<string>>();
+  // Retain the conflicting source, not just a question-wide warning. An
+  // independent printed sibling may still be a valid response anchor.
+  const conflicts = new Set<string>();
   let parent: string | undefined;
   let uncertain = false;
   function add(key: string, id: string): void {
@@ -80,6 +83,7 @@ export function paperParts(stems: readonly Fragment[]): { parts: PaperPart[]; un
       if (m[1]) {
         if (explicit && m.index === 0 && explicit.split('.')[0] !== m[1]) {
           uncertain = true;
+          conflicts.add(f.fragmentId);
           continue;
         }
         add(m[1], f.fragmentId);
@@ -87,8 +91,10 @@ export function paperParts(stems: readonly Fragment[]): { parts: PaperPart[]; un
       if (circle) {
         if (!parent) { uncertain = true; continue; }
         const child = parent + '.' + circled(circle);
-        if (explicit?.includes('.') && explicit !== child && m.index === 0) uncertain = true;
-        else add(child, f.fragmentId);
+        if (explicit?.includes('.') && explicit !== child && m.index === 0) {
+          uncertain = true;
+          conflicts.add(f.fragmentId);
+        } else add(child, f.fragmentId);
       }
     }
   }
@@ -98,5 +104,5 @@ export function paperParts(stems: readonly Fragment[]): { parts: PaperPart[]; un
     const n = Number(key.split('.').at(-1));
     if (n > 1 && !entries.has(key.replace(/\d+$/u, String(n - 1)))) uncertain = true;
   }
-  return { parts, uncertain };
+  return { parts, uncertain, conflicts };
 }
