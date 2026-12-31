@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { check, hash } from './common.mjs';
+import { formal, partOf } from './gold.mjs';
+import { responseCounts, responsesPass } from './responses.mjs';
 import { renderHtml, structureLabels } from '../ui/render.mjs';
 
 export const json = (value) => JSON.stringify(value, null, 2) + '\n';
@@ -30,6 +32,7 @@ function withStructure(results) {
   check(!enabled || results.every((r) => r.structure), 'missing_structure_result');
   return enabled;
 }
+const responseMetrics = Object.keys(responseCounts({ questions: [], claims: [] }));
 const groups = ['stems', 'diagrams', 'parts'];
 const paperColumns = [
   'p1_matched', 'p1_verified',
@@ -91,6 +94,8 @@ function paperSummary(md, results) {
 function tables(report) {
   const { results, checks, productPass, synthetic, photoReady } = report;
   const p1 = withStructure(results);
+  const p2 = results.some(r => Object.hasOwn(r, 'responses'));
+  check(!p2 || results.every(r => r.responses), 'missing_response_result');
   const scenarios = [
     ['scenario', 'questions', 'groups', 'candidates', 'records', 'passed_questions', 'strict_pass', 'events'],
   ];
@@ -114,8 +119,13 @@ function tables(report) {
     questions[0].push(...paperColumns, 'p1_continued', 'p1_failed_parts', 'p1_unassessed_parts',
       'p1_failed_regions', 'p1_flags');
   }
+  if (p2) {
+    const columns = responseMetrics.map(key => 'p2_' + key.replace(/[A-Z]/g, s => '_' + s.toLowerCase()));
+    scenarios[0].push(...columns.flatMap(k => [k, k + '_total']), 'p2_pending_fragments', 'p2_issues', 'p2_pass');
+    questions[0].push('p2_matched', 'p2_expected', 'p2_complete', 'p2_missing_parts', 'p2_failed_regions', 'p2_flags');
+  }
   const md = [
-    p1 ? '# 多页评测 · P0 与 P1' : '# P0 多页评测',
+    p1 ? p2 ? '# 多页评测 · P0、P1 与 P2' : '# 多页评测 · P0 与 P1' : '# P0 多页评测',
     '',
     (synthetic ? '本次使用公开合成样卷。' : '本次使用本机输入。') +
       '运行从已有识别片段开始，没有调用模型。此报告只供本机复核。',
@@ -138,6 +148,9 @@ function tables(report) {
     const paper = s.structure;
     if (paper) scenarios.at(-1).push(paper.detected, paper.expected, ...paperValues(paper),
       paper.continued.verified, paper.continued.expected, paper.pending, extras(paper), paper.issues.join(' '), paper.pass);
+    const response = s.responses;
+    if (response) scenarios.at(-1).push(...responseMetrics.flatMap(k => response.counts[k]),
+      response.pending.length, response.issues.join(' '), response.pass);
     const byNumber = new Map(paper?.questions.map((q) => [q.n, q]));
     for (const q of s.questions) {
       questions.push([
@@ -155,9 +168,27 @@ function tables(report) {
       const item = byNumber.get(q.n);
       if (item) questions.at(-1).push(...paperValues(item), item.continued, item.failedParts.join(' '),
         item.unassessedParts.join(' '), item.failedRegions.join(' '), item.flags.join(' '));
+      const answer = response?.questions.find(t => t.n === q.n);
+      if (answer) {
+        const work = answer.area.filter(a => !a.optional && formal(a.kind));
+        questions.at(-1).push(work.filter(a => a.verified).length, work.length, work.length ? answer.complete : '',
+          answer.missingParts.join(' '), work.filter(a => !a.verified).map(a => a.id).join(' '), answer.flags.join(' '));
+      }
     }
   }
   if (p1) paperSummary(md, results);
+  if (p2) {
+    md.push('', '## P2 正式作答关联', '',
+      '召回按人工必需区域统计，精度按学生可见关联统计，均含作图。缺页、图片无法核验和漏检仍保留在分母里。错配和待核列为数量。批改只核对来源。',
+      '', '| 场景 | 作答召回 | 关联精度 | 作图召回 | 整题覆盖 | 跨页题 | 小问 | 错题覆盖 | 批改 | 串题 | 错问 | 草稿混入 | 待核片段 | 通过 |',
+      '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |');
+    for (const { scenario, responses: r } of results) {
+      const m = r.counts;
+      const values = [m.recall, m.precision, m.drawingRecall, m.allWork, m.continued, m.parts, m.wrongWork, m.marks];
+      md.push('| ' + [scenario, ...values.map(v => v[1] ? v.join('/') : '—'), m.wrongOwner[0], m.wrongPart[0],
+        m.draftLeak[0], r.pending.length, r.pass ? '是' : '否'].join(' | ') + ' |');
+    }
+  }
   md.push(
     '',
     '输入指纹 `' + report.inputDigest + '`',
@@ -231,6 +262,52 @@ function verifyStructure({ structure: s, questions }) {
   valid(s.pass === (s.verified === s.expected && s.issues.length === 0));
 }
 
+// Cross-check the independent inventory and both directions of each verified link.
+// Raw writing and answer keys are deliberately unavailable to the export reader.
+function verifyResponses({ responses: r, regions, questions }) {
+  const valid = ok => check(ok, 'inconsistent_response_result');
+  valid(r.questions.length === questions.length && isDeepStrictEqual(r.counts, responseCounts(r))
+    && r.pass === responsesPass(r));
+  const verified = new Set();
+  const held = new Set(r.pending.map(t => t.id));
+  valid(typeof r.snapshotValid === 'boolean' && r.snapshotValid === !r.issues.includes('stale_snapshot'));
+  valid((r.pending.length > 0) === r.issues.includes('pending_region'));
+  valid(r.pending.every(t => Object.hasOwn(regions, t.id) || (t.id === null && r.issues.includes('invalid_reference'))));
+  valid(held.size === r.pending.length || r.issues.includes('duplicate'));
+  valid(r.claims.every(t => Object.hasOwn(regions, t.id) || (t.id === null && t.flags.includes('invalid_reference'))));
+  for (const [i, q] of r.questions.entries()) {
+    const row = questions[i];
+    valid(row.n === q.n && q.expectedWrong === row.expectedWrong);
+    const fields = ({ id, page, kind, part, optional, box }) => ({ id, page, kind, part, optional, box });
+    const source = row.area.filter(a => !['blank', 'template', 'stem', 'figure'].includes(a.kind));
+    valid(isDeepStrictEqual(source.map(fields), q.area.map(fields)));
+    const work = q.area.filter(a => !a.optional && formal(a.kind));
+    const expected = row.leaves.filter(p => p.part && p.expected !== 'unanswered'
+      && work.some(a => partOf(p.part, a.part))).map(p => p.part);
+    valid(isDeepStrictEqual(q.parts.map(p => p.part), expected));
+    for (const a of q.area) {
+      valid(a.verified === (a.status === 'ok') && a.verified === !!a.matched.length);
+      valid(a.refs.every(id => regions[id]?.page === a.page) && isDeepStrictEqual(a.pending, a.refs.filter(id => held.has(id))));
+      for (const id of a.matched) {
+        const links = r.claims.filter(t => t.id === id);
+        valid(r.snapshotValid && !verified.has(id) && !held.has(id) && a.refs.includes(id) && links.length === 1
+          && links[0].verified && links[0].n === q.n && links[0].part === a.part
+          && links[0].kind === (a.kind === 'work' ? 'formal' : a.kind)
+          && isDeepStrictEqual(links[0].targets, [a.id]) && regions[id].check === 'passed' && !regions[id].uncertain);
+        verified.add(id);
+      }
+    }
+    for (const p of q.parts) {
+      const own = work.filter(a => a.part === p.part);
+      valid(isDeepStrictEqual(p.regions, own.map(a => a.id)) && p.verified ===
+        (own.length > 0 && own.every(a => a.verified) && !q.missingParts.includes(p.part)));
+    }
+    valid(q.complete === (work.length > 0 && work.every(a => a.verified) && q.parts.every(p => p.verified)
+      && !r.claims.some(t => t.n === q.n && ['formal', 'drawing'].includes(t.kind) && !t.verified)));
+  }
+  valid(r.claims.every(t => t.verified === !t.flags.length && t.verified === verified.has(t.id)));
+}
+
 // An integrity check against accidental loss or editing, not an authenticity signature.
 // Never execute the HTML or use any paths supplied by its checksum file.
 export function verifyExport(dir) {
@@ -263,6 +340,7 @@ export function verifyExport(dir) {
       'inconsistent_question_verdict',
     );
     if (p1) verifyStructure(row);
+    if (row.responses) verifyResponses(row);
   }
   check(report.photoReady === Object.values(report.photos).every((p) => !p.error), 'invalid_photo_status');
   for (const [name, body] of Object.entries(tables(report)))

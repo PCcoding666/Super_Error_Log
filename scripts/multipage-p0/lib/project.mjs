@@ -100,8 +100,8 @@ const isCorrection = (t) => t.label === '订正' || t.role === 'correction';
 const workRole = (t) =>
   isCorrection(t)
     ? 'correction'
-    : t.role === 'student_drawing'
-      ? 'student_drawing'
+    : ['diagram', 'student_drawing', 'unknown'].includes(t.role)
+      ? t.role
       : t.label === '看不出是谁写的'
         ? 'unknown'
         : 'student_work';
@@ -364,6 +364,29 @@ export async function observe(x, api, store, call) {
     pending: paper.pending.map(p => ({ fragmentId: reference(p), reason: p.reason })),
     issues: paper.issues,
   };
+  const answers = await call('/intake/photos/' + encodeURIComponent(anchor.id) + '/responses');
+  const responses = {
+    snapshotValid: typeof paper.snapshot === 'string' && !!paper.snapshot.trim() && paper.snapshot === answers.snapshot,
+    questions: answers.questions.map(q => ({
+      number: q.number,
+      regions: q.regions.map(r => ({ id: reference(r), kind: r.kind, part: r.part })),
+      missingParts: q.missingParts,
+      issues: q.issues,
+    })),
+    pending: answers.pending.map(r => ({ id: reference(r), reason: r.reason })),
+    issues: answers.issues,
+  };
+  // A read-only P2 projection can show a checked continuation or a child
+  // that is not in the parent's stored bundle. Resolve only exact live links.
+  // The P0 scorer still checks these against the independent human inventory.
+  const verifyTrace = (line, row) => {
+    const id = idMap.get(line.fragmentId), f = rawById.get(id);
+    if (!f || !responses.snapshotValid) return null;
+    const page = paper.pages.find(p => p.assetId === f.assetId);
+    if (!page || page.source !== api.assetImageUrl(f.assetId, f.sourceHash, 'big')
+      || line.crop !== api.fragmentCropUrl(f, 'big')) return null;
+    return validTrace({ line, f, page, responses, row, id }) ? id : null;
+  };
   const mapId = (f) => idMap.get(f.fragmentId);
   for (const q of raw)
     for (const f of refs(q)) {
@@ -437,7 +460,7 @@ export async function observe(x, api, store, call) {
       };
       // owners is only the internal association. visibleIn is the actual detail response.
       for (const f of pool) f.owners.push(rowId);
-      await inspectCandidate({ call, key, revision, row, pool, rawById, idMap, pageOf, pageOfUrl, n, sideById, fmap });
+      await inspectCandidate({ call, key, revision, row, pool, rawById, idMap, pageOf, pageOfUrl, n, sideById, fmap, verifyTrace });
       rows.push(row);
       check(!candidates.has(cand.id), 'repeated_candidate_ref');
       candidates.set(cand.id, { row, photo: cand.photoId, questionId: q?.id });
@@ -499,6 +522,7 @@ export async function observe(x, api, store, call) {
     duplicate: x.dup,
     paired: api.capturePairing(store, cid),
     structure,
+    responses,
     pages,
     fragments,
     internal: raw.length,
@@ -514,6 +538,17 @@ export async function observe(x, api, store, call) {
   };
 }
 
+export function validTrace({ line, f, page, responses, row, id }) {
+  if (line.fragmentId !== f.fragmentId || line.role !== f.role || line.text !== f.text || line.revision !== f.revision
+    || page.assetId !== f.assetId || page.source !== line.source || line.pageKind !== page.pageKind) return false;
+  const held = responses.pending.some(p => p.id === id);
+  if (line.pending) return held && row.direct.includes(id) && line.part === null;
+  if (held || line.pending !== false || f.check !== 'passed' || f.uncertainties.length || !row.n
+    || cleanN(f.number) !== row.n || (row.part && row.part !== cleanPart(line.part))) return false;
+  const links = responses.questions.flatMap(q => q.regions.filter(r => r.id === id).map(r => ({ ...r, n: cleanN(q.number) })));
+  return links.length === 1 && links[0].n === row.n && links[0].part === line.part;
+}
+
 async function inspectCandidate({
   call,
   key,
@@ -527,6 +562,7 @@ async function inspectCandidate({
   n,
   sideById,
   fmap,
+  verifyTrace,
 }) {
   const d = await call('/intake/candidates/' + encodeURIComponent(key) + '?revision=' + revision);
   check(d.id === key && d.revision === revision, 'candidate_detail_identity_mismatch');
@@ -535,8 +571,31 @@ async function inspectCandidate({
   const authored = pool.map((o) => ({ ...o, fragmentId: rawById.get(o.id)?.fragmentId }));
   const stem = matchTextRows(d.stem, authored, 'stem', (t) => t.role, audit);
   const figures = d.figures.map((t, i) => linkedCrop(t.crop, idMap, pool, 'figures', i, audit)).filter(Boolean);
-  const work = matchTextRows(d.work, authored, 'work', workRole, audit);
-  const marks = matchTextRows(d.marks, authored, 'marks', () => 'teacher_mark', audit);
+  const traces = [...authored];
+  const pending = [];
+  function displayed(entries, kind) {
+    return entries.filter((t, i) => {
+      if (!('pending' in t || 'revision' in t || 'fragmentId' in t)) return true;
+      const id = verifyTrace(t, row);
+      if (!id || (kind === 'marks') !== (t.role === 'teacher_mark')) {
+        problem(audit, kind, i, 'unverified_source');
+        return false;
+      }
+      if (t.pending) {
+        pending.push(id);
+        return false;
+      }
+      if (!row.refs.includes(id)) {
+        row.refs.push(id);
+        fmap.get(id).owners.push(row.id);
+        traces.push({ ...fmap.get(id), fragmentId: t.fragmentId });
+      }
+      return true;
+    });
+  }
+  const workRows = displayed(d.work, 'work'), markRows = displayed(d.marks, 'marks');
+  const work = matchTextRows(workRows, traces, 'work', workRole, audit);
+  const marks = matchTextRows(markRows, traces, 'marks', () => 'teacher_mark', audit);
   const crop = linkedCrop(d.crop, idMap, pool, 'crop', 0, audit);
   const origin = pageOfUrl(d.source);
   if (d.source && (!origin || (crop && rawById.get(crop).assetId !== pageKey(d.source))))
@@ -554,9 +613,10 @@ async function inspectCandidate({
     labelOk: labelMatches(d.label, n),
     stemPresent: stemPresent(d.stem),
     stemVerified: stemPresent(d.stem) && !hasIssue(audit, 'stem') && stem.length === d.stem.length,
-    labelled: labelled(d.work, work, sideById, audit),
-    workCount: d.work.length,
-    markCount: d.marks.length,
+    labelled: labelled(workRows, work, sideById, audit),
+    workCount: workRows.length,
+    markCount: markRows.length,
+    pending,
     verdict: d.verdict,
     unanswered: d.unanswered === true,
     preselected: d.preselected === true,

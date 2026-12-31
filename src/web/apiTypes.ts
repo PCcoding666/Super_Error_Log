@@ -5,6 +5,7 @@
 import type { ExplainerScript } from '../explainer/script.js';
 import type { NextStep } from '../ai/evidence.js';
 import type { PaperStructure } from '../materials/paperStructure.js';
+import type { ResponseStructure } from '../materials/responseStructure.js';
 
 /** requestId：这次请求的编号（响应头 x-sel-request-id 同一个值）；页面上显示成「错误编号」，排查时在服务器日志里按它找。 */
 export interface ApiError { error: { code: string; message: string; requestId?: string } }
@@ -248,6 +249,20 @@ export interface IntakeCandidateFragment {
  * 还没收入错题本的候选题，只读。
  * answers / grades 为空就是还没有，不是占位。这个接口不触发生成。
  */
+export interface CandidateTrace {
+  text: string;
+  label?: string | null;
+  fragmentId?: string;
+  role?: ResponseRegion['role'];
+  revision?: number;
+  pageKind?: 'paper' | 'answer_sheet' | null;
+  page?: string;
+  crop?: string;
+  source?: string;
+  part?: string | null;
+  pending?: boolean;
+}
+
 export interface IntakeCandidateDetail {
   id: string;
   revision: number;
@@ -264,8 +279,9 @@ export interface IntakeCandidateDetail {
   figures: { crop: string }[];
   /** 来源整页；没有时为 null。 */
   source: string | null;
-  work: { text: string; label: string | null }[];
-  marks: { text: string }[];
+  work: (CandidateTrace & { label: string | null })[];
+  marks: CandidateTrace[];
+  responseNotice?: string;
   answers: {
     text: string;
     source: 'imported' | 'manual' | 'ai';
@@ -296,6 +312,7 @@ export interface PaperRegion {
 }
 
 export type IntakePaper = PaperStructure<PaperRegion> & {
+  snapshot: string;
   pages: {
     assetId: string;
     pageIndex: number;
@@ -306,6 +323,12 @@ export type IntakePaper = PaperStructure<PaperRegion> & {
     status: 'ready' | 'unavailable' | 'partial';
   }[];
 };
+
+export type { ResponseIssue } from '../materials/responseStructure.js';
+export interface ResponseRegion extends Omit<PaperRegion, 'role'> {
+  role: 'student_work' | 'diagram' | 'teacher_mark' | 'correction' | 'unknown';
+}
+export type IntakeResponses = ResponseStructure<ResponseRegion> & { snapshot: string };
 
 export interface IntakePhoto {
   id: string;

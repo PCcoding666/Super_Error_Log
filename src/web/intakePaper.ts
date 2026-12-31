@@ -1,6 +1,6 @@
 import type { Fragment } from '../materials/contracts.js';
 import { assetImageUrl, fragmentCropUrl } from '../materials/displayDerivatives.js';
-import { readPaperCapture } from '../materials/paperCapture.js';
+import { captureSnapshot, readPaperCapture } from '../materials/paperCapture.js';
 import { buildPaperStructure } from '../materials/paperStructure.js';
 import type { MaterialStore } from '../materials/store.js';
 import type { IntakePaper, PaperRegion } from './apiTypes.js';
@@ -20,6 +20,7 @@ export function readIntakePaper(store: MaterialStore, photoId: string): IntakePa
   if (!pages) return null;
   const paper = buildPaperStructure(pages);
   return {
+    snapshot: captureSnapshot(pages),
     pages: pages.map(p => ({
       assetId: p.assetId, pageIndex: p.pageIndex, printedPage: p.printedPage, pageKind: p.pageKind,
       inferred: p.inferred ?? false, source: assetImageUrl(p.assetId, p.sourceHash, 'big'),

@@ -14,6 +14,10 @@ export type PaperPage = {
   partial?: boolean;
   pageCount?: number;
   inferred?: boolean;
+  documentId?: string | null;
+  subject?: string | null;
+  scopeConflicts?: string[];
+  stale?: boolean;
 };
 
 export type PaperIssue =
@@ -36,7 +40,7 @@ export type PaperStructure<T = Fragment> = {
 };
 
 const choice = (f: Fragment) => isChoice(f.subpart) || isOptionOnlyText(f.text);
-const printedNumber = (text: string) => {
+export const printedNumber = (text: string) => {
   const s = text.trimStart().slice(0, 32).replace(/[０-９]/gu, d => String.fromCharCode(d.charCodeAt(0) - 0xfee0));
   const match = /^(?:第\s*(\d{1,4})\s*题|(\d{1,4})[.．、](?!\d))/u.exec(s);
   return match?.[1] ?? match?.[2];
@@ -179,7 +183,7 @@ export function buildPaperStructure(pages: readonly PaperPage[]): PaperStructure
     const fragments = [...page.fragments].sort((a, b) => a.order - b.order
       || a.box.y - b.box.y || a.box.x - b.box.x || a.fragmentId.localeCompare(b.fragmentId));
     for (const f of fragments) {
-      if ((f.role !== 'question' && f.role !== 'diagram') || isRejectedQuestion(f)) continue;
+      if ((f.role !== 'question' && f.role !== 'diagram') || isRejectedQuestion(f) || page.scopeConflicts?.includes(f.fragmentId)) continue;
       if (f.assetId !== page.assetId || f.sourceHash !== page.sourceHash) { issues.add('stale_region'); continue; }
       if (!page.pageKind || conflictingSide) { hold(f, 'unknown_side'); continue; }
       if (f.role === 'question' && isResponseGuide(f.text)) { hold(f, 'no_stem'); continue; }

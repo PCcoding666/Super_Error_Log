@@ -1,0 +1,247 @@
+import { describe, expect, it } from 'vitest';
+import type { Fragment } from '../../src/materials/contracts.js';
+import type { PaperPage } from '../../src/materials/paperStructure.js';
+import { buildResponseStructure } from '../../src/materials/responseStructure.js';
+
+type Input = Partial<Fragment> & { text: string };
+const point = (x: number, y: number, width = 0.1, height = 0.04) => ({ x, y, width, height });
+function page(side: 'paper' | 'answer_sheet', items: Input[], printedPage = 1): PaperPage {
+  const assetId = side + printedPage;
+  return {
+    assetId, sourceHash: assetId, pageIndex: side === 'paper' ? 1 : printedPage + 1,
+    printedPage, pageKind: side, documentId: 'same',
+    fragments: items.map((input, order) => ({
+      assetId, sourceHash: assetId, fragmentId: assetId + '-' + order, page: printedPage, revision: 1, order,
+      number: '1', role: side === 'paper' ? 'question' : 'student_work', check: 'passed',
+      subpart: null, requiresDiagram: false, uncertainties: [], box: point(0.1, 0.1 * order), ...input,
+    })),
+  };
+}
+const print = page('paper', [{ text: '1. 按要求计算。（1）求周长。（2）求面积。' }, { number: '2', text: '2. 请选择正确选项。' }]);
+const read = (items: Input[]) => buildResponseStructure([print, page('answer_sheet', items)]);
+const all = (result: ReturnType<typeof read>) => result.questions.flatMap(q => q.regions);
+
+describe('P2 answer conflicts never supply an assignment', () => {
+  it('keeps incompatible final values pending, while preserving separate steps and a drawing', () => {
+    const dispute = read([
+      { text: '12', subpart: '(1)' }, { text: '（1）15', subpart: '(1)' },
+      { text: '×', role: 'teacher_mark', subpart: '(1)' }, { text: '3×4=12', subpart: '(2)' },
+      { text: '所以结果是 12', subpart: '(2)' }, { text: '学生手绘图', role: 'diagram', subpart: '(2)' },
+    ]);
+    expect(dispute.pending.map(f => f.reason)).toEqual(Array(3).fill('competing_work'));
+    expect(all(dispute).map(f => f.kind)).toEqual(['formal', 'formal', 'drawing']);
+    expect(dispute.questions[0]?.missingParts).toEqual(['1']);
+  });
+
+  it('retains blank paper fields for inspection without asserting there is a draft', () => {
+    const paper = page('paper', [{ text: '1. 计算各式。' }, { text: '  ', role: 'student_work' },
+      { text: '第 1 题：', role: 'student_work' }]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [{ text: '12' }])]);
+    expect(all(result).map(f => f.kind)).toEqual(['formal']);
+    expect(result.pending.map(f => f.reason)).toEqual(['uncertain_region', 'uncertain_region']);
+  });
+
+  it('holds the two sides of an otherwise isolated line with opposing numbers', () => {
+    const result = read([
+      { text: '12', box: point(0.22, 0.4) },
+      { text: '×', role: 'teacher_mark', number: '2', box: point(0.33, 0.4) },
+    ]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending.map(p => p.reason)).toEqual(['number_conflict', 'number_conflict']);
+  });
+
+  it('does not veto separate columns just because the mark overlaps both lines vertically', () => {
+    const result = read([
+      { text: '12', box: point(0.22, 0.4) },
+      { text: '15', number: '2', box: point(0.48, 0.4) },
+      { text: '×', role: 'teacher_mark', number: '2', box: point(0.33, 0.4) },
+    ]);
+    expect(result.pending).toEqual([]);
+    expect(result.questions[1]!.regions.map(r => r.kind)).toEqual(['formal', 'mark']);
+  });
+
+  it('requires two aligned, independently checked headings before using a boundary', () => {
+    const headers: Input[] = [
+      { text: '1.（5 分）', role: 'question', box: point(0.08, 0.05) },
+      { text: '2.（5 分）', role: 'question', number: '2', box: point(0.08, 0.4) },
+      { text: '32', box: point(0.14, 0.5) },
+    ];
+    expect(read(headers).pending[0]?.reason).toBe('number_conflict');
+    expect(all(read(headers.slice(1)))).toHaveLength(1);
+    expect(all(read([{ ...headers[0]!, check: 'unchecked' }, ...headers.slice(1)]))).toHaveLength(1);
+  });
+
+  it('deduplicates an exact retry before detecting conflicting bubbles', () => {
+    const bubble: Input = { text: '2 [C] 填涂', number: '2', box: point(0.2, 0.5) };
+    const once = read([bubble, { ...bubble }]);
+    expect(once.pending).toHaveLength(0);
+    expect(all(once)).toHaveLength(1);
+    const conflicting = read([bubble, { ...bubble, text: '[D]涂黑', box: point(0.35, 0.5) }]);
+    expect(all(conflicting)).toEqual([]);
+    expect(conflicting.pending.every(p => p.reason === 'competing_work')).toBe(true);
+  });
+
+  it.each(['1 A；2 B', '1 [A]、2 [C]', '1 A; 2 C; 3 D（填涂）', '2 [D] 填涂'])('does not attach incompatible selection %s to one number', text => {
+    const result = read([{ text }]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending[0]).toMatchObject({ reason: 'number_conflict', lookupNumber: '1' });
+  });
+
+  it('does not split two interpretations of the same crop between questions', () => {
+    const box = point(0.1, 0.2);
+    const result = read([{ box, text: '42' }, { box, text: '42', number: '2' }]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toHaveLength(2);
+  });
+
+  it.each(['column', 'row'])('flags a number contradicting a compact answer grid in a %s, without renumbering it', layout => {
+    const numbers = ['8', '3', '4'];
+    const paper = page('paper', numbers.map(number => ({ number, text: number + '. 根据图示选择。' })));
+    const boxes = layout === 'column'
+      ? [point(0.22, 0.22, 0.025, 0.012), point(0.16, 0.235, 0.026, 0.012), point(0.19, 0.25, 0.024, 0.011)]
+      : [point(0.12, 0.42, 0.19), point(0.4, 0.42, 0.19), point(0.68, 0.42, 0.19)];
+    const sheet = page('answer_sheet', numbers.map((number, i) => ({ number, text: 'C', box: boxes[i]! })));
+    const result = buildResponseStructure([paper, sheet]);
+    expect(result.pending).toMatchObject([{ reason: 'number_conflict', lookupNumber: '8', number: '8' }]);
+    expect(all(result).map(r => r.number).sort()).toEqual(['3', '4']);
+  });
+
+  it('does not extrapolate missing numbers or carry a grid across rows', () => {
+    const numbers = ['1', '3', '4', '2'];
+    const paper = page('paper', numbers.map(number => ({ number, text: number + '. 求结果。' })));
+    const sheet = page('answer_sheet', numbers.map((number, i) => ({ number, text: '3',
+      box: point(0.12 + 0.2 * (i % 3), i < 3 ? 0.3 : 0.36, 0.14, 0.04) })));
+    expect(buildResponseStructure([paper, sheet]).pending).toEqual([]);
+  });
+
+  it.each([
+    [point(0.30, 0.30, 0.30), point(0.05, 0.337, 0.20)],
+    [point(0.30, 0.30, 0.04, 0.30), point(0.337, 0.05, 0.04, 0.20)],
+  ])('a narrow crop overlap does not make staggered rows or columns run backwards', (first, next) => {
+    const result = read([
+      { text: '设长为 x', subpart: '(1)', box: first },
+      { text: '5', subpart: '(2)', box: next },
+    ]);
+    expect(result.pending).toEqual([]);
+    expect(all(result).map(f => f.part)).toEqual(['1', '2']);
+    expect(result.questions[0]?.missingParts).toEqual([]);
+  });
+
+  it.each([point(0.5, 0.25), point(0.25, 0.5), point(0.5, 0.463)])('keeps reversed rows or columns pending without swapping', box => {
+    const result = read([
+      { text: '结果为 45', subpart: '(1)', box: point(0.5, 0.5) },
+      { text: '大约 15', subpart: '(2)', box },
+    ]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending.map(p => p.reason)).toEqual(['part_conflict', 'part_conflict']);
+  });
+
+  it.each(['第１题（２）周长 8', '（1）A （2）B', '（1）6（2）7', '面积 6（2）周长 7'])('rejects a scope mismatch even inside a single crop %s', text => {
+    const result = read([{ text, subpart: '(1)' }]);
+    expect(result.pending[0]?.reason).toBe('part_conflict');
+    expect(result.questions[0]!.missingParts).toEqual(['1', '2']);
+  });
+
+  it.each([['12厘米', '15厘米'], ['12.5 cm', '15 cm'], ['x=3', 'x=5'], ['答案：2.5米', '答：3.5米']])(
+    'holds conflicting values %s and %s in separate boxes of the same part', (a, b) => {
+      const result = read([{ text: a, subpart: '(1)' }, { text: b, subpart: '(1)' }]);
+      expect(all(result)).toEqual([]);
+      expect(result.pending.map(f => f.reason)).toEqual(['competing_work', 'competing_work']);
+    });
+
+  it('preserves steps for separate variables and references to another part', () => {
+    const result = read(['由（2）可知', 'x=3', 'y=5'].map(text => ({ text, subpart: '(1)' })));
+    expect(all(result)).toHaveLength(3);
+    expect(result.pending).toEqual([]);
+  });
+
+  it('anchors a checked child independently of a doubtful parent, never an unrelated sibling or whole', () => {
+    const printed = page('paper', [
+      { text: '1. 已知一个长方形。', check: 'low', uncertainties: ['missing_diagram'] },
+      { text: '（1）求面积。', subpart: '(1)' },
+      { text: '（2）求周长。', subpart: '(2)', check: 'low', uncertainties: ['unclear'] },
+    ]);
+    const result = buildResponseStructure([printed, page('answer_sheet', [
+      { text: '（1）长乘宽' }, { text: '（2）长宽相加再乘二' }, { text: '总数为 48' },
+    ])]);
+    expect(all(result).map(f => f.part)).toEqual(['1']);
+    expect(result.pending).toHaveLength(2);
+  });
+
+  it('treats a note about missing ink as pending even when tagged as work', () => {
+    const result = read([{ text: '未见学生手绘图形' }]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending).toHaveLength(1);
+  });
+
+  it.each(['第1题：（1）未作答', '（1）空白', '图中未见学生手绘痕迹', '请学生手绘一个三角形', '请在答题区内作答'])(
+    'keeps a numbered blank or drawing instruction out of confirmed work: %s', text => {
+      const result = read([{ text, subpart: '(1)' }]);
+      expect(all(result)).toEqual([]);
+      expect(result.pending).toMatchObject([{ text, reason: 'uncertain_region' }]);
+    });
+
+  it('guards explicit child numbers even when the parent number is omitted in the handwriting', () => {
+    const printed = page('paper', [{ text: '1. 估算。（1）①长度是多少？②宽度是多少？（2）求面积。' }]);
+    const result = buildResponseStructure([printed, page('answer_sheet', [
+      { text: '② 大约八米', subpart: '(1)①' },
+      { text: '① 六米 ② 八米', subpart: '(1)' },
+      { text: '约六米\n（2）四十八平方米' },
+      { text: '① 六米', subpart: '(1)①' },
+    ])]);
+    expect(all(result).map(f => f.text)).toEqual(['① 六米']);
+    expect(result.pending.map(r => r.reason)).toEqual(Array(3).fill('part_conflict'));
+  });
+
+  it('keeps a labelled computation that refers to another result or lists options', () => {
+    const result = read([
+      { text: '由（2）可得 10', subpart: '(1)' },
+      { text: '选①和③', subpart: '(2)' },
+    ]);
+    expect(all(result)).toHaveLength(2);
+  });
+
+  it('does not attach a mixed box with an answer lead-in or two circled subparts to a single leaf', () => {
+    const printed = page('paper', [{ text: '1. 计算。（1）①求周长。②求面积。（2）估计。' }]);
+    const result = buildResponseStructure([printed, page('answer_sheet', [
+      { text: '答：（1）求得 15\n（2）大约 20', subpart: '(1)' },
+      { text: '（1）① 10 ② 15', subpart: '(1)①' },
+      { text: '解：（1）周长 12\n（2）估计 20' },
+    ])]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending.map(r => r.reason)).toEqual(Array(3).fill('part_conflict'));
+  });
+
+  it('matches a labelled continuation to the same checked part, without relying on upload order', () => {
+    const a = page('answer_sheet', [{ text: '解：（1）作辅助线' }], 1);
+    const b = page('answer_sheet', [{ text: '第 1 题（1）（续上页）计算完毕', subpart: '(1)' }], 2);
+    const result = buildResponseStructure([b, print, a]);
+    expect(all(result).map(f => [f.assetId, f.part])).toEqual([[a.assetId, '1'], [b.assetId, '1']]);
+    expect(result.pending).toEqual([]);
+  });
+
+  it.each([['12', '（1）（续上页）15'], ['x=3', '续上页：x=5'], ['答：10 cm', '（接上页）答：20 cm'],
+    ['20', '（续上页）第1题（1）30']])(
+    'an explicit continuation cannot override contradictory answers %s and %s', (left, right) => {
+      const first = page('answer_sheet', [{ text: left, subpart: '(1)' }], 1);
+      const second = page('answer_sheet', [{ text: right, subpart: '(1)' }], 2);
+      const result = buildResponseStructure([second, print, first]);
+      expect(all(result)).toEqual([]);
+      expect(result.pending.map(r => r.reason)).toEqual(['competing_work', 'competing_work']);
+    });
+
+  it('keeps a single current reference if an extraction retry changes only spacing or fullwidth digits', () => {
+    const box = point(0.3, 0.4);
+    const result = read([{ text: '（１） 答 １２', box, subpart: '（１）' }, { text: '(1) 答 12', box, subpart: '(1)' }]);
+    expect(all(result)).toHaveLength(1);
+    expect(result.pending).toEqual([]);
+  });
+
+  it('checks the printed number even after a continuation marker', () => {
+    const a = page('answer_sheet', [{ text: '（1）写出步骤' }]);
+    const b = page('answer_sheet', [{ text: '（续上页）第2题（1）计算完毕', subpart: '(1)' }], 2);
+    const result = buildResponseStructure([a, b, print]);
+    expect(all(result).map(r => r.assetId)).toEqual([a.assetId]);
+    expect(result.pending).toMatchObject([{ reason: 'number_conflict' }]);
+  });
+});

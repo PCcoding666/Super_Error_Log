@@ -63,10 +63,10 @@ export function sameInk(a, b) {
     B = grams(y);
   return (2 * [...A].filter((x) => B.has(x)).length) / (A.size + B.size) >= 0.74;
 }
-export function assignRegion(f, inventory) {
+export function assignRegion(f, inventory, { imageOnly = false } = {}) {
   // A diagram on its own shows a crop, not who drew on it.
   const rows = inventory.filter((g) => g.page === f.page && ranges[f.role]?.includes(g.kind));
-  if (contentNeeded.has(f.role) && !f.text?.trim()) return { status: 'empty', targets: [] };
+  if (!imageOnly && contentNeeded.has(f.role) && !f.text?.trim()) return { status: 'empty', targets: [] };
   const hits = rows
     .map((g) => {
       const o = overlap(g.box, f.box),

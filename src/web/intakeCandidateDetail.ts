@@ -9,6 +9,7 @@ import { readQuestion } from '../materials/queries.js';
 import type { MaterialStore } from '../materials/store.js';
 import type { IntakeCandidateDetail, IntakeCandidateFragment } from './apiTypes.js';
 import { questionLabel } from './questionLabel.js';
+import { candidateResponses } from './intakeResponses.js';
 
 const QUESTION_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
@@ -54,8 +55,10 @@ function assembledStem(store: MaterialStore, question: QuestionBundle): Fragment
 }
 
 function toDetail(store: MaterialStore, question: QuestionBundle): IntakeCandidateDetail {
-  const visible = assembledStem(store, question);
-  const primary = visible.find(fragment => fragment.role === 'question') ?? question.stem.find(fragment => fragment.role === 'question') ?? visible[0] ?? question.stem[0] ?? null;
+  const { paperDiagrams, ...traces } = candidateResponses(store, question);
+  const isPrinted = (f: Fragment) => f.role !== 'diagram' || !paperDiagrams || paperDiagrams.has(f.fragmentId);
+  const visible = assembledStem(store, question).filter(isPrinted);
+  const primary = visible.find(fragment => fragment.role === 'question') ?? question.stem.find(fragment => fragment.role === 'question') ?? visible[0] ?? question.stem.find(isPrinted) ?? null;
   const stem: IntakeCandidateFragment[] = visible
     .filter(fragment => fragment.role === 'question' || fragment.role === 'diagram')
     .map(fragment => ({
@@ -91,13 +94,7 @@ function toDetail(store: MaterialStore, question: QuestionBundle): IntakeCandida
     crop: primary ? fragmentCropUrl(primary, 'big') : null,
     figures: visible.filter(fragment => fragment.role === 'diagram' && fragment.fragmentId !== primary?.fragmentId).map(fragment => ({ crop: fragmentCropUrl(fragment, 'big') })),
     source: primary ? assetImageUrl(primary.assetId, primary.sourceHash, 'big') : null,
-    work: question.attempts.flatMap(attempt => attempt.fragments.flatMap((fragment): IntakeCandidateDetail['work'] => {
-      if (!fragment.text.trim()) return [];
-      if (fragment.role === 'student_work') return [{ text: fragment.text, label: null }];
-      if (fragment.role === 'correction') return [{ text: fragment.text, label: '订正' }];
-      return [];
-    })),
-    marks: question.teacherMarks.filter(fragment => fragment.text.trim()).map(fragment => ({ text: fragment.text })),
+    ...traces,
     answers,
     grades: question.grades.filter(grade => grade.source !== 'intake').map(grade => ({
       result: grade.result,

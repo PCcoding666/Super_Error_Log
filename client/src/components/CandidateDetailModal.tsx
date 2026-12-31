@@ -1,6 +1,7 @@
 import { IonButton, IonButtons, IonCheckbox, IonContent, IonHeader, IonModal, IonSpinner, IonTitle, IonToolbar } from '@ionic/react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import type { IntakeCandidateDetail, IntakeCandidateFragment } from '../../../src/web/apiTypes.js';
+import type { CandidateTrace, IntakeCandidateDetail, IntakeCandidateFragment } from '../../../src/web/apiTypes.js';
+import { EvidenceImage } from './PaperEvidence.js';
 import { originalImageUrl, withDisplaySize } from '../../../src/web/materialImageUrls.js';
 import { detailLead } from '../lib/intakeVerdict.js';
 import { StemText } from './StemText.js';
@@ -92,6 +93,16 @@ function Images(props: { preview?: string | null; crop: string | null; source: s
   </div>;
 }
 
+function TracePhoto({ row }: { row: CandidateTrace }): ReactNode {
+  if (!row.crop || !row.source) return null;
+  const full = originalImageUrl(row.source);
+  return <details className="candidate-trace">
+    <summary>对照{row.page}照片</summary>
+    <EvidenceImage src={row.crop} label={(row.label ?? '笔迹') + '照片'} />
+    {full && <a className="candidate-source-link" href={full} target="_blank" rel="noreferrer">查看整页原图</a>}
+  </details>;
+}
+
 /** 详情正文（题目、你写的、答案与判断）。导出供聚焦单测直接渲染，弹层外壳仍是 Ionic。 */
 export function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode {
   const text = questionText(props.detail.stem);
@@ -107,12 +118,16 @@ export function Recognized(props: { detail: IntakeCandidateDetail }): ReactNode 
       {notes.map(note => <p key={note} className="muted">{note}</p>)}
     </section>
     <section className="sheet-card">
-      {props.detail.work.length ? <div data-testid="candidate-work"><h3>你写的</h3>{props.detail.work.map((line, index) => <div key={`${line.label ?? ''}-${index}`} className="candidate-work-line">
-        {line.label ? <p className="candidate-work-label">{line.label}：</p> : null}
-        <StemText text={line.text} looseBlanks />
+      {props.detail.responseNotice && <p className="muted">{props.detail.responseNotice}</p>}
+      {props.detail.work.length ? <div data-testid="candidate-work"><h3>{props.detail.responseNotice ? '作答和笔迹' : '你写的'}</h3>{props.detail.work.map((line, index) => <div key={line.fragmentId ?? index} className="candidate-work-line">
+        {line.label ? <p className={line.pending ? 'tone-orange' : 'candidate-work-label'}>{line.label}{line.part && ' · 第 ' + line.part + ' 小问'}：</p> : null}
+        {line.text && <StemText text={line.text} looseBlanks />}
+        <TracePhoto row={line} />
       </div>)}</div> : null}
-      {props.detail.marks.length ? <div data-testid="candidate-mark"><h3>批改痕迹</h3>{props.detail.marks.map((line, index) => <p key={index}>{line.text}</p>)}</div> : null}
-      {!props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">{props.detail.unanswered ? '未作答。' : '还没有作答或批改记录。'}</p> : null}
+      {props.detail.marks.length ? <div data-testid="candidate-mark"><h3>批改痕迹</h3>{props.detail.marks.map((line, index) => <div key={line.fragmentId ?? index}>
+        {line.pending && <span className="tone-orange">批改待核</span>}<p>{line.text}</p><TracePhoto row={line} />
+      </div>)}</div> : null}
+      {!props.detail.responseNotice && !props.detail.work.length && !props.detail.marks.length ? <p className="muted" data-testid="candidate-traces-empty">{props.detail.unanswered ? '未作答。' : '还没有作答或批改记录。'}</p> : null}
     </section>
     <section className="sheet-card">
       <h3>已有的答案和判断</h3>

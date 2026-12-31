@@ -701,6 +701,7 @@ export function score(c, x, { coverage = 0.45 } = {}) {
         labelled: r.detail.labelled,
         paper: r.detail.work.filter((id) => response(byId.get(id)) && side(byId.get(id)) === 'paper'),
         formal: r.detail.work.filter((id) => response(byId.get(id)) && side(byId.get(id)) === 'answer_sheet'),
+        pending: r.detail.pending ?? [],
         marks: r.detail.marks,
         corrections: r.detail.work.filter((id) => byId.get(id).role === 'correction'),
         figures: r.detail.figures,

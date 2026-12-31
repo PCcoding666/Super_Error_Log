@@ -1,4 +1,4 @@
-import type { ApiError, DiscardResponse, IntakeCandidateDetail, IntakePaper, IntakeResponse, ItemAnswerPhoto, ItemDetailResponse, ItemExplainer, ItemInsight, ItemRemark, NotebookResponse, SettingsResponse, UploadModeResponse } from '../../../src/web/apiTypes';
+import type { ApiError, DiscardResponse, IntakeCandidateDetail, IntakePaper, IntakeResponse, IntakeResponses, ItemAnswerPhoto, ItemDetailResponse, ItemExplainer, ItemInsight, ItemRemark, NotebookResponse, SettingsResponse, UploadModeResponse } from '../../../src/web/apiTypes';
 import { report } from './report';
 
 export class RequestError extends Error {
@@ -65,6 +65,8 @@ export const api = {
   uploadMode: () => call<UploadModeResponse>('/s/api/upload'),
   paper: (photoId: string, signal: AbortSignal) =>
     call<IntakePaper>(`/s/api/intake/photos/${encodeURIComponent(photoId)}/paper`, { signal }),
+  responses: (photoId: string, signal: AbortSignal) =>
+    call<IntakeResponses>(`/s/api/intake/photos/${encodeURIComponent(photoId)}/responses`, { signal }),
   select: (photoId: string, ids: string[]) => call<{ ok: true; included: number; pending?: number; skipped: number }>(`/s/api/intake/photos/${encodeURIComponent(photoId)}/select`, { method: 'POST', body: JSON.stringify({ ids }) }),
   /** Drop candidates that are not in the notebook. This does not file them. */
   dismissCandidates: (photoId: string, ids: string[]) => call<DiscardResponse>(`/s/api/intake/photos/${encodeURIComponent(photoId)}/dismiss-candidates`, { method: 'POST', body: JSON.stringify({ ids }) }),

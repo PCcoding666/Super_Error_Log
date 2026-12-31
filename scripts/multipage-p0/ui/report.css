@@ -71,15 +71,17 @@ nav button[aria-pressed=true], nav button[aria-pressed=true]:hover { color: whit
 [data-state=error] .frame { color: var(--rust) }
 .expand { cursor: zoom-in; padding: 0; border: 0; width: 100%; background: transparent }
 .expand canvas { display: block; width: 100%; max-height: 340px; object-fit: contain }
-#evidence { margin: 10px 0; border-top: 1px solid var(--line) }
-#evidence button {
+#response-review { padding: 14px 0; margin: 12px 0; border: 0; border-radius: 0; box-shadow: none }
+#response-review .hint { font-size: 14px; margin: 6px 0 }
+#evidence, #response-areas { margin: 10px 0; border-top: 1px solid var(--line) }
+#evidence button, #response-areas button {
   display: grid; width: 100%; text-align: left; align-items: center; gap: 10px;
   grid-template-columns: 1.15fr .8fr 2fr 1fr; border: 0; border-radius: 0; border-bottom: 1px solid var(--line);
   min-height: 46px; padding: 9px 8px;
 }
-#evidence [aria-pressed=true] { background: var(--wash); box-shadow: inset 3px 0 var(--green) }
-#evidence button:disabled { cursor: default }
-#evidence strong:last-child { text-align: right }
+#evidence [aria-pressed=true], #response-areas [aria-pressed=true] { background: var(--wash); box-shadow: inset 3px 0 var(--green) }
+#evidence button:disabled, #response-areas button:disabled { cursor: default }
+#evidence strong:last-child, #response-areas strong:last-child { text-align: right }
 .route { gap: 12px; font-size: 13px }
 dialog { border: 0; border-radius: 14px; padding: 16px; color: inherit; max-width: 96vw; width: 1060px; max-height: 96vh }
 dialog::backdrop { background: #092627bf }
@@ -92,8 +94,8 @@ dialog::backdrop { background: #092627bf }
   .summary { width: 100% }
   #photos { grid-template-columns: 1fr }
   .frame { min-height: 90px }
-  #evidence button { grid-template-columns: 1fr auto }
-  #evidence strong:last-child { grid-row: 1; grid-column: 2 }
+  #evidence button, #response-areas button { grid-template-columns: 1fr auto }
+  #evidence strong:last-child, #response-areas strong:last-child { grid-row: 1; grid-column: 2 }
   .route { grid-row: 3; grid-column: 1 / -1; gap: 6px 10px }
   nav button { padding: 8px 10px; min-width: 44px }
   nav button span { display: none }
