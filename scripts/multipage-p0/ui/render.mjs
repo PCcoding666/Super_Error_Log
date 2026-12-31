@@ -46,6 +46,7 @@ const layers = (prefix = '') => `<div class="layers" role="group" aria-label="�
 // redraw the same canvases. #product and #checks are independent verdicts.
 export function renderHtml(report, photos) {
   const hasStructure = report.results.some((s) => s.structure);
+  const hasResponses = report.results.some(s => s.responses);
   // Errors are renderable metadata only. Do not leak rejected bytes if a caller
   // accidentally leaves them on a blocked entry.
   const safePhotos = Object.fromEntries(
@@ -72,10 +73,11 @@ export function renderHtml(report, photos) {
 <body>
 <main>
   <header class="row">
-    <div><div class="eyebrow">${hasStructure ? 'P0 + P1' : 'P0'}　/　多页评测　·　离线报告</div>
+    <div><div class="eyebrow">${hasResponses ? 'P0 + P1 + P2' : hasStructure ? 'P0 + P1' : 'P0'}　/　多页评测　·　离线报告</div>
       <h1>试卷与答题卡核验</h1><p id="sample"></p>
     </div>
     <div class="summary"><div id="product"></div><div id="structure-outcome" hidden></div>
+      <div id="response-outcome" hidden></div>
       <details><summary id="checks">评分器自检</summary><ul id="check-list"></ul></details>
     </div>
   </header>
@@ -112,6 +114,15 @@ export function renderHtml(report, photos) {
       <p class="warning" id="structure-reasons" hidden></p>
     </div>
     <div id="photos"></div>
+    <section id="response-review" aria-label="P2 作答关联核验" hidden>
+      <div class="row"><h3>P2 作答关联</h3><button id="response-next">下一道作答未核全的题</button></div>
+      <p id="response-scene" class="hint"></p>
+      <div class="line"><strong id="response-verdict"></strong><span id="response-counts"></span></div>
+      <p class="warning" id="response-reasons" hidden></p>
+      <p class="hint">点选下方区域查看照片。待核片段不计入已核实的作答。</p>
+      <div id="response-areas"></div>
+      <p id="response-unplaced" class="warning" hidden></p>
+    </section>
     <div class="row"><h3>${hasStructure ? 'P0 ' : ''}证据明细</h3><span class="hint">点选一行聚焦对应区域，再点恢复</span></div>
     <div id="evidence"></div>
     <div id="parts"></div>

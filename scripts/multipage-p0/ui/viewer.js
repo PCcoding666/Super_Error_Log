@@ -197,6 +197,11 @@ if (structureLabels) {
   $('structure-outcome').hidden = false;
   status($('structure-outcome'), papers.every((s) => s.pass), 'P1 原卷结构　场景通过 ' + tally(papers));
 }
+if (results.length && results.every(r => r.responses)) {
+  const responses = results.map(r => r.responses);
+  $('response-outcome').hidden = false;
+  status($('response-outcome'), responses.every(r => r.pass), 'P2 作答关联　场景通过 ' + tally(responses));
+}
 const tests = [...checks.positives, ...checks.negatives];
 status($('checks'), checks.pass, p0 + '评分器自检' + (checks.pass ? '通过' : '未通过') + '　' + tally(tests));
 for (const t of tests) {
@@ -400,9 +405,13 @@ function makeCard(id, gold, recognized) {
 function showPhotos() {
   cards.clear();
   $('photos').replaceChildren();
+  const responses = result.responses;
+  const extra = new Set(responses?.claims.filter(r => r.n === question.n).map(r => r.id));
+  for (const area of responses?.questions.find(q => q.n === question.n)?.area ?? [])
+    for (const id of area.refs) extra.add(id);
   const regions = Object.entries(result.regions)
     .map(([id, r]) => ({ ...r, id }))
-    .filter((r) => r.assigned.includes(question.n) || question.area.some((a) => mentions(r, a)));
+    .filter((r) => extra.has(r.id) || r.assigned.includes(question.n) || question.area.some((a) => mentions(r, a)));
   const pages = unique([...question.area, ...regions].map((r) => r.page)).sort((a, b) =>
     a.localeCompare(b, 'en', { numeric: true }),
   );
@@ -416,13 +425,24 @@ function showPhotos() {
   if (!pages.length) $('photos').textContent = '本题无可定位的照片区域。';
 }
 
+function focusEvidence(row, area) {
+  row.dataset.evidence = area.id;
+  row.setAttribute('aria-pressed', 'false');
+  if (!cards.has(area.page)) row.disabled = true;
+  row.onclick = () => {
+    focusArea = focusArea?.id === area.id ? null : area;
+    for (const button of document.querySelectorAll('[data-evidence]'))
+      button.setAttribute('aria-pressed', String(button.dataset.evidence === focusArea?.id));
+    redraw();
+    if (focusArea) cards.get(area.page).el.scrollIntoView({ block: 'nearest' });
+  };
+}
+
 function showEvidence() {
   const list = $('evidence');
   list.replaceChildren();
   for (const area of question.area) {
     const row = node('button');
-    row.dataset.evidence = area.id;
-    row.setAttribute('aria-pressed', 'false');
     const label = areaLabel(area) + (area.optional ? '（选看）' : '');
     const values = [area.extracted, area.paired, area.shown, area.safe, area.filed];
     const stages = ['定位', '配对', '展示', '核实', '入库'];
@@ -437,14 +457,7 @@ function showEvidence() {
       route,
       status(node('strong'), ['ok', 'reviewed_blank'].includes(area.status), show(states, area.status)),
     );
-    if (!cards.has(area.page)) row.disabled = true;
-    row.onclick = () => {
-      focusArea = focusArea === area ? null : area;
-      for (const button of list.children)
-        button.setAttribute('aria-pressed', String(button.dataset.evidence === focusArea?.id));
-      redraw();
-      if (focusArea) cards.get(area.page).el.scrollIntoView({ block: 'nearest' });
-    };
+    focusEvidence(row, area);
     list.append(row);
   }
   const statesText = question.leaves.map(
@@ -528,6 +541,64 @@ function showPaperQuestion(q) {
   $('structure-reasons').textContent = notes.join(' · ');
 }
 
+const responseLabels = {
+  ...states, ...structureLabels,
+  missing_sheet: '缺答题卡', missing_work: '未找到正式作答', missing_page: '缺页', missing_photo: '照片不可用',
+  unavailable_page: '页面不可用', partial_page: '只读出部分内容', unknown_side: '页别不明',
+  missing_number: '缺题号', unknown_number: '原卷无此题号', number_conflict: '题号冲突', part_conflict: '小问冲突',
+  competing_work: '作答有冲突', page_conflict: '页码或试卷有冲突', subject_conflict: '学科不一致', stale_region: '片段已失效',
+  stale_snapshot: '快照已变更', unconfirmed_drawing: '作图待核', unscoped_work: '仍缺小问作答', unknown_role: '用途不明',
+  pending: '待核', not_detected: '未检出', not_exposed: '未展示', unanchored: '原题未核实',
+  duplicate: '重复关联', draft_leak: '混入草稿', excluded: '命中排除区域', uncertain: '证据不足',
+  unmatched: '没有匹配区域', ambiguous: '归属不明', template: '仅有底图', merged_parts: '多问混框',
+  wrong_owner: '错题号', wrong_part: '错小问', wrong_kind: '类型不符', content_mismatch: '内容不符',
+  choice_block: '多题混框', lost_segment: '遗漏部分笔迹', empty: '缺少内容', unassessed_part: '小问未核实',
+};
+function showResponses(q) {
+  const s = result.responses;
+  const item = s?.questions.find(row => row.n === q.n);
+  $('response-review').hidden = !item;
+  if (!item) return;
+  const count = key => s.counts[key].join('/');
+  const label = code => show(responseLabels, code);
+  $('response-scene').textContent = [
+    '本场景　正式作答核实 ' + count('recall') + ' 区', '关联核准 ' + count('precision') + ' 段',
+    '作答完整 ' + count('allWork') + ' 题', '学生作图 ' + count('drawingRecall') + ' 区',
+    '批改 ' + count('marks') + ' 区', '待核 ' + s.pending.length + ' 段',
+  ].join('　·　');
+  const work = item.area.filter(a => !a.optional && ['work', 'drawing'].includes(a.kind));
+  const total = work.filter(a => a.verified).length;
+  const verdict = !work.length ? '无必核作答区域' : item.complete ? '作答已核全' : '作答未核全';
+  status($('response-verdict'), work.length ? item.complete : !item.flags.length, verdict);
+  $('response-counts').textContent = '本题已核实 ' + total + '/' + work.length + ' 区' +
+    (item.missingParts.length ? '　缺少小问 ' + item.missingParts.join('、') : '');
+  const failed = s.questions.filter(r => !r.complete && r.area.some(a => !a.optional && ['work', 'drawing'].includes(a.kind)));
+  $('response-next').hidden = !failed.some(r => r.n !== q.n);
+  $('response-next').onclick = () => {
+    const next = failed.find(r => r.n > q.n) ?? failed[0];
+    chooseQuestion(result.questions.find(row => row.n === next.n));
+    $('question').scrollIntoView({ block: 'start' });
+  };
+  $('response-reasons').hidden = !item.flags.length;
+  $('response-reasons').textContent = unique(item.flags.map(label)).join(' · ');
+  const list = $('response-areas');
+  list.replaceChildren();
+  for (const a of item.area) {
+    const row = node('button');
+    const owners = s.claims.filter(r => r.targets.includes(a.id)).map(r =>
+      '第 ' + r.n + ' 题' + (r.part ? '（' + r.part + '）' : '') + ' · ' + r.id);
+    const held = s.pending.filter(r => a.pending.includes(r.id)).map(r => label(r.reason));
+    row.append(node('strong', a.page + '　' + areaLabel(a) + (a.optional ? '（选看）' : '')),
+      node('span', a.id), node('span', unique([...owners, ...held]).join('、') || '未关联', 'route'),
+      status(node('strong'), a.verified, label(a.status)));
+    focusEvidence(row, a);
+    list.append(row);
+  }
+  const unplaced = s.claims.filter(r => r.n === q.n && !r.verified && !r.targets.some(id => item.area.some(a => a.id === id)));
+  $('response-unplaced').hidden = !unplaced.length;
+  $('response-unplaced').textContent = '其他未核实关联　' + unplaced.map(r => r.id + ' ' + r.flags.map(label).join('、')).join(' · ');
+}
+
 function chooseQuestion(q) {
   question = q;
   focusArea = null;
@@ -558,6 +629,7 @@ function chooseQuestion(q) {
   showPaperQuestion(q);
   showPhotos();
   showEvidence();
+  showResponses(q);
 }
 
 function chooseScene() {
@@ -603,10 +675,20 @@ for (const r of results) {
   const verdicts = r.structure
     ? '　P0 ' + (r.pass ? '✓' : '×') + ' · P1 ' + (r.structure.pass ? '✓' : '×')
     : r.pass ? '　✓' : '　×';
-  const option = node('option', show(scenarios, r.scenario) + verdicts);
+  const p2 = r.responses ? ' · P2 ' + (r.responses.pass ? '✓' : '×') : '';
+  const option = node('option', show(scenarios, r.scenario) + verdicts + p2);
   option.value = r.scenario;
   $('scene').append(option);
 }
 $('scene').onchange = chooseScene;
-if (results.length) chooseScene();
-else $('scene-status').textContent = '本次没有可核验的场景。';
+function locate() {
+  const target = new URLSearchParams(location.hash.slice(1));
+  if (results.some(r => r.scenario === target.get('scenario'))) $('scene').value = target.get('scenario');
+  chooseScene();
+  const q = result.questions.find(q => String(q.n) === target.get('q'));
+  if (q && q !== question) chooseQuestion(q);
+}
+if (results.length) {
+  locate();
+  window.addEventListener('hashchange', locate);
+} else $('scene-status').textContent = '本次没有可核验的场景。';

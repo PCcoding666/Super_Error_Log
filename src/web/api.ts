@@ -55,6 +55,7 @@ import { stemFirstSentence } from './views/materials.js';
 import { readIntakeCandidateDetail } from './intakeCandidateDetail.js';
 import { buildIntakeGroups } from './intakeGroups.js';
 import { readIntakePaper } from './intakePaper.js';
+import { readIntakeResponses } from './intakeResponses.js';
 import { questionSourceKey } from './intakeSourceKey.js';
 import { INTAKE_SELECT_LIMIT } from './intakeSelection.js';
 import { questionLabel } from './questionLabel.js';
@@ -730,6 +731,11 @@ export function createStudentApi(ctx: WebContext, options: StudentApiOptions): R
     const paper = ctx.materials && readIntakePaper(ctx.materials, String(request.params.id));
     if (!paper) fail(404, 'not_found', '找不到这组多页原卷，请刷新后再试。');
     return paper;
+  }));
+  r.get('/intake/photos/:id/responses', handler(request => {
+    const responses = ctx.materials && readIntakeResponses(ctx.materials, String(request.params.id));
+    if (!responses) fail(404, 'not_found', '找不到这组多页作答，请刷新后再试。');
+    return responses;
   }));
   // 候选题详情：只读已经识别并保存的文字、裁图和已有答案/判断。不排队、不写库、不编造缺的内容。
   r.get('/intake/candidates/:questionId', handler((request) => {

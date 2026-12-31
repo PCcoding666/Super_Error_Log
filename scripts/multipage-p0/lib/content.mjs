@@ -30,6 +30,27 @@ export function canon(s) {
     .replace(/[÷／⁄∕]/gu, '/')
     .replace(/≈/gu, '=');
 }
+// A newline is a real boundary between written lines. Normalisation strips it
+// (so an anchor may still span a wrapped line), but we remember where it was so
+// the adjacent-number guard does not fuse the last digit of one line with the
+// first digit of the next (e.g. "…=16.9" + "(1+x)²=1.69" must not read as 16.91).
+const LINE_MARK = '\u2424'; // ␤ survives canon: not whitespace, not stripped punctuation.
+function canonMarked(s) {
+  return canon(String(s ?? '').replace(/\r\n|\r|\n/gu, LINE_MARK));
+}
+// Split the marked canonical text into the plain canonical string plus a mask:
+// boundary[i] is true when a line break preceded character i.
+function withBoundaries(marked) {
+  let t = '', pending = false;
+  const boundary = [];
+  for (const ch of marked) {
+    if (ch === LINE_MARK) { pending = true; continue; }
+    t += ch;
+    boundary.push(pending);
+    pending = false;
+  }
+  return { t, boundary };
+}
 // A transcription may split at an operator or a line break. Join only adjacent,
 // non-overlapping pieces inside this same physical region, in reading order.
 function joined(g, observations) {
@@ -61,7 +82,9 @@ function joined(g, observations) {
       if (allowed.filter((a) => follows(a, n)).length !== 1) break;
       last = n;
       visited.add(last);
-      s += last.text;
+      // Separate fragments are separate written lines; keep the boundary so the
+      // adjacent-number guard treats their junction like a line break.
+      s += '\n' + last.text;
       result.push({ text: s });
     }
   }
@@ -70,7 +93,7 @@ function joined(g, observations) {
 export function contentHit(g, observations) {
   if (!g.tokens) return null;
   return observations.concat(joined(g, observations)).some((f) => {
-    const t = canon(f.text);
+    const { t, boundary } = withBoundaries(canonMarked(f.text));
     return g.tokens.some((raw) => {
       const key = canon(raw);
       if (!key) return false;
@@ -79,9 +102,10 @@ export function contentHit(g, observations) {
         const l = t[pos - 1] ?? '',
           r = t[pos + key.length] ?? '';
         const after = t[pos + key.length + 1] ?? '';
+        // A digit on the far side of a line break is not part of the same number.
         const adjacentNumber =
-          (/^\d/.test(key) && /[\d.+±-]/.test(l)) ||
-          (/\d$/.test(key) && (/\d/.test(r) || (r === '.' && /\d/.test(after))));
+          (/^\d/.test(key) && /[\d.+±-]/.test(l) && !boundary[pos]) ||
+          (/\d$/.test(key) && (/\d/.test(r) || (r === '.' && /\d/.test(after))) && !boundary[pos + key.length]);
         const isolated = /^\d+(?:\.\d+)?$/u.test(key) && (/[=<>≥≤+*/−-]/u.test(l) || /[<>≥≤+*/−-]/u.test(r));
         const letters = /^[A-Z]+$/u.test(key) && (/[A-Z]/.test(l) || /[A-Z\d]/.test(r));
         // NFKC turns ½ into 1⁄2 and ² into 2. Do not then accept a linear

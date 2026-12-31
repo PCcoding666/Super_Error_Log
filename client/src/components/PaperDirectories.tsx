@@ -1,8 +1,9 @@
 import { IonButton, IonButtons, IonContent, IonHeader, IonIcon, IonItem, IonLabel, IonList, IonModal, IonSpinner, IonTitle, IonToolbar } from '@ionic/react';
 import { documentsOutline } from 'ionicons/icons';
-import { useEffect, useState, type ReactNode } from 'react';
-import type { IntakePaper, IntakePhoto, PaperRegion } from '../../../src/web/apiTypes';
-import { api } from '../lib/api';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { IntakePaper, IntakePhoto, IntakeResponses, PaperRegion } from '../../../src/web/apiTypes';
+import { api, RequestError } from '../lib/api';
+import { EvidenceImage, pageName, PendingResponses, QuestionResponses, ResponseNotes } from './PaperEvidence';
 import { StemText } from './StemText';
 
 type Page = IntakePaper['pages'][number];
@@ -28,19 +29,6 @@ const reasons: Record<IntakePaper['issues'][number], string> = {
   duplicate_region: '可能重复拍到了同一段内容，只保留一份。',
 };
 
-function pageName(page: Page): string {
-  const side = page.pageKind === 'paper' ? '原卷' : page.pageKind === 'answer_sheet' ? '答题卡' : '页别待核';
-  const name = page.printedPage ? side + '第 ' + page.printedPage + ' 页' :
-    page.pageIndex ? side + ' · 照片 ' + page.pageIndex : '页码待核';
-  return page.inferred ? name + '（页别推断）' : name;
-}
-
-function EvidenceImage({ src, label }: { src: string; label: string }): ReactNode {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <button type="button" className="paper-retry" onClick={() => setFailed(false)}>{label}未加载，点此重试</button>;
-  return <img src={src} alt={label} loading="lazy" onError={() => setFailed(true)} />;
-}
-
 function PrintedRegion({ row, page }: { row: PaperRegion; page: Page }): ReactNode {
   const kind = row.role === 'diagram' ? '配图' : '题干';
   return <div className="paper-region">
@@ -53,37 +41,61 @@ function PrintedRegion({ row, page }: { row: PaperRegion; page: Page }): ReactNo
   </div>;
 }
 
-function PaperContents({ paper, refresh, active, setActive }: {
+function PaperContents({ paper, responses, refresh, active, setActive }: {
+  responses?: IntakeResponses;
   paper: IntakePaper; refresh: () => void; active: string | null; setActive: (value: string | null) => void;
 }): ReactNode {
+  const responsePanel = useRef<HTMLDivElement>(null);
+  const pendingPanel = useRef<HTMLDetailsElement>(null);
+  const [filter, setFilter] = useState<string | null>(null);
+  const matches = active ? responses?.pending.filter(p => p.lookupNumber === active) : undefined;
+  const byNumber = new Map(responses?.questions.map(q => [q.number, q]));
   const pages = new Map(paper.pages.map(p => [p.assetId, p]));
   const render = (row: PaperRegion) => <PrintedRegion key={row.fragmentId} row={row} page={pages.get(row.assetId)!} />;
-  const flagged = paper.questions.filter(q => q.issues.length).length;
+  const pending = new Set(responses?.questions.filter(q => q.issues.length || q.missingParts.length).map(q => q.number));
+  const flagged = paper.questions.filter(q => q.issues.length || pending.has(q.number)).length;
   return <>
     <h2>找到 {paper.questions.length} 道原题</h2>
     <p className="muted">{flagged ? flagged + ' 道题待核对。' : ''}查看不影响作答、评分或收录。</p>
     {paper.issues.map(code => <p className="tone-orange" key={code}>{reasons[code]}</p>)}
-    {paper.pages.some(p => p.status !== 'ready') || paper.issues.includes('missing_page') ?
+    {responses && <ResponseNotes issues={responses.issues.filter(code => !paper.issues.some(issue => issue === code))} />}
+    {paper.pages.some(p => p.status !== 'ready') || paper.issues.includes('missing_page') || responses?.issues.length ?
       <IonButton fill="clear" onClick={refresh}>刷新目录</IonButton> : null}
     {paper.questions.length > 0 ? <section className="sheet-card paper-questions">
       {paper.questions.map(q => {
         const sources = [...new Set([...q.stems, ...q.diagrams].map(f => f.assetId))];
         const open = active === q.number;
+        const response = byNumber.get(q.number);
         const parts = q.parts.filter(p => !p.key.includes('.'));
         return <div key={q.number}>
-          <button type="button" aria-expanded={open} onClick={() => setActive(open ? null : q.number)}>
+          <button type="button" aria-expanded={open} onClick={() => { setFilter(null); setActive(open ? null : q.number); }}>
             <b>第 {q.number} 题</b>
             <span>{[parts.length && parts.length + ' 小问', q.diagrams.length && q.diagrams.length + ' 幅图',
               sources.length > 1 && '跨页'].filter(Boolean).join(' · ')}</span>
-            {q.issues.length > 0 && <span className="tone-orange">待核对</span>}
+            {(q.issues.length > 0 || pending.has(q.number)) && <span className="tone-orange">{q.issues.length ? '待核对' : '作答待核'}</span>}
           </button>
           {open && <div className="paper-evidence">
             {q.issues.map(code => <p className="tone-orange" key={code}>
               {code === 'page_conflict' ? '同页码的其他内容见下方「暂未归题的片段」。' : reasons[code]}
             </p>)}
+            {response && <button type="button" className="paper-retry" onClick={() => {
+              responsePanel.current?.focus({ preventScroll: true });
+              responsePanel.current?.scrollIntoView({ block: 'start' });
+            }}>查看作答与批改 ↓</button>}
             {q.parts.length > 0 && <p className="muted">小问顺序　{q.parts.map(p => p.key).join('、')}</p>}
             {q.stems.map(render)}
             {q.diagrams.map(render)}
+            {response && <div ref={responsePanel} tabIndex={-1}>
+              <QuestionResponses question={response} parts={q.parts} pages={pages} />
+              {!!matches?.length && <button type="button" className="paper-retry" onClick={() => {
+                setFilter(q.number);
+                const panel = pendingPanel.current;
+                if (!panel) return;
+                panel.open = true;
+                panel.querySelector('summary')?.focus({ preventScroll: true });
+                panel.scrollIntoView({ block: 'start' });
+              }}>查看同号待核片段 · {matches.length} 段</button>}
+            </div>}
           </div>}
         </div>;
       })}
@@ -94,6 +106,8 @@ function PaperContents({ paper, refresh, active, setActive }: {
         <p className="tone-orange">{p.number && '识别题号 ' + p.number + ' · '}{reasons[p.reason]}</p>{render(p)}
       </div>)}
     </details>}
+    {responses && <PendingResponses pending={responses.pending} pages={pages} panel={pendingPanel}
+      filter={matches?.length ? filter : null} clear={() => setFilter(null)} />}
     <section className="sheet-card paper-sources">
       <h3>整页照片</h3>
       {paper.pages.map(p => <details key={p.assetId}>
@@ -106,45 +120,55 @@ function PaperContents({ paper, refresh, active, setActive }: {
   </>;
 }
 
-function OpenPaper({ photoId, version }: { photoId: string; version: string }): ReactNode {
-  // A failed refresh hides the old snapshot. Remember only the expanded
-  // number across the error panel and show its evidence from the next read.
-  const [active, setActive] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState<{ paper: IntakePaper; version: string; attempt: number }>();
-  const [failure, setFailure] = useState('');
-  const [attempt, retry] = useState(0);
-  function refresh(): void {
-    setFailure('');
-    retry(n => n + 1);
-  }
+type DirectoryRead = { photoId: string; version: string; attempt: number };
+
+// The two reads have independent deadlines. Keep the request identity with
+// each result so even a late reply to an earlier retry cannot be paired.
+function useDirectoryRead<T>(request: DirectoryRead, read: (photoId: string, signal: AbortSignal) => Promise<T>, label: string) {
+  const [result, setResult] = useState<{ request: DirectoryRead; data?: T; failure?: string }>();
   useEffect(() => {
     const controller = new AbortController();
-    setFailure('');
     const deadline = setTimeout(() => {
       controller.abort();
-      setLoaded(undefined);
-      setFailure('读取原卷目录超时了。');
+      setResult({ request, failure: '读取' + label + '超时了。' });
     }, 10_000);
-    void api.paper(photoId, controller.signal).then(paper => {
-      if (!controller.signal.aborted) setLoaded({ paper, version, attempt });
+    void read(request.photoId, controller.signal).then(data => {
+      if (!controller.signal.aborted) setResult({ request, data });
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
-      setLoaded(undefined);
-      setFailure(error instanceof Error ? error.message : '暂时读不到原卷目录。');
+      setResult({ request, failure: '暂时读不到' + label + '。' + (error instanceof RequestError ? error.message : '') });
     }).finally(() => clearTimeout(deadline));
     return () => { clearTimeout(deadline); controller.abort(); };
-  }, [photoId, version, attempt]);
-  if (failure) return <section className="sheet-card">
-    <p role="alert">{failure}</p>
+  }, [request, read, label]);
+  return result;
+}
+
+function OpenPaper({ photoId, version }: { photoId: string; version: string }): ReactNode {
+  const [active, setActive] = useState<string | null>(null);
+  const [attempt, retry] = useState(0);
+  const refresh = () => retry(n => n + 1);
+  const request = useMemo(() => ({ photoId, version, attempt }), [photoId, version, attempt]);
+  const paper = useDirectoryRead(request, api.paper, '原卷目录');
+  const work = useDirectoryRead(request, api.responses, '作答');
+  if (paper?.request === request && paper.failure) return <section className="sheet-card">
+    <p role="alert">{paper.failure}</p>
     <IonButton fill="clear" onClick={refresh}>重新读取</IonButton>
   </section>;
-  if (!loaded) return <p role="status"><IonSpinner name="lines-small" /> 正在读取原卷目录…</p>;
-  // Refresh the snapshot in place when a photo finishes. Remounting the
-  // directory here would close the question the student is reading.
+  if (!paper?.data) return <p role="status"><IonSpinner name="lines-small" /> 正在读取原卷目录…</p>;
+
+  // Only the printed directory may remain visible while refreshing. Never
+  // show responses until both current reads identify the same capture state.
+  const updating = paper.request !== request;
+  const ready = !updating && work?.request === request;
+  const responses = ready && paper.data.snapshot && paper.data.snapshot === work.data?.snapshot ? work.data : undefined;
   return <>
-    {(loaded.version !== version || loaded.attempt !== attempt) &&
-      <p role="status">正在更新，下方仍是上次读取的目录。</p>}
-    <PaperContents paper={loaded.paper} refresh={refresh} active={active} setActive={setActive} />
+    {updating ? <p role="status">正在更新，下方仍是上次读取的目录。</p> :
+      !ready ? <p role="status">正在读取作答…</p> :
+      !responses && <div className="paper-response-error">
+        <p role="alert">{work.failure || '原卷和作答的版本不一致，已隐藏作答。'}</p>
+        <IonButton fill="clear" onClick={refresh}>重新读取作答</IonButton>
+      </div>}
+    <PaperContents paper={paper.data} responses={responses} refresh={refresh} active={active} setActive={setActive} />
   </>;
 }
 
@@ -161,7 +185,7 @@ export function PaperDirectories({ photos, alreadyShown = [] }: { photos: Intake
     <IonList inset className="paper-directories">
       {[...entries].map(([set, p]) => <IonItem button detail key={set} data-testid="paper-directory" onClick={() => choose(set)}>
         <IonIcon icon={documentsOutline} color="primary" slot="start" />
-        <IonLabel>原卷目录<p>查看题干、小问和配图{entries.size > 1 ? ' · 照片 ' + p.number + ' 所在组' : ''}</p></IonLabel>
+        <IonLabel>原卷目录<p>查看题干、小问、配图和作答{entries.size > 1 ? ' · 照片 ' + p.number + ' 所在组' : ''}</p></IonLabel>
       </IonItem>)}
     </IonList>
     <IonModal isOpen={!!active} className="candidate-detail-modal" onDidDismiss={() => choose(null)}>

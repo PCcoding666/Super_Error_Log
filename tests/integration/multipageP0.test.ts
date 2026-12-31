@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const loadBench = (file: string) => import(/* @vite-ignore */ pathToFileURL(path.resolve('scripts/multipage-p0', file)).href);
 await loadBench('checks/structure.test.mjs');
+await loadBench('checks/responses.test.mjs');
 
 type PaperResult = {
   detected: number;
@@ -26,6 +27,14 @@ type Result = {
   pass: boolean;
   changedQuestions?: number[];
   structure?: PaperResult;
+  responses?: {
+    pass: boolean;
+    snapshotValid: boolean;
+    counts: Record<string, [number, number]>;
+    questions: { n: number; complete: boolean; parts: { part: string }[] }[];
+    claims: { id: string; verified: boolean }[];
+    pending: { id: string }[];
+  };
   removed: string[];
   events: { code: string; fragments: string[] }[];
   counts: Record<string, [number, number]>;
@@ -73,7 +82,7 @@ function exit(code: number, ...args: string[]) {
   expect(proc.status, proc.stderr || proc.stdout).toBe(code);
 }
 
-describe('多页 P0 与 P1 离线回放（仅使用合成材料）', () => {
+describe('多页 P0、P1 与 P2 离线回放（仅使用合成材料）', () => {
   beforeAll(() => {
     fs.mkdirSync(dataDir);
     exit(0, '--init', example);
@@ -109,8 +118,8 @@ describe('多页 P0 与 P1 离线回放（仅使用合成材料）', () => {
     exit(1, '--strict-structure', '--scenarios', 'drop_first_paper', '--out', path.join(root, 'missing-paper'));
   });
 
-  it('只含 P0 的报告仍能校验，重新生成全部摘要和校验码也不能掩盖 P1 明细矛盾', async () => {
-    const { exportFiles } = await loadBench('lib/export.mjs');
+  it('旧报告仍能校验，重新生成全部摘要和校验码也不能掩盖 P1、P2 明细矛盾', async () => {
+    const { exportFiles, verifyExport } = await loadBench('lib/export.mjs');
     const html = read(demo, 'index.html');
     const { photos } = JSON.parse(html.match(/<script id="payload" type="application\/json">([^<]+)<\/script>/)![1]!);
     const rewrite = (name: string, edit: (r: Report) => void) => {
@@ -122,10 +131,28 @@ describe('多页 P0 与 P1 离线回放（仅使用合成材料）', () => {
       for (const [file, body] of Object.entries(contents)) fs.writeFileSync(path.join(dir, file), body);
       return dir;
     };
-    const legacy = rewrite('p0-only', (r) => { for (const s of r.results) delete s.structure; });
+    const legacy = rewrite('p0-only', (r) => { for (const s of r.results) { delete s.structure; delete s.responses; } });
     exit(0, '--verify-export', legacy);
     expect(read(legacy, 'summary.md')).toMatch(/^# P0 多页评测/);
     for (const name of ['scenarios.csv', 'questions.csv']) expect(read(legacy, name)).not.toContain('p1_');
+    const printed = rewrite('p1-only', r => { for (const s of r.results) delete s.responses; });
+    exit(0, '--verify-export', printed);
+    expect(read(printed, 'questions.csv')).not.toContain('p2_');
+    const standard = report(demo).results[0]!.responses!;
+    expect(standard.snapshotValid).toBe(true);
+    expect(standard.counts.recall).toEqual([5, 6]);
+    expect(standard.pass).toBe(false);
+    exit(1, '--strict-responses', '--scenarios', 'tagged_all', '--out', path.join(root, 'strict-responses'));
+    for (const [name, change] of [
+      ['count', (a: NonNullable<Result['responses']>) => { a.counts.recall![0]++; }],
+      ['part', (a: NonNullable<Result['responses']>) => { a.questions[1]!.parts[0]!.part = '7'; }],
+      ['claim', (a: NonNullable<Result['responses']>) => { a.claims.find(c => c.verified)!.id = 'missing'; }],
+      ['pending', (a: NonNullable<Result['responses']>) => { a.pending.push({ id: 'missing' }); }],
+      ['snapshot', (a: NonNullable<Result['responses']>) => { a.snapshotValid = false; }],
+    ] as const) {
+      const dir = rewrite('bad-p2-' + name, r => change(r.results[0]!.responses!));
+      expect(() => verifyExport(dir), name).toThrow('inconsistent_response_result');
+    }
     for (const [name, change] of [
       ['count', (s: PaperResult) => { s.verified--; }],
       ['region', (s: PaperResult) => { s.questions[0]!.failedRegions.push('q1e1'); }],
@@ -408,6 +435,17 @@ describe('多页 P0 与 P1 离线回放（仅使用合成材料）', () => {
       expect(await page.locator('#structure-outcome').innerText()).toContain('4 / 5');
       expect(await page.locator('#structure-totals').innerText()).toContain('题号命中 5/5');
       expect(await page.locator('#structure-verdict').innerText()).toContain('已核实');
+      expect(await page.locator('#response-outcome').innerText()).toContain('P2 作答关联');
+      expect(await page.locator('#response-scene').innerText()).toContain('正式作答核实 5/6 区');
+      await page.goto(page.url().split('#')[0] + '#scenario=tagged_all&q=3');
+      await page.locator('#questions button[data-number="3"][aria-pressed="true"]').waitFor();
+      expect(await page.locator('#response-verdict').innerText()).toBe('作答已核全');
+      await page.locator('#response-next').click();
+      expect(await page.locator('#question').innerText()).toContain('第 5 题');
+      expect(await page.locator('#response-verdict').innerText()).toBe('作答未核全');
+      await page.locator('#response-areas button').first().click();
+      expect(await page.locator('#response-areas [aria-pressed="true"]').count()).toBe(1);
+      expect(await page.locator('.photo-card.focused').count()).toBe(1);
       const first = rows
         .find((r) => r.scenario === 'tagged_all')!
         .questions.find((q) => q.area.some((a) => a.page === 'p1'))!;
