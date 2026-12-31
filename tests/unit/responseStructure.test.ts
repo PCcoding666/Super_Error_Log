@@ -173,6 +173,112 @@ describe('P2 answer conflicts never supply an assignment', () => {
     expect(result.pending).toEqual([]);
   });
 
+  it('holds steps relying on either disputed label, even if the conflicting heading arrives last', () => {
+    const result = read([
+      { text: '所以周长为八米', subpart: '(1)' },
+      { text: '周长： （２）先算一条边', subpart: '(1)' },
+      { text: '再乘以宽', subpart: '(2)' },
+      { text: '✓', role: 'teacher_mark', subpart: '(2)' },
+    ]);
+    expect(all(result)).toEqual([]);
+    expect(result.pending.map(f => f.reason)).toEqual(Array(4).fill('part_conflict'));
+    expect(result.questions[0]?.missingParts).toEqual(['1', '2']);
+  });
+
+  it('preserves independent headings and scopes a conflict to its question and sheet', () => {
+    const original = page('paper', [
+      { text: '1. 按要求计算。（1）求周长。（2）求面积。（3）求边长。' },
+      { number: '2', text: '2. 回答问题。（1）求角度。' },
+    ]);
+    const result = buildResponseStructure([original, page('answer_sheet', [
+      { text: '（２）面积', subpart: '(1)' },
+      { text: '所以结果为 12', subpart: '(1)' },
+      { text: '（2）面积为 24', subpart: '(2)' },
+      { text: '边长为六', subpart: '(3)' },
+      { text: '直角', subpart: '(1)', number: '2' },
+    ]), page('answer_sheet', [{ text: '周长等于 20', subpart: '(1)' }], 2)]);
+    expect(all(result).map(f => f.text)).toEqual(['（2）面积为 24', '边长为六', '周长等于 20', '直角']);
+    expect(result.pending.map(f => f.reason)).toEqual(['part_conflict', 'part_conflict']);
+  });
+
+  it('limits a child disagreement to its disputed branches and retains independently labelled children', () => {
+    const paper = page('paper', [{ text: '1. 填空。（1）①长度。②宽度。③高度。' }]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [
+      { text: '② 宽度为五', subpart: '(1)①' },
+      { text: '再量一次', subpart: '(1)①' },
+      { text: '① 长度为七', subpart: '(1)①' },
+      { text: '宽度为五', subpart: '(1)②' },
+      { text: '高度为三', subpart: '(1)③' },
+    ])]);
+    expect(all(result).map(f => f.part)).toEqual(['1.1', '1.3']);
+    expect(result.pending.map(f => f.reason)).toEqual(Array(3).fill('part_conflict'));
+  });
+
+  it('does not use low confidence or a draft to dispute a checked answer on the sheet', () => {
+    const paper = page('paper', [
+      { text: '1. 计算。（1）求周长。（2）求面积。' },
+      { text: '（2）草稿', subpart: '(1)', role: 'student_work' },
+    ]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [
+      { text: '（2）面积', subpart: '(1)', check: 'low', uncertainties: ['unclear'] },
+      { text: '周长为 50', subpart: '(1)' },
+    ])]);
+    expect(all(result).map(f => f.text)).toEqual(['周长为 50']);
+    expect(result.pending).toHaveLength(2);
+  });
+
+  it('requires a full heading when the parent itself is disputed, even if the circled digit matches', () => {
+    const paper = page('paper', [{ text: '1. 计算。（1）①长度。②宽度。（2）①面积。②周长。' }]);
+    const result = buildResponseStructure([paper, page('answer_sheet', [
+      { text: '（2）① 面积为十二', subpart: '(1)①' },
+      { text: '② 再乘二', subpart: '(1)②' },
+      { text: '最后相加', subpart: '(2)②' },
+      { text: '（2）② 周长为十四', subpart: '(2)②' },
+    ])]);
+    expect(all(result).map(f => f.text)).toEqual(['（2）② 周长为十四']);
+    expect(result.pending.map(f => f.reason)).toEqual(Array(3).fill('part_conflict'));
+  });
+
+  it.each([
+    ['diagram', '（2）学生手绘三角形'],
+    ['correction', '（2）订正为二十四'],
+    ['teacher_mark', '（2）此处有误'],
+    ['correction', '（2）未作答，订正为24'],
+    ['teacher_mark', '（2）空白；订正为二十四'],
+    ['teacher_mark', '（2）✓'],
+  ] as const)('uses a verified %s heading to hold dependent steps, not the whole question', (role, text) => {
+    const result = read([
+      { role, text, subpart: '(1)' },
+      { text: '面积为二十四', subpart: '(1)' },
+      { text: '以下是验算' },
+      { text: '（2）长乘宽', subpart: '(2)' },
+    ]);
+    expect(all(result).map(f => f.part)).toEqual([null, '2']);
+    expect(result.pending.map(f => f.reason)).toEqual(['part_conflict', 'part_conflict']);
+  });
+
+  it.each([
+    ['diagram', '（2）备用图'], ['teacher_mark', '（2）'], ['student_work', '（2）'],
+    ['correction', '（2）空白'], ['unknown', '（2）内容待查'],
+    ['teacher_mark', '（2）（5分）'], ['teacher_mark', '（2）①②'],
+    ['teacher_mark', '（2）。，'], ['correction', '（2）（1）'],
+    ['correction', '（2）未作答，空白'],
+  ] as const)('ignores bare labels and unverified content as a veto: %s %s', (role, text) => {
+    const result = read([{ role, text, subpart: '(1)' }, { text: '继续验算', subpart: '(1)' }]);
+    expect(all(result).map(f => f.text)).toEqual(['继续验算']);
+    expect(result.pending).toHaveLength(1);
+  });
+
+  it('does not trust a moved annotation to dispute the original part', () => {
+    const sheet = page('answer_sheet', [
+      { text: '（2）第二步错误', role: 'teacher_mark', subpart: '(1)' },
+      { text: '按原式计算', subpart: '(1)' },
+    ]);
+    const result = buildResponseStructure([print, { ...sheet, scopeConflicts: [sheet.fragments[0]!.fragmentId] }]);
+    expect(all(result).map(f => f.text)).toEqual(['按原式计算']);
+    expect(result.pending).toMatchObject([{ reason: 'part_conflict' }]);
+  });
+
   it('anchors a checked child independently of a doubtful parent, never an unrelated sibling or whole', () => {
     const printed = page('paper', [
       { text: '1. 已知一个长方形。', check: 'low', uncertainties: ['missing_diagram'] },

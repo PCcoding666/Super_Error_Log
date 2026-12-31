@@ -95,6 +95,60 @@ function anotherHeading(body: string): boolean {
   return false;
 }
 
+function writtenPart(body: string, explicit: string | null): string | null {
+  const prefix = partPrefix.exec(body);
+  if (prefix) return partPath(prefix[1]! + (prefix[2] ?? ''));
+  // A circled digit can check an existing child label, but cannot supply its parent.
+  return explicit?.includes('.') && /^[①-⑳]/u.test(body) ? partPath(body[0]!, explicit.split('.')[0]) : null;
+}
+
+// A blank notice may be followed by a real correction. A printed score,
+// a run of labels or punctuation alone is not a conflicting response.
+function hasHeadingContent(f: ResponseFragment): boolean {
+  return answerBody(f).replace(/[①-⑳]/gu, '').split(/[，,；;。！？!?\r\n]+/u).some(piece => {
+    const text = piece.trim();
+    return /[\p{L}\p{N}\p{S}]/u.test(text) && !isBareHeaderShell(text) && !blankOrInstruction(text);
+  });
+}
+
+// An extractor may split a solution into several rows, assigning the same
+// incorrect part to each. A contradictory heading discredits both labels
+// on this sheet for this question, including rows scanned before the heading.
+// A row with an independent, matching heading need not rely on that metadata.
+function disputedSteps(page: PaperPage, evidence: ResponseFragment[]): Set<string> {
+  const disputed = new Map<string, Set<string>>();
+  const dependent: { id: string; number: string; part: string }[] = [];
+  for (const f of evidence) {
+    if (!checked(f) || page.scopeConflicts?.includes(f.fragmentId)
+      || (f.page && page.printedPage && f.page !== page.printedPage)) continue;
+    const number = canonicalQuestionNumber(f.number), part = partPath(f.subpart);
+    if (!number || !part) continue;
+    const body = labelledBody(f), written = writtenPart(body, part);
+    const parent = part.split('.')[0]!;
+    if (written === part && partPrefix.test(body)) continue;
+    // A standalone circled digit still depends on its parent.
+    dependent.push({ id: f.fragmentId, number, part: written === part ? parent : part });
+    if (!written || written === part || part.startsWith(written + '.') || written.startsWith(part + '.')) continue;
+    const heading = printedNumber(withoutContinuation(f.text));
+    if ((heading && heading !== number) || !evidenceKind(f, page)) continue;
+    // A drawing, correction or mark may introduce the same block. A bare
+    // label, blank or printed instruction cannot discredit nearby work.
+    if (!hasHeadingContent(f)) continue;
+    const scopes = disputed.get(number) ?? new Set<string>();
+    const other = written.split('.')[0]!;
+    scopes.add(parent === other ? part : parent);
+    scopes.add(parent === other ? written : other);
+    disputed.set(number, scopes);
+  }
+  const held = new Set<string>();
+  for (const { id, number, part } of dependent) {
+    for (const scope of disputed.get(number) ?? []) {
+      if (part === scope || part.startsWith(scope + '.')) held.add(id);
+    }
+  }
+  return held;
+}
+
 /** Do not infer a child from its neighbours, the order of photos or the shape of a formula. */
 function responsePart(f: ResponseFragment, question: PaperQuestion): string | null | false {
   const label = normalizeSubpart(f.subpart);
@@ -102,7 +156,7 @@ function responsePart(f: ResponseFragment, question: PaperQuestion): string | nu
   if (label && !explicit) return false;
   const body = labelledBody(f);
   const prefix = partPrefix.exec(body);
-  const marker = prefix ? partPath(prefix[1]! + (prefix[2] ?? '')) : null;
+  const marker = writtenPart(body, explicit);
   if (marker && explicit && marker !== explicit && !explicit.startsWith(marker + '.')) return false;
   const key = explicit ?? (question.parts.length ? marker : null);
   const rest = body.slice(prefix?.[0].length ?? 0);
@@ -264,6 +318,9 @@ export function buildResponseStructure(pages: readonly PaperPage[], paper = buil
     });
     const conflicts = page.pageKind === 'answer_sheet'
       ? responseConflicts([...page.fragments.filter(f => f.role === 'question'), ...unique]) : null;
+    if (conflicts) {
+      for (const id of disputedSteps(page, unique)) if (!conflicts.has(id)) conflicts.set(id, 'part_conflict');
+    }
     for (const f of unique) {
       if (page.scopeConflicts?.includes(f.fragmentId)) { hold(f, 'part_conflict'); continue; }
       if (f.role === 'diagram' && page.pageKind !== 'answer_sheet') continue;

@@ -217,6 +217,31 @@ describe('#399 作答归属的独立 SQLite 回归', () => {
     expect(paper.read()).toEqual(view);
   });
 
+  it('答题卡小问号冲突时不让分框的后续步骤单独通过，目录和候选都保留待核裁图', () => {
+    const { page, store } = capture();
+    page(1, 'paper').extract([question('1', '1. 按要求计算。（1）求差。（2）求积。')]);
+    const sheet = page(2, 'answer_sheet', 1);
+    const rows = sheet.extract([
+      work('（2）先做乘法', '1', '(1)'),
+      work('乘积等于六', '1', '(1)'),
+      work('两数之差等于一', '1', '(2)'),
+    ]);
+    const view = sheet.read();
+    expect(view.questions[0]?.regions).toEqual([]);
+    expect(view.questions[0]?.missingParts).toEqual(['1', '2']);
+    expect(view.pending).toHaveLength(rows.length);
+    for (const row of rows) {
+      expect(view.pending).toContainEqual(expect.objectContaining({
+        fragmentId: row.fragmentId, reason: 'part_conflict', crop: expect.any(String),
+      }));
+      const q = readQuestion(store, currentLink(store, row.fragmentId)!.question_id!)!;
+      const detail = readIntakeCandidateDetail(store, q.id, q.revision);
+      if (!detail.ok) throw new Error(detail.code);
+      expect(detail.detail.work.find(item => item.fragmentId === row.fragmentId)).toMatchObject({ pending: true });
+    }
+    expect(sheet.read()).toEqual(view);
+  });
+
   it('匹配题号仍需可信原卷和作答，互相冲突、无号、未校验和低置信均不可猜配', () => {
     const { page } = capture(3);
     page(1, 'paper').extract([
